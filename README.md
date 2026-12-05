@@ -32,8 +32,11 @@ Keep these out of the repo:
   such as allowing a command you run often.
 
 ## Improve the template
-Apply the `starter` lessons from `/retro` here, then run:
+Apply the `starter` lessons from `/retro` here. To change
+`scripts/check-starter.sh`, change its tests in `scripts/test-check-starter.sh`
+first. Then run both:
 
     scripts/check-starter.sh
+    scripts/test-check-starter.sh
 
-It needs `jq` or `python3`.
+The checker needs `jq` or `python3`; its tests need `python3`.

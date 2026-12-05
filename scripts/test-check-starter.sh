@@ -175,6 +175,8 @@ run_case "something is pre-approved" "allow list is not empty" \
   'settings add allow "Bash(ls *)"'
 run_case "secret files can be read" "missing deny Read(.env)" \
   'settings drop "Read(.env)"'
+run_case "Claude can read ideas/" "missing deny Read(/ideas/**)" \
+  'settings drop "Read(/ideas/**)"'
 run_case "pushing doesn't ask" "missing ask Bash(git push *)" \
   'settings drop "Bash(git push *)"'
 run_case "CLAUDE.md is too long" "line limit:" \

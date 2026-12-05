@@ -55,21 +55,5 @@ Claude commits at each approval and when a task passes, for example:
 `git revert <commit>` undoes one step. Pushing always prompts.
 
 ## Permissions
-Rules are in `.claude/settings.json`. They reduce mistakes but are not a
-security boundary:
-- Read denies don't stop `grep -r` or a script from reading a secret.
-- Test edit prompts don't stop a shell command from changing a test. The diff in
-  `/spec-review` is the backstop.
-- A push written another way, such as inside `sh -c`, can get past the prompt.
-- Tests inside source files, as in Rust, can't be protected by path.
-- In `auto` mode, project file edits and commands judged safe run without asking.
-- In `dontAsk` mode, anything that would prompt is denied.
-
-`scripts/check-starter.sh` fails if the starter's settings or scripts, or a
-path on the "Test paths:" line in CLAUDE.md, lose their ask or deny rule.
-
-`/spec-review` may run `scripts/run-checks.sh` without asking, and nothing
-else, so a review run with `claude -p` can still run the checks. If it can't,
-pass `--allowedTools "Bash(scripts/run-checks.sh)"` to `claude -p`.
-
-For OS-level enforcement, look into Claude Code sandboxing.
+What Claude can't read or change, what it must ask about first, how to change
+those rules and where they fall short: see `docs/permissions.md`.

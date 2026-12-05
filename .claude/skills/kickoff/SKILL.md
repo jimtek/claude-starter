@@ -1,6 +1,6 @@
 ---
 name: kickoff
-description: Interview me about a new project, fill in SPEC.md and CLAUDE.md, and set up checks that run.
+description: Interview me about a new project, fill in SPEC.md and CLAUDE.md, show what Claude can't read or change, and set up checks that run.
 disable-model-invocation: true
 ---
 
@@ -13,16 +13,21 @@ check which steps below are done and continue from the first that isn't.
    where tests and test config live. Ask instead of guessing.
 2. Fill in SPEC.md (one page) and every placeholder in CLAUDE.md. Remove the
    line in CLAUDE.md that asks for /kickoff.
-3. Set "Test paths:" in CLAUDE.md to the paths of the tests and test config,
-   separated by commas. Propose matching `Edit(...)` ask rules in
-   `.claude/settings.json`, and change them only after I agree.
-4. Set up the test runner. If it fails when there are no tests, add one test
+3. Read `.claude/settings.json` and tell me in plain words which paths Claude
+   can't read or change, which it can read but not change, and which it must
+   ask about before changing. Suggest additions for this stack, such as
+   credential or state files, and ask what I'd like to change. Tell me that
+   `docs/permissions.md` explains how to change these rules later.
+4. Set "Test paths:" in CLAUDE.md to the paths of the tests and test config,
+   separated by commas, and propose matching `Edit(...)` ask rules. Change
+   `.claude/settings.json` only after I agree to each change.
+5. Set up the test runner. If it fails when there are no tests, add one test
    that only proves it runs. Fill in `scripts/run-checks.sh`, deleting the line
    of any check that doesn't apply, and run it. Fix the setup until it passes.
-5. Record the stack choice in `docs/decisions/`, using `0000-template.md`.
-6. Ask whether to replace README.md with a project README. The workflow stays in
+6. Record the stack choice in `docs/decisions/`, using `0000-template.md`.
+7. Ask whether to replace README.md with a project README. The workflow stays in
    `docs/workflow.md`.
-7. Run `scripts/check-starter.sh`. Show me what changed and the output of both
+8. Run `scripts/check-starter.sh`. Show me what changed and the output of both
    scripts, and stop.
-8. After I approve, set `Status: approved` in SPEC.md and commit. Tell me the
+9. After I approve, set `Status: approved` in SPEC.md and commit. Tell me the
    next step is `/spec`.

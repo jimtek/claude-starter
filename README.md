@@ -11,8 +11,11 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
 
        gh repo create my-project --private --clone --template OWNER/claude-starter
 
-2. Open the folder in Claude Code and accept the trust prompt.
-3. Type `/kickoff`.
+2. Open the project folder itself in Claude Code, not a folder above it, and
+   accept the trust prompt.
+3. Type `/kickoff`. Among other things, it shows which files and folders Claude
+   can't read or change. To change them later, see
+   [docs/permissions.md](docs/permissions.md).
 
 ## Workflow
 `/spec` → `/feature-plan` → `/test-first` (once per task) → `/spec-review` →

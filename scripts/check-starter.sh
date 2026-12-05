@@ -14,7 +14,8 @@ fail() {
 for f in \
   README.md CLAUDE.md SPEC.md .gitignore \
   specs/_template/spec.md specs/_template/plan.md specs/_template/tasks.md \
-  docs/workflow.md docs/lessons-learned.md docs/decisions/0000-template.md \
+  docs/workflow.md docs/permissions.md docs/lessons-learned.md \
+  docs/decisions/0000-template.md \
   tests/README.md .claude/settings.json scripts/run-checks.sh \
   .claude/skills/kickoff/SKILL.md .claude/skills/spec/SKILL.md \
   .claude/skills/feature-plan/SKILL.md .claude/skills/test-first/SKILL.md \

@@ -39,7 +39,7 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
   current task. Don't open other features' specs.
 - Only when needed: SPEC.md (purpose, scope), docs/workflow.md (full process),
   docs/lessons-learned.md (before planning), docs/decisions/ (before changing
-  a design choice).
+  a design choice), docs/permissions.md (before changing permission rules).
 - Don't open, search or diff `ideas/`: those features aren't ready yet.
 
 ## Rules

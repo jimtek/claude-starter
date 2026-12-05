@@ -32,6 +32,7 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Never edit, skip or delete an approved test or its configuration to get a
   pass. If a test seems wrong, stop and ask.
 - Don't write code that only handles the test's inputs.
+- A task is done only when `scripts/run-checks.sh` exits 0.
 
 ## What to read
 - For feature work, read only the current spec folder and work only on the
@@ -46,7 +47,7 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 
 ## Commits
 - Commit without asking at these points only: an approved spec, plan or tasks
-  file; approved failing tests; a task whose tests now pass.
+  file; approved failing tests and any stub; a task whose checks now pass.
 - One purpose per commit. Keep tests and implementation in separate commits.
 - If a commit would be too big to review or revert on its own, split the task.
 - Never push, amend, rebase, reset or discard work without asking.

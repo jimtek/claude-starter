@@ -17,8 +17,22 @@ Feature: $ARGUMENTS
 3. Copy `specs/_template/` to `specs/NNN-short-name/`.
 4. Set "Spec:" under "Current work" in CLAUDE.md to that folder, and "Task:" to
    none.
-5. Interview me a few questions at a time: behavior, edge cases, failures and
-   what is out of scope. Write each answer into `spec.md` as soon as I give it.
+5. Interview me in a loop until nothing is missing:
+   a. Compare `spec.md` with what it needs: problem, behavior, edge cases,
+      failures and what is out of scope. A gap is anything empty, vague or
+      contradicting another answer, or a behavior no test could check.
+   b. Ask one question about the most important gap.
+   c. Write my answer into `spec.md` as soon as I give it.
+   d. Go back to a. An answer can open new gaps or reopen old ones.
+   On a technical question, such as a limit, format or error response, I may
+   defer to you. If I ask for suggestions, give a few and let me pick. If I say
+   "choose for me", propose one answer with a one-line reason, and write it only
+   after I say yes.
+   Ask a follow-up only if the answer would change the spec. If I can't answer
+   yet, record the question under "Open questions" and carry on with other gaps.
+   When only open questions remain, stop and say the spec can't be approved yet.
+   When no gaps remain, summarize what you have and ask what's wrong or missing.
+   If I name something, loop again.
 6. Finish `spec.md`, leaving `plan.md` and `tasks.md` alone. Give each behavior
    one criterion that a test can pass or fail, and list its examples under it
    rather than as more criteria. Cover failure cases. No implementation detail,

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks that the starter's structure is intact. Needs jq or python3.
+# Checks that the starter's files and safeguards are intact and that feature
+# approvals are consistent. Needs jq or python3.
 cd "$(dirname "$0")/.." || exit 1
 
 MAX_CLAUDE_LINES=59
@@ -9,18 +10,21 @@ fail() {
   failures=$((failures + 1))
 }
 
-# 1. Required files exist.
+# 1. Required files exist, and the check script can be run.
 for f in \
   README.md CLAUDE.md SPEC.md .gitignore \
   specs/_template/spec.md specs/_template/plan.md specs/_template/tasks.md \
   docs/workflow.md docs/lessons-learned.md docs/decisions/0000-template.md \
-  tests/README.md .claude/settings.json \
+  tests/README.md .claude/settings.json scripts/run-checks.sh \
   .claude/skills/kickoff/SKILL.md .claude/skills/spec/SKILL.md \
   .claude/skills/feature-plan/SKILL.md .claude/skills/test-first/SKILL.md \
   .claude/skills/spec-review/SKILL.md .claude/skills/retro/SKILL.md
 do
   [ -f "$f" ] || fail "missing file: $f"
 done
+if [ -f scripts/run-checks.sh ] && [ ! -x scripts/run-checks.sh ]; then
+  fail "not executable: scripts/run-checks.sh"
+fi
 
 # 2. settings.json is a single JSON object.
 settings=.claude/settings.json
@@ -37,7 +41,9 @@ else
   fail "settings parse: install jq or python3"
 fi
 
-# 3. Every skill has a name and a description in its frontmatter.
+# 3. Every skill has a name and a description in its frontmatter. The workflow
+# skills may only be started by the user, and only the reviewer may pre-approve
+# a tool: the check script.
 frontmatter() {
   awk 'NR == 1 { if ($0 != "---") exit; next }
        $0 == "---" { closed = 1; exit }
@@ -56,16 +62,27 @@ for f in .claude/skills/*/SKILL.md; do
     printf '%s\n' "$fields" | grep -q "^$key:[[:space:]]*[^[:space:]]" ||
       fail "skill frontmatter: $f has no $key"
   done
-  # The workflow skills may only be started by the user.
   case $f in
     */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/*)
       printf '%s\n' "$fields" | grep -q '^disable-model-invocation:[[:space:]]*true[[:space:]]*$' ||
-        fail "skill lock: $f lacks disable-model-invocation: true" ;;
+        fail "skill lock: $f lacks disable-model-invocation: true"
+      if printf '%s\n' "$fields" | grep -q '^allowed-tools:'; then
+        grant=$(printf '%s\n' "$fields" |
+          awk '/^allowed-tools:/ { sub(/^allowed-tools:[ \t]*/, ""); sub(/[ \t]+$/, ""); print }')
+        case $f in
+          */spec-review/*)
+            [ "$grant" = 'Bash(scripts/run-checks.sh)' ] ||
+              fail "skill grant: $f may pre-approve only Bash(scripts/run-checks.sh)" ;;
+          *)
+            fail "skill grant: $f pre-approves tools" ;;
+        esac
+      fi ;;
   esac
 done
 [ "$skills" -gt 0 ] || fail "skill frontmatter: no skills found"
 
-# 4. Key permission rules are present and nothing is pre-approved.
+# 4. Key permission rules are present, nothing is pre-approved, and edits to
+# the starter's own files and to the test paths ask first or are denied.
 # Prints one "<list> <rule>" line per permission rule.
 rules() {
   if command -v jq >/dev/null 2>&1; then
@@ -79,6 +96,21 @@ for name, value in json.load(open(sys.argv[1])).get("permissions", {}).items():
             print(name, rule)' "$settings"
   fi 2>/dev/null
 }
+# Prints each path on CLAUDE.md's "Test paths:" line; fails if there's no line.
+listed_test_paths() {
+  awk '/^- Test paths:/ {
+         sub(/^- Test paths:/, "")
+         gsub(/`/, "")
+         n = split($0, parts, ",")
+         for (i = 1; i <= n; i++) {
+           gsub(/^[ \t]+|[ \t]+$/, "", parts[i])
+           if (parts[i] != "") print parts[i]
+         }
+         found = 1
+         exit
+       }
+       END { exit !found }' CLAUDE.md 2>/dev/null
+}
 if ! found=$(rules) || [ ! -f "$settings" ]; then
   fail "permission rules: cannot read $settings"
 else
@@ -88,6 +120,22 @@ else
   if printf '%s\n' "$found" | grep -q '^allow '; then
     fail "permission rules: allow list is not empty"
   fi
+  if ! paths=$(listed_test_paths); then
+    fail "protected path: CLAUDE.md has no Test paths line"
+  elif [ -z "$paths" ]; then
+    fail "protected path: CLAUDE.md's Test paths line is empty"
+  fi
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    printf '%s\n' "$found" | grep -Fqx -e "ask Edit($path)" -e "deny Edit($path)" ||
+      fail "protected path: Edit($path) has no ask or deny rule"
+  done <<EOF
+/.claude/settings.json
+/scripts/check-starter.sh
+/scripts/run-checks.sh
+/scripts/test-check-starter.sh
+$paths
+EOF
 fi
 
 # 5. CLAUDE.md stays short.
@@ -98,6 +146,53 @@ else
   [ "$lines" -le "$MAX_CLAUDE_LINES" ] ||
     fail "line limit: CLAUDE.md has $lines lines (max $MAX_CLAUDE_LINES)"
 fi
+
+# 6. In each feature folder, approvals come in order: spec, plan, tasks. Once
+# the tasks are approved, every criterion has a task, and every criterion a
+# task lists is in the spec.
+status() {
+  [ -f "$1" ] || return 0
+  awk '/^Status:/ { sub(/^Status:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1"
+}
+# Prints the criteria IDs a spec.md defines, one per line.
+defined_criteria() {
+  awk '/^- AC[0-9]+:/ { match($0, /AC[0-9]+/); print substr($0, RSTART, RLENGTH) }' \
+    "$1" 2>/dev/null | sort -u
+}
+# Prints the criteria IDs on the "Criteria:" lines of a tasks.md.
+listed_criteria() {
+  awk '/^- Criteria:/ {
+         line = $0
+         while (match(line, /AC[0-9]+/)) {
+           print substr(line, RSTART, RLENGTH)
+           line = substr(line, RSTART + RLENGTH)
+         }
+       }' "$1" 2>/dev/null | sort -u
+}
+for dir in specs/*/; do
+  dir=${dir%/}
+  [ -d "$dir" ] && [ "$dir" != specs/_template ] || continue
+  spec=$(status "$dir/spec.md")
+  plan=$(status "$dir/plan.md")
+  tasks=$(status "$dir/tasks.md")
+  if [ "$plan" = approved ] && [ "$spec" != approved ]; then
+    fail "approval order: $dir/plan.md is approved but spec.md is not"
+  fi
+  if [ "$tasks" = approved ] && [ "$plan" != approved ]; then
+    fail "approval order: $dir/tasks.md is approved but plan.md is not"
+  fi
+  [ "$tasks" = approved ] || continue
+  defined=$(defined_criteria "$dir/spec.md")
+  listed=$(listed_criteria "$dir/tasks.md")
+  for id in $defined; do
+    printf '%s\n' "$listed" | grep -qx "$id" ||
+      fail "criteria coverage: $dir: $id is in no task"
+  done
+  for id in $listed; do
+    printf '%s\n' "$defined" | grep -qx "$id" ||
+      fail "criteria coverage: $dir: $id is not in spec.md"
+  done
+done
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"

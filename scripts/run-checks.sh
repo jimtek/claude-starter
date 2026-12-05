@@ -1,0 +1,24 @@
+#!/bin/sh
+# Runs every check a task must pass, and exits 0 only if all of them pass.
+# /kickoff fills in the commands and deletes the line of any check that doesn't
+# apply. Run it as is: a pipe can hide its exit code. The last line is the result.
+cd "$(dirname "$0")/.." || exit 2
+
+failures=0
+check() {
+  echo "== $1: $2"
+  sh -c "$2"
+  code=$?
+  echo "== $1 exit code: $code"
+  [ "$code" -eq 0 ] || failures=$((failures + 1))
+}
+
+check test '{{TEST_COMMAND}}'
+check lint '{{LINT_COMMAND}}'
+check build '{{BUILD_COMMAND}}'
+
+if [ "$failures" -gt 0 ]; then
+  echo "$failures check(s) failed"
+  exit 1
+fi
+echo "All checks passed"

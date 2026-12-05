@@ -28,6 +28,8 @@
       "Bash(git * push *)",
       "Edit(/.claude/settings.json)",
       "Edit(/scripts/check-starter.sh)",
+      "Edit(/scripts/run-checks.sh)",
+      "Edit(/scripts/test-check-starter.sh)",
       "Edit(tests/**)",
       "Edit(test/**)",
       "Edit(spec/**)",

@@ -15,6 +15,7 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 - Test: {{TEST_COMMAND}}
 - Build: {{BUILD_COMMAND}}
 - Lint: {{LINT_COMMAND}}
+- Test paths: `tests/**`
 
 ## Workflow
 Spec, then plan, then tasks, then code. I approve each before the next starts.

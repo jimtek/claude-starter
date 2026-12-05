@@ -24,6 +24,15 @@ then `/test-first`. If the finding is new behavior, revise the spec first.
 Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
 it, so it won't act on them early. When one is ready, describe it in `/spec`.
 
+## Sessions
+- Start a fresh session for each task, or type `/clear`. Progress lives in
+  files, not in the chat: "Current work" in CLAUDE.md names the spec, the task
+  and the next step, and each command picks up where it stopped.
+- To reopen the last conversation instead, run `claude --continue`.
+- Don't run `/init`. `/kickoff` writes CLAUDE.md, and the commands rely on its
+  "Current work" section and "Test paths:" line. To keep CLAUDE.md current, use
+  `/retro`, which proposes changes when a lesson should apply in every session.
+
 ## Specs and tasks
 - Each behavior gets one acceptance criterion, with its examples listed under
   it. Every example gets a test.

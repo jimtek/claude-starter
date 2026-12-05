@@ -1,6 +1,6 @@
 ---
 name: retro
-description: Record lessons from recent work and say which belong back in the starter.
+description: Record lessons from recent work, keep CLAUDE.md current, and say which lessons belong back in the starter.
 disable-model-invocation: true
 ---
 
@@ -9,6 +9,10 @@ disable-model-invocation: true
 3. Propose lessons, one specific, actionable line each. Tag each `project` or
    `starter` (it would help any project in any stack).
 4. After I agree, add them to `docs/lessons-learned.md`.
-5. For each `starter` lesson, name the template file to change and give the new
+5. If a lesson should apply in every session, such as a command or convention
+   Claude keeps missing, propose a line for CLAUDE.md. Point out any line in
+   CLAUDE.md that's no longer true. Change CLAUDE.md only after I agree, and
+   keep it within the line limit that `scripts/check-starter.sh` checks.
+6. For each `starter` lesson, name the template file to change and give the new
    text, ready to apply in the template repo. Don't edit files outside this repo.
-6. Ask before committing.
+7. Ask before committing.

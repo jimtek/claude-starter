@@ -1,17 +1,26 @@
 ---
 name: feature-plan
-description: Turn an approved spec into plan.md and tasks.md.
+description: Turn an approved spec into plan.md and tasks.md, or add a task for a review finding.
+argument-hint: "[review finding]"
 disable-model-invocation: true
 ---
 
+Finding: $ARGUMENTS (blank unless I'm adding a task for a review finding)
+
 1. Read the current `spec.md` (see "Spec:" in CLAUDE.md). If its Status is not
-   `approved`, stop and say so.
+   `approved`, stop and say so. If the finding is behavior the spec doesn't
+   cover, stop and suggest revising it with `/spec <folder>`. If `plan.md` and
+   `tasks.md` are both approved and there's no finding, say so and stop.
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the
    code involved.
-3. Write `plan.md`. Show it and stop.
+3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the
+   draft to match the spec. Show it and stop.
 4. After I approve, set `Status: approved` and commit.
-5. Write `tasks.md`: ordered tasks, each listing its criteria, with every
-   criterion covered. Size each so its implementation is one small commit that
-   can be reviewed and reverted on its own. Show it and stop.
-6. After I approve, set `Status: approved`, set "Task:" in CLAUDE.md to T1 and
-   commit. Tell me the next step is `/test-first`.
+5. Write or update `tasks.md`: ordered tasks, each listing its criteria, with
+   every criterion covered. Keep finished tasks as they are. Add tasks for new
+   or changed criteria and for the finding, setting `tasks.md` back to `draft`.
+   Split by behavior, not by example, so that no task's tests already pass when
+   it starts. Size each so its implementation is one small commit that can be
+   reviewed and reverted on its own. Show it and stop.
+6. After I approve, set `Status: approved`, set "Task:" in CLAUDE.md to the
+   first task that isn't done and commit. Tell me the next step is `/test-first`.

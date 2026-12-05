@@ -1,0 +1,239 @@
+#!/bin/sh
+# Tests scripts/check-starter.sh. Each case copies the files the checker reads
+# to a temporary folder, changes one thing and runs the checker on the copy.
+# Needs python3. Colors show only in a terminal; set NO_COLOR to turn them off.
+cd "$(dirname "$0")/.." || exit 2
+command -v python3 >/dev/null 2>&1 || { echo "Needs python3"; exit 2; }
+
+tmp=$(mktemp -d) || exit 2
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT TERM
+copy=$tmp/copy
+passed=0
+failed=0
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  green=$(printf '\033[32m') red=$(printf '\033[31m')
+  bold=$(printf '\033[1m') reset=$(printf '\033[0m')
+else
+  green='' red='' bold='' reset=''
+fi
+
+fresh() {
+  rm -rf "$copy" && mkdir -p "$copy/.claude" "$copy/tests" || return 1
+  for p in README.md CLAUDE.md SPEC.md .gitignore docs specs scripts \
+    tests/README.md .claude/settings.json .claude/skills; do
+    if [ -e "$p" ]; then cp -Rp "$p" "$copy/$p" || return 1; fi
+  done
+}
+
+# Helpers for the changes. Each runs inside the copy.
+
+# edit FILE SED-SCRIPT
+edit() { sed "$2" "$1" > "$1.tmp" && mv "$1.tmp" "$1"; }
+
+# settings add LIST RULE | drop RULE | drop-edits
+settings() {
+  python3 -I -c '
+import json, sys
+op, args = sys.argv[1], sys.argv[2:]
+if op not in ("add", "drop", "drop-edits"):
+    sys.exit("unknown settings change: " + op)
+path = ".claude/settings.json"
+with open(path) as f:
+    data = json.load(f)
+lists = data.setdefault("permissions", {})
+
+def keep(rule):
+    if op == "drop":
+        return rule != args[0]
+    return not rule.startswith("Edit(")
+
+if op == "add":
+    lists.setdefault(args[0], []).append(args[1])
+else:
+    for name, rules in lists.items():
+        if isinstance(rules, list):
+            lists[name] = [r for r in rules if keep(r)]
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+' "$@"
+}
+
+# test_paths VALUE: sets the "Test paths:" line in CLAUDE.md, or removes it
+# if VALUE is empty.
+test_paths() {
+  awk -v value="$1" '
+    /^- Test paths:/ { next }
+    { print }
+    /^## Commands/ && value != "" { print "- Test paths: " value }
+  ' CLAUDE.md > CLAUDE.md.tmp && mv CLAUDE.md.tmp CLAUDE.md
+}
+
+# skill_field SKILL KEY VALUE: sets a frontmatter field in a skill.
+skill_field() {
+  f=.claude/skills/$1/SKILL.md
+  awk -v key="$2" -v value="$3" '
+    index($0, key ":") == 1 { next }
+    { print }
+    /^name:/ { print key ": " value }
+  ' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+}
+
+# feature SPEC PLAN TASKS [CRITERIA...]: writes a feature folder with these
+# statuses, criteria AC1 and AC2, and one task per CRITERIA argument.
+feature() {
+  d=specs/999-fixture
+  mkdir -p "$d" || return 1
+  cat > "$d/spec.md" <<EOF
+# 999: Fixture
+
+Status: $1
+
+## Behavior
+Mentioning AC7 here doesn't add a criterion.
+
+## Acceptance criteria
+- AC1: Given one word, when counted, then the result is 1.
+  - Examples: "a" gives 1; " a " gives 1
+- AC2: Given no words, when counted, then the result is 0.
+EOF
+  printf '# 999: plan\n\nStatus: %s\n' "$2" > "$d/plan.md"
+  printf '# 999: tasks\n\nStatus: %s\n' "$3" > "$d/tasks.md"
+  shift 3
+  n=0
+  for criteria; do
+    n=$((n + 1))
+    printf '\n## T%s: Fixture task\n- Criteria: %s\n- Test commit: none\n- Done: no\n' \
+      "$n" "$criteria" >> "$d/tasks.md"
+  done
+}
+
+# Reporting.
+
+started=''
+section() {
+  if [ -n "$started" ]; then echo; fi
+  started=1
+  printf '%s%s%s\n' "$bold" "$1" "$reset"
+}
+
+pass_case() {
+  passed=$((passed + 1))
+  printf '  %sPASS%s  %s\n' "$green" "$reset" "$1"
+}
+
+# fail_case NAME EXPECTED ACTUAL [OUTPUT-FILE]
+fail_case() {
+  failed=$((failed + 1))
+  printf '  %sFAIL%s  %s\n' "$red" "$reset" "$1"
+  printf '        expected: %s\n' "$2"
+  printf '        actual:   %s\n' "$3"
+  if [ -n "${4:-}" ]; then sed 's/^/                    /' "$4"; fi
+}
+
+# run_case NAME EXPECTED CHANGE: applies CHANGE to a fresh copy and runs the
+# checker. EXPECTED is "pass", or text the checker's failure output must contain.
+run_case() {
+  name=$1 expected=$2 change=$3
+  fresh || { echo "ERROR cannot copy the starter"; exit 2; }
+  if ! (cd "$copy" && eval "$change") > "$tmp/change.out" 2>&1; then
+    fail_case "$name" "this case's change to the copy works" "it failed:" \
+      "$tmp/change.out"
+    return
+  fi
+  "$copy/scripts/check-starter.sh" > "$tmp/check.out" 2>&1
+  code=$?
+  if [ "$expected" = pass ]; then
+    if [ "$code" -eq 0 ]; then
+      pass_case "$name"
+    else
+      fail_case "$name" "checker passes" "checker failed:" "$tmp/check.out"
+    fi
+  elif [ "$code" -eq 0 ]; then
+    fail_case "$name" "checker fails with \"$expected\"" "checker passed"
+  elif grep -Fq -- "$expected" "$tmp/check.out"; then
+    pass_case "$name"
+  else
+    fail_case "$name" "checker fails with \"$expected\"" \
+      "checker failed for other reasons:" "$tmp/check.out"
+  fi
+}
+
+section "Existing checks"
+run_case "the unchanged starter" pass ':'
+run_case "a required file is missing" "missing file: docs/workflow.md" \
+  'rm docs/workflow.md'
+run_case "settings.json is not JSON" "settings parse:" \
+  'printf "{" > .claude/settings.json'
+run_case "a skill has no description" "retro/SKILL.md has no description" \
+  'edit .claude/skills/retro/SKILL.md "/^description:/d"'
+run_case "Claude can start a workflow skill" \
+  "retro/SKILL.md lacks disable-model-invocation" \
+  'edit .claude/skills/retro/SKILL.md "/^disable-model-invocation:/d"'
+run_case "something is pre-approved" "allow list is not empty" \
+  'settings add allow "Bash(ls *)"'
+run_case "secret files can be read" "missing deny Read(.env)" \
+  'settings drop "Read(.env)"'
+run_case "pushing doesn't ask" "missing ask Bash(git push *)" \
+  'settings drop "Bash(git push *)"'
+run_case "CLAUDE.md is too long" "line limit:" \
+  'yes "" | head -n 60 >> CLAUDE.md'
+
+section "Check script"
+run_case "run-checks.sh is missing" "missing file: scripts/run-checks.sh" \
+  'rm -f scripts/run-checks.sh'
+run_case "run-checks.sh is not executable" \
+  "not executable: scripts/run-checks.sh" \
+  'printf "#!/bin/sh\n" > scripts/run-checks.sh && chmod -x scripts/run-checks.sh'
+
+section "Protected paths"
+for path in /.claude/settings.json /scripts/check-starter.sh \
+  /scripts/run-checks.sh /scripts/test-check-starter.sh; do
+  run_case "nothing protects $path" "Edit($path) has no ask or deny rule" \
+    "settings drop 'Edit($path)'"
+done
+run_case "every Edit rule is removed" "has no ask or deny rule" \
+  'settings drop-edits'
+run_case "CLAUDE.md has no Test paths line" "CLAUDE.md has no Test paths line" \
+  'test_paths ""'
+run_case "a test path has no rule" "Edit(e2e/**) has no ask or deny rule" \
+  'test_paths "tests/**, e2e/**"'
+run_case "several test paths, all protected" pass \
+  'test_paths "tests/**, *.test.*, package.json"'
+run_case "a test path is denied, not asked" pass \
+  'test_paths "tests/**"; settings drop "Edit(tests/**)"; settings add deny "Edit(tests/**)"'
+
+section "Skill grants"
+run_case "a workflow skill pre-approves tools" \
+  "kickoff/SKILL.md pre-approves tools" \
+  'skill_field kickoff allowed-tools "Bash(*)"'
+run_case "the reviewer may run more than the checks" \
+  "spec-review/SKILL.md may pre-approve only Bash(scripts/run-checks.sh)" \
+  'skill_field spec-review allowed-tools "Bash(*)"'
+run_case "the reviewer may run the checks" pass \
+  'skill_field spec-review allowed-tools "Bash(scripts/run-checks.sh)"'
+
+section "Feature approvals"
+run_case "a fully approved feature" pass \
+  'feature approved approved approved "AC1, AC2"'
+run_case "a feature in progress" pass \
+  'feature approved draft draft AC1'
+run_case "plan approved before spec" "plan.md is approved but spec.md is not" \
+  'feature draft approved draft "AC1, AC2"'
+run_case "tasks approved before plan" "tasks.md is approved but plan.md is not" \
+  'feature approved draft approved "AC1, AC2"'
+run_case "a criterion has no task" "AC2 is in no task" \
+  'feature approved approved approved AC1'
+run_case "a task names a missing criterion" "AC3 is not in spec.md" \
+  'feature approved approved approved "AC1, AC2" AC3'
+run_case "AC12 doesn't count as AC1" "AC1 is in no task" \
+  'feature approved approved approved AC12 AC2'
+
+total=$((passed + failed))
+echo
+if [ "$failed" -gt 0 ]; then
+  printf '%s%s of %s cases failed%s\n' "$red" "$failed" "$total" "$reset"
+  exit 1
+fi
+printf '%sAll %s cases passed%s\n' "$green" "$total" "$reset"

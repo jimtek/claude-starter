@@ -17,6 +17,7 @@
       "Read(kubeconfig.yml)",
       "Read(*.kubeconfig)",
       "Read(secrets/**)",
+      "Read(/ideas/**)",
       "Read(~/.ssh/**)",
       "Read(~/.aws/**)",
       "Read(~/.kube/**)"
@@ -28,6 +29,8 @@
       "Bash(git * push *)",
       "Edit(/.claude/settings.json)",
       "Edit(/scripts/check-starter.sh)",
+      "Edit(/scripts/run-checks.sh)",
+      "Edit(/scripts/test-check-starter.sh)",
       "Edit(tests/**)",
       "Edit(test/**)",
       "Edit(spec/**)",

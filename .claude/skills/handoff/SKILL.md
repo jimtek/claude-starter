@@ -1,0 +1,23 @@
+---
+name: handoff
+description: Save where things stand in docs/handoff.md so a new session can continue without rediscovering it.
+argument-hint: "[anything the next session should know]"
+disable-model-invocation: true
+---
+
+From me: $ARGUMENTS
+
+1. Look at this session, `git status` and "Current work" in CLAUDE.md. Don't
+   explore the code again.
+2. Rewrite `docs/handoff.md`, keeping its opening instructions and headings:
+   - "Updated:" today's date and the branch.
+   - Where things stand, including uncommitted files and whether checks pass,
+     if known from this session. Say "not run" rather than guess.
+   - Decisions, failed attempts and open questions that no other file records.
+     Move a lasting design decision to `docs/decisions/` only if I agree.
+   - Next action: the first concrete thing to do.
+3. Correct "Next:" in CLAUDE.md if it's out of date.
+4. Commit the note alone: `git commit docs/handoff.md -m "Update handoff note"`.
+   Leave all other changes uncommitted and don't push.
+5. Show me the note. List anything uncommitted or unpushed, since that won't be
+   on another machine.

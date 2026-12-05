@@ -10,18 +10,23 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 ## Current work
 - Spec: none
 - Task: none
+- Next: /kickoff
+@docs/handoff.md
 
 ## Commands
-- Test: {{TEST_COMMAND}}
-- Build: {{BUILD_COMMAND}}
-- Lint: {{LINT_COMMAND}}
+- Checks: `scripts/run-checks.sh` runs test, lint and build. Don't pipe it.
+- One test file: {{ONE_TEST_FILE_COMMAND}}
+- Test paths: `tests/**`
 
 ## Workflow
 Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Steps: /spec, /feature-plan, /test-first (one task), /spec-review, /retro.
-- I run these. When the next step is due, name it and stop.
+- I run these. When one stops, name the next step and write it in "Next:"
+  under Current work.
 - A file is approved only when its Status line says so. Change it only after I
   say yes.
+- Changing an approved spec, plan or task list, other than recording progress,
+  sets it and every later file in its folder back to draft.
 
 ## Tests
 - Write tests from the acceptance criteria, show them failing for the expected
@@ -30,13 +35,15 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Never edit, skip or delete an approved test or its configuration to get a
   pass. If a test seems wrong, stop and ask.
 - Don't write code that only handles the test's inputs.
+- A task is done only when `scripts/run-checks.sh` exits 0.
 
 ## What to read
 - For feature work, read only the current spec folder and work only on the
   current task. Don't open other features' specs.
 - Only when needed: SPEC.md (purpose, scope), docs/workflow.md (full process),
   docs/lessons-learned.md (before planning), docs/decisions/ (before changing
-  a design choice).
+  a design choice), docs/permissions.md (before changing permission rules).
+- Don't open, search or diff `ideas/`: those features aren't ready yet.
 
 ## Rules
 - Note other ideas under "Later" in tasks.md; don't build them.
@@ -44,7 +51,7 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 
 ## Commits
 - Commit without asking at these points only: an approved spec, plan or tasks
-  file; approved failing tests; a task whose tests now pass.
+  file; approved failing tests and any stub; a task whose checks now pass; /handoff.
 - One purpose per commit. Keep tests and implementation in separate commits.
 - If a commit would be too big to review or revert on its own, split the task.
 - Never push, amend, rebase, reset or discard work without asking.

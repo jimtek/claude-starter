@@ -11,15 +11,21 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
 
        gh repo create my-project --private --clone --template OWNER/claude-starter
 
-2. Open the folder in Claude Code and accept the trust prompt.
-3. Type `/kickoff`.
+2. Open the project folder itself in Claude Code, not a folder above it, and
+   accept the trust prompt.
+3. Type `/kickoff`. Among other things, it shows which files and folders Claude
+   can't read or change. To change them later, see
+   [docs/permissions.md](docs/permissions.md).
 
 ## Workflow
 `/spec` → `/feature-plan` → `/test-first` (once per task) → `/spec-review` →
 `/retro`
 
-You type each command, and approve each stage before the next begins. Details:
-[docs/workflow.md](docs/workflow.md).
+You type each command, and approve each stage before the next begins. The
+"Next:" line in CLAUDE.md names the command to run next, so you can pick up in
+a new session. Details: [docs/workflow.md](docs/workflow.md).
+
+Type `/handoff` before stopping partway, so the next session can pick up.
 
 ## Personal settings
 Keep these out of the repo:
@@ -32,8 +38,11 @@ Keep these out of the repo:
   such as allowing a command you run often.
 
 ## Improve the template
-Apply the `starter` lessons from `/retro` here, then run:
+Apply the `starter` lessons from `/retro` here. To change
+`scripts/check-starter.sh`, change its tests in `scripts/test-check-starter.sh`
+first. Then run both:
 
     scripts/check-starter.sh
+    scripts/test-check-starter.sh
 
-It needs `jq` or `python3`.
+The checker needs `jq` or `python3`; its tests need `python3`.

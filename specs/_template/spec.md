@@ -9,8 +9,10 @@ Who needs what, and why. Two or three lines.
 What the user can do or sees. No implementation.
 
 ## Acceptance criteria
-Each one is observable and testable.
+One per behavior, each observable and testable. List examples of the same
+behavior under it; each example gets a test.
 - AC1: Given ..., when ..., then ...
+  - Example: ... gives ...
 
 ## Out of scope
 

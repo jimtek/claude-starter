@@ -234,6 +234,24 @@ run_case "a task names a missing criterion" "AC3 is not in spec.md" \
 run_case "AC12 doesn't count as AC1" "AC1 is in no task" \
   'feature approved approved approved AC12 AC2'
 
+section "Handoff"
+run_case "the handoff note is missing" "missing file: docs/handoff.md" \
+  'rm -f docs/handoff.md'
+run_case "the handoff command is missing" \
+  "missing file: .claude/skills/handoff/SKILL.md" \
+  'rm -rf .claude/skills/handoff'
+run_case "Claude can start the handoff command" \
+  "handoff/SKILL.md lacks disable-model-invocation" \
+  'edit .claude/skills/handoff/SKILL.md "/^disable-model-invocation:/d"'
+run_case "the handoff command pre-approves tools" \
+  "handoff/SKILL.md pre-approves tools" \
+  'skill_field handoff allowed-tools "Bash(*)"'
+run_case "CLAUDE.md doesn't load the note" \
+  "handoff: CLAUDE.md doesn't load docs/handoff.md" \
+  'edit CLAUDE.md "/^@docs\/handoff.md$/d"'
+run_case "the handoff note is too long" "line limit: docs/handoff.md" \
+  'yes "" | head -n 41 >> docs/handoff.md'
+
 total=$((passed + failed))
 echo
 if [ "$failed" -gt 0 ]; then

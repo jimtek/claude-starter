@@ -23,9 +23,10 @@ marked done. Check:
    inputs or test environment, mocks of the thing under test. Look for inputs
    the tests don't use that would break the code.
 4. **Changed tests:** for each test commit in `tasks.md`, note the tests it
-   added. Check `git log -p <hash>..HEAD` and `git status` for later changes to
-   them or to test configuration. New tests are fine. Changing or removing an
-   existing test is a finding unless its commit is listed under "Test fixes".
+   added. For later changes to them or to test configuration, check `git status`
+   and `git log -p <hash>..HEAD -- <paths>`, with the Test paths from CLAUDE.md.
+   New tests are fine. Changing or removing an existing test is a finding
+   unless its commit is listed under "Test fixes".
 5. **Scope:** behavior the spec doesn't ask for, or lists as out of scope.
 6. **Checks:** run `scripts/run-checks.sh` exactly as written and report its
    real result.

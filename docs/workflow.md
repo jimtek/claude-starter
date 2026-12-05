@@ -21,6 +21,9 @@ before the one it depends on, or while approved tasks miss a criterion.
 To fix a review finding, run `/feature-plan <finding>` to add a task for it,
 then `/test-first`. If the finding is new behavior, revise the spec first.
 
+Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
+it, so it won't act on them early. When one is ready, describe it in `/spec`.
+
 ## Specs and tasks
 - Each behavior gets one acceptance criterion, with its examples listed under
   it. Every example gets a test.

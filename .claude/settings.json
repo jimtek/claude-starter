@@ -17,6 +17,7 @@
       "Read(kubeconfig.yml)",
       "Read(*.kubeconfig)",
       "Read(secrets/**)",
+      "Read(/ideas/**)",
       "Read(~/.ssh/**)",
       "Read(~/.aws/**)",
       "Read(~/.kube/**)"

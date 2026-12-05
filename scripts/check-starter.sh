@@ -114,7 +114,7 @@ listed_test_paths() {
 if ! found=$(rules) || [ ! -f "$settings" ]; then
   fail "permission rules: cannot read $settings"
 else
-  for rule in 'deny Read(.env)' 'ask Bash(git push *)'; do
+  for rule in 'deny Read(.env)' 'deny Read(/ideas/**)' 'ask Bash(git push *)'; do
     printf '%s\n' "$found" | grep -Fqx "$rule" || fail "permission rules: missing $rule"
   done
   if printf '%s\n' "$found" | grep -q '^allow '; then

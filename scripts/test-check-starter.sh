@@ -164,6 +164,8 @@ section "Existing checks"
 run_case "the unchanged starter" pass ':'
 run_case "a required file is missing" "missing file: docs/workflow.md" \
   'rm docs/workflow.md'
+run_case "the permissions guide is missing" "missing file: docs/permissions.md" \
+  'rm -f docs/permissions.md'
 run_case "settings.json is not JSON" "settings parse:" \
   'printf "{" > .claude/settings.json'
 run_case "a skill has no description" "retro/SKILL.md has no description" \

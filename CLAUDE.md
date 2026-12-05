@@ -1,0 +1,50 @@
+# {{PROJECT_NAME}}
+
+If this file still has double-brace placeholders, ask me to run /kickoff.
+
+## Direction
+{{WHAT_IT_IS_AND_WHO_IT_IS_FOR}}
+{{CURRENT_GOAL}}
+{{HARD_CONSTRAINTS}}
+
+## Current work
+- Spec: none
+- Task: none
+
+## Commands
+- Test: {{TEST_COMMAND}}
+- Build: {{BUILD_COMMAND}}
+- Lint: {{LINT_COMMAND}}
+
+## Workflow
+Spec, then plan, then tasks, then code. I approve each before the next starts.
+- Steps: /spec, /feature-plan, /test-first (one task), /spec-review, /retro.
+- I run these. When the next step is due, name it and stop.
+- A file is approved only when its Status line says so. Change it only after I
+  say yes.
+
+## Tests
+- Write tests from the acceptance criteria, show them failing for the expected
+  reason, and stop for my review.
+- Once I approve them, commit them, then implement until they pass.
+- Never edit, skip or delete an approved test or its configuration to get a
+  pass. If a test seems wrong, stop and ask.
+- Don't write code that only handles the test's inputs.
+
+## What to read
+- For feature work, read only the current spec folder and work only on the
+  current task. Don't open other features' specs.
+- Only when needed: SPEC.md (purpose, scope), docs/workflow.md (full process),
+  docs/lessons-learned.md (before planning), docs/decisions/ (before changing
+  a design choice).
+
+## Rules
+- Note other ideas under "Later" in tasks.md; don't build them.
+- Never read or print secrets.
+
+## Commits
+- Commit without asking at these points only: an approved spec, plan or tasks
+  file; approved failing tests; a task whose tests now pass.
+- One purpose per commit. Keep tests and implementation in separate commits.
+- If a commit would be too big to review or revert on its own, split the task.
+- Never push, amend, rebase, reset or discard work without asking.

@@ -22,6 +22,8 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 - I run these. When the next step is due, name it and stop.
 - A file is approved only when its Status line says so. Change it only after I
   say yes.
+- Changing an approved spec, plan or task list, other than recording progress,
+  sets it and every later file in its folder back to draft.
 
 ## Tests
 - Write tests from the acceptance criteria, show them failing for the expected

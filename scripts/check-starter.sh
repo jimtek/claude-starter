@@ -4,6 +4,7 @@
 cd "$(dirname "$0")/.." || exit 1
 
 MAX_CLAUDE_LINES=59
+MAX_HANDOFF_LINES=40
 failures=0
 fail() {
   echo "FAIL $1"
@@ -15,11 +16,12 @@ for f in \
   README.md CLAUDE.md SPEC.md .gitignore \
   specs/_template/spec.md specs/_template/plan.md specs/_template/tasks.md \
   docs/workflow.md docs/permissions.md docs/lessons-learned.md \
-  docs/decisions/0000-template.md \
+  docs/decisions/0000-template.md docs/handoff.md \
   tests/README.md .claude/settings.json scripts/run-checks.sh \
   .claude/skills/kickoff/SKILL.md .claude/skills/spec/SKILL.md \
   .claude/skills/feature-plan/SKILL.md .claude/skills/test-first/SKILL.md \
-  .claude/skills/spec-review/SKILL.md .claude/skills/retro/SKILL.md
+  .claude/skills/spec-review/SKILL.md .claude/skills/retro/SKILL.md \
+  .claude/skills/handoff/SKILL.md
 do
   [ -f "$f" ] || fail "missing file: $f"
 done
@@ -64,7 +66,7 @@ for f in .claude/skills/*/SKILL.md; do
       fail "skill frontmatter: $f has no $key"
   done
   case $f in
-    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/*)
+    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/*)
       printf '%s\n' "$fields" | grep -q '^disable-model-invocation:[[:space:]]*true[[:space:]]*$' ||
         fail "skill lock: $f lacks disable-model-invocation: true"
       if printf '%s\n' "$fields" | grep -q '^allowed-tools:'; then
@@ -148,7 +150,16 @@ else
     fail "line limit: CLAUDE.md has $lines lines (max $MAX_CLAUDE_LINES)"
 fi
 
-# 6. In each feature folder, approvals come in order: spec, plan, tasks. Once
+# 6. CLAUDE.md loads the handoff note into every session, so it stays short.
+grep -qx '@docs/handoff.md' CLAUDE.md 2>/dev/null ||
+  fail "handoff: CLAUDE.md doesn't load docs/handoff.md"
+if [ -f docs/handoff.md ]; then
+  lines=$(awk 'END { print NR }' docs/handoff.md)
+  [ "$lines" -le "$MAX_HANDOFF_LINES" ] ||
+    fail "line limit: docs/handoff.md has $lines lines (max $MAX_HANDOFF_LINES)"
+fi
+
+# 7. In each feature folder, approvals come in order: spec, plan, tasks. Once
 # the tasks are approved, every criterion has a task, and every criterion a
 # task lists is in the spec.
 status() {

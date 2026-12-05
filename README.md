@@ -25,6 +25,8 @@ You type each command, and approve each stage before the next begins. The
 "Next:" line in CLAUDE.md names the command to run next, so you can pick up in
 a new session. Details: [docs/workflow.md](docs/workflow.md).
 
+Type `/handoff` before stopping partway, so the next session can pick up.
+
 ## Personal settings
 Keep these out of the repo:
 - `~/.claude/CLAUDE.md`: how you like replies, explanations and commit style.

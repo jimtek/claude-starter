@@ -25,6 +25,11 @@ Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
 it, so it won't act on them early. When one is ready, describe it in `/spec`.
 
 ## Sessions
+- `docs/handoff.md` is loaded into every session. Claude adds decisions, failed
+  attempts and open questions to it as you work.
+- Before stopping partway, type `/handoff`. It rewrites the note and commits it
+  alone. Unfinished work stays uncommitted, and nothing is pushed.
+- If a session ends without it, the note may be incomplete: check `git status`.
 - Start a fresh session for each task, or type `/clear`. Progress lives in
   files, not in the chat: "Current work" in CLAUDE.md names the spec, the task
   and the next step, and each command picks up where it stopped.

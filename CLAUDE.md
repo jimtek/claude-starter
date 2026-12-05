@@ -11,6 +11,7 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 - Spec: none
 - Task: none
 - Next: /kickoff
+@docs/handoff.md
 
 ## Commands
 - Checks: `scripts/run-checks.sh` runs test, lint and build. Don't pipe it.
@@ -50,7 +51,7 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 
 ## Commits
 - Commit without asking at these points only: an approved spec, plan or tasks
-  file; approved failing tests and any stub; a task whose checks now pass.
+  file; approved failing tests and any stub; a task whose checks now pass; /handoff.
 - One purpose per commit. Keep tests and implementation in separate commits.
 - If a commit would be too big to review or revert on its own, split the task.
 - Never push, amend, rebase, reset or discard work without asking.

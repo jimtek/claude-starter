@@ -10,6 +10,7 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 ## Current work
 - Spec: none
 - Task: none
+- Next: /kickoff
 
 ## Commands
 - Checks: `scripts/run-checks.sh` runs test, lint and build. Don't pipe it.
@@ -19,7 +20,8 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 ## Workflow
 Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Steps: /spec, /feature-plan, /test-first (one task), /spec-review, /retro.
-- I run these. When the next step is due, name it and stop.
+- I run these. When one stops, name the next step and write it in "Next:"
+  under Current work.
 - A file is approved only when its Status line says so. Change it only after I
   say yes.
 - Changing an approved spec, plan or task list, other than recording progress,

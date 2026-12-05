@@ -33,4 +33,5 @@ marked done. Check:
 
 List findings from most to least serious, each with file and line. Mark a
 suspected bug you couldn't confirm as "unconfirmed", with a test that would
-show it. Then say what you could not check.
+show it. Then say what you could not check, and name the next step:
+`/feature-plan <finding>` for a finding to fix, or `/retro`.

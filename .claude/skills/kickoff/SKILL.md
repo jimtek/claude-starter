@@ -29,5 +29,5 @@ check which steps below are done and continue from the first that isn't.
    `docs/workflow.md`.
 8. Run `scripts/check-starter.sh`. Show me what changed and the output of both
    scripts, and stop.
-9. After I approve, set `Status: approved` in SPEC.md and commit. Tell me the
-   next step is `/spec`.
+9. After I approve, set `Status: approved` in SPEC.md, set "Next:" in CLAUDE.md
+   to `/spec <first feature>` and commit. Tell me the next step is `/spec`.

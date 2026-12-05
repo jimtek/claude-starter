@@ -21,8 +21,9 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
 `/spec` → `/feature-plan` → `/test-first` (once per task) → `/spec-review` →
 `/retro`
 
-You type each command, and approve each stage before the next begins. Details:
-[docs/workflow.md](docs/workflow.md).
+You type each command, and approve each stage before the next begins. The
+"Next:" line in CLAUDE.md names the command to run next, so you can pick up in
+a new session. Details: [docs/workflow.md](docs/workflow.md).
 
 ## Personal settings
 Keep these out of the repo:

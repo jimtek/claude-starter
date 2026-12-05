@@ -12,9 +12,8 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 - Task: none
 
 ## Commands
-- Test: {{TEST_COMMAND}}
-- Build: {{BUILD_COMMAND}}
-- Lint: {{LINT_COMMAND}}
+- Checks: `scripts/run-checks.sh` runs test, lint and build. Don't pipe it.
+- One test file: {{ONE_TEST_FILE_COMMAND}}
 - Test paths: `tests/**`
 
 ## Workflow

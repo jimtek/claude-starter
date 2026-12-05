@@ -10,8 +10,10 @@ check which steps below are done and continue from the first that isn't.
 
 1. Interview me a few questions at a time: purpose, users, scope, out of scope,
    constraints, success criteria, stack, the test, lint and build commands, and
-   where tests and test config live. Ask instead of guessing.
-2. Fill in SPEC.md (one page) and every placeholder in CLAUDE.md. Remove the
+   where tests and test config live. Ask instead of guessing. Write each answer
+   into the file it belongs in as soon as I give it, so nothing is lost if the
+   session ends.
+2. Finish SPEC.md (one page) and every placeholder in CLAUDE.md. Remove the
    line in CLAUDE.md that asks for /kickoff.
 3. Read `.claude/settings.json` and tell me in plain words which paths Claude
    can't read or change, which it can read but not change, and which it must

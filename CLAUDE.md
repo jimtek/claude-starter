@@ -50,6 +50,8 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Never read or print secrets.
 
 ## Commits
+- Never commit to `main`; changes reach it only by merge. If on `main`, branch
+  first. After a branch's PR is merged, start a new branch from updated `main`.
 - Commit without asking at these points only: an approved spec, plan or tasks
   file; approved failing tests and any stub; a task whose checks now pass; /handoff.
 - One purpose per commit. Keep tests and implementation in separate commits.

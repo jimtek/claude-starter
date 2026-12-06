@@ -8,39 +8,27 @@ If SPEC.md says `Status: approved`, the project is set up: say so and ask what
 to change. If an earlier kickoff stopped partway, SPEC.md is still a draft:
 check which steps below are done and continue from the first that isn't.
 
-Ask one interview question at a time, never a list. Don't ask the next until
-I've given a value for this one: if my answer is empty or doesn't answer it, say
-what's missing and ask again. Never fill it in yourself. The one exception: if I
-say "later" to an open question other than stack, write "To be decided" and
-don't ask it again in this loop.
-- Open questions (project name, purpose, users, scope, out of scope,
-  constraints, success criteria, current goal, stack): write only the question
-  as your reply and end your turn, so I type into an empty box. Don't use
-  AskUserQuestion, and offer no examples, suggestions, defaults or choices
-  unless I ask. If I ask, give a few, then ask me for my answer. Record only
-  what I type or pick.
-- Setup questions (test command, lint command, build command, where tests and
-  test config live): use the AskUserQuestion tool, one question per call, with 2
-  to 4 choices that fit the stack. I can type my own under "Other". Offer "None"
-  only where none is a real answer. If I dismiss it, stop and tell me /kickoff
-  will resume there.
+Read `docs/interviews.md` and follow it. The parts are:
 
-On technical questions (stack and the setup questions) I may defer to you. If I
-ask for suggestions, give a few and let me pick. If I say "choose for me",
-propose one answer with a one-line reason, and record it only after I say yes.
+| Part | Name | Covers |
+|---|---|---|
+| 1 | Project | project name, purpose, users |
+| 2 | Scope | scope, out of scope |
+| 3 | Goal and limits | current goal, constraints, stack, success criteria |
+| 4 | Checks | test, lint and build commands; where tests and test config live |
+| 5 | Protections and review | steps 2 to 9; no new interview topics |
 
-1. Interview me in a loop until nothing is missing:
-   a. Compare what the files say with the items listed above. A gap is anything
-      empty, vague or contradicting another answer, or a success criterion
-      nobody could check.
-   b. Ask one question about the most important gap. Close the open-question gaps
-      before the setup ones, which depend on them.
-   c. Write my answer into the file it belongs in as soon as I give it, so
-      nothing is lost if the session ends.
-   d. Go back to a. An answer can open new gaps or reopen old ones.
-   Ask a follow-up only if the answer would change what you write.
-   When no gaps remain, summarize what you have, including anything left to be
-   decided, and ask what's wrong or missing. If I name something, loop again.
+- In parts 1 to 3, if I say "later" to anything but the stack, write
+  "To be decided" and don't ask it again in this run.
+- Part 4 holds the setup questions. Give 2 to 4 options that fit the stack for
+  each, and offer "None" only where it's a real answer. For a single setup
+  question, use AskUserQuestion; if I dismiss it, stop and tell me /kickoff will
+  resume there.
+
+1. Interview me through parts 1 to 4, in order. If resuming, start at the first
+   part with a gap. After part 4, summarize what you have, including anything
+   left to be decided, and ask what's wrong or missing. If I name something, go
+   back to its part.
 2. Finish SPEC.md (one page) and every placeholder in CLAUDE.md. Remove the
    line in CLAUDE.md that asks for /kickoff.
 3. Read `.claude/settings.json` and tell me in plain words which paths Claude

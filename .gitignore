@@ -15,6 +15,9 @@ kubeconfig.yml
 .kube/
 secrets/
 
+# Interview scratch file, see docs/interviews.md
+/answers.md
+
 # Personal Claude Code files
 .claude/settings.local.json
 CLAUDE.local.md

@@ -24,6 +24,11 @@ then `/test-first`. If the finding is new behavior, revise the spec first.
 Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
 it, so it won't act on them early. When one is ready, describe it in `/spec`.
 
+## Interviews
+`/kickoff` and `/spec` each have up to 5 parts, and every question says which one
+you're in. When a part has several questions, you type your answers into a table
+in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
+
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed
   attempts and open questions to it as you work.

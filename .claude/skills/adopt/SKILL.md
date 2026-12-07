@@ -20,9 +20,9 @@ If SPEC.md says `Status: approved`, don't assume the setup works: run
   relative. A relative path counts from the companion. If they name different
   folders, or a folder that one of these names is gone, the folder moved. It
   moved too if a full path that `/adopt` wrote (in the Edit and Read rules, in
-  "Test paths:", or in `additionalDirectories`) differs from the repo's current
-  full path. This happens when both folders move together. If I gave no path and the folder is gone, ask me for
-  the new one. Update all seven: "Code repo:", the `cd` line in
+  "Test paths:", or in `additionalDirectories`) doesn't start with the repo's
+  current full path. This happens when both folders move together. If I gave no
+  path and the folder is gone, ask me for the new one. Update all seven: "Code repo:", the `cd` line in
   `scripts/run-checks.sh`, "Test paths:", the Edit and Read rules and
   `additionalDirectories` in `.claude/settings.json`, and the team's import in
   CLAUDE.md. Show me each change and ask first. Run both scripts again. Once they
@@ -31,7 +31,8 @@ If SPEC.md says `Status: approved`, don't assume the setup works: run
 - Otherwise, repair only what fails.
 
 If an earlier run stopped partway, SPEC.md is still a draft: check which steps
-below are done and continue from the first that isn't.
+below are done and continue from the first that isn't. Step 9 isn't done until I
+approve: run it again and show me the result.
 
 1. Check that the path is a Git repo and isn't the companion.
    - Look at every remote in `git remote -v`. If `starter` exists, don't rename
@@ -42,8 +43,11 @@ below are done and continue from the first that isn't.
      remote points at the starter, there is nothing to disable.
    - If `git config core.hooksPath` is `.githooks`, unset it. The hook belongs to
      the starter.
-   - Show me the Git name and email that each repo will use. If I want another in
-     the companion, set it for this repo only. Never set one in the team's repo.
+   - In each repo, read `git config user.name` and `git config user.email`. If one
+     prints nothing, tell me that Git would make it up from the computer's
+     account, and ask what to use. Set it for the companion only. For the team's
+     repo, give me the exact `git -C <path> config ...` commands to run myself.
+     Mention that the team may expect my work address.
 2. Add the path to `additionalDirectories` in `.claude/settings.json`, after I
    agree. If you still can't read the team's repo, ask me to start a new session
    and type `/adopt <path>` again, because no path is stored yet.
@@ -66,6 +70,7 @@ below are done and continue from the first that isn't.
      `@../acme-api/CLAUDE.md`. Claude Code asks me to approve that import. If the
      path has a space, write `\ ` for it. We haven't confirmed that Claude Code
      accepts this: tell me to check in the next session that the import loaded.
+   - Set "Next:" to `/adopt <path>`, so that a new session resumes here.
    - Replace the line "Never commit to `main` or merge a PR..." with "Commit
      where `docs/adopted-repo.md` says. Never merge a PR." The old line
      contradicts the rules file.
@@ -92,7 +97,8 @@ below are done and continue from the first that isn't.
    deliberate mistakes to the team's repo, as `/kickoff` does.
 9. Delete `.github/workflows/starter-checks.yml`. Run `scripts/check-starter.sh`.
    Show me what changed in the companion, the output of both scripts, and
-   `git -C <path> status --short`. Then stop.
+   `git -C <path> status --short`. Then stop with this request: "Setup isn't
+   finished. Reply "approved" and I'll mark it approved and commit it."
 10. After I approve, set `Status: approved` in SPEC.md and set "Next:" in
     CLAUDE.md to `/spec <first feature>`. Run `scripts/check-starter.sh` again and
     commit in the companion once it passes. Don't push. Tell me the next step is

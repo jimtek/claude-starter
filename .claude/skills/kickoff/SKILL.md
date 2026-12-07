@@ -4,8 +4,9 @@ description: Interview me about a new project, fill in SPEC.md and CLAUDE.md, sh
 disable-model-invocation: true
 ---
 
-If SPEC.md says `Status: approved`, the project is set up: say so and ask what
-to change. If an earlier kickoff stopped partway, SPEC.md is still a draft:
+If SPEC.md says `Status: approved`, don't assume the setup works: run
+`scripts/check-starter.sh` and `scripts/run-checks.sh`, tell me what's missing or
+failing, and ask what to change. If an earlier kickoff stopped partway, SPEC.md is still a draft:
 check which steps below are done and continue from the first that isn't.
 
 Before the interview:
@@ -60,6 +61,18 @@ Read `docs/interviews.md` and follow it. The parts are:
    add one test that only proves it runs. Fill in `scripts/run-checks.sh`,
    deleting the line of any check that doesn't apply, and run it. Fix the setup
    until it passes.
+   Then prove that each check can fail. One at a time, add a temporary file with
+   a mistake the check must catch, run `scripts/run-checks.sh`, see that check
+   fail and delete the file: a failing test, a lint error and a build or type
+   error. If code runs in more than one place, such as a browser and a server,
+   also use a name in each that exists only in the other. Fix any check that
+   accepts a mistake, and show me a table of the results.
+   If the stack saves data, prove that too, with the exact libraries and versions
+   chosen: a throwaway script that opens the database, writes, closes it, opens
+   it again and reads. If it fails, come back to me about the stack now, not
+   during the first feature.
+   Keep throwaway scripts, screenshots and test databases outside the repo. If a
+   tool can only write inside it, give it a folder that Git and the linter skip.
    If the project is on GitHub, offer `.github/workflows/checks.yml`: on each
    pull request, with `permissions: contents: read`, check out the code, install
    the stack's version and locked dependencies, and run `scripts/run-checks.sh`.

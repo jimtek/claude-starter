@@ -4,7 +4,8 @@ description: Record lessons from recent work, keep CLAUDE.md current, and say wh
 disable-model-invocation: true
 ---
 
-1. Look at this session, the current spec folder and the recent git log.
+1. Look at this session, the current spec folder, the git log since the last
+   lesson was added, and what reviews and PR comments found since then.
 2. Ask me what went well and what didn't.
 3. Propose lessons, one specific, actionable line each. Tag each `project` or
    `starter` (it would help any project in any stack).

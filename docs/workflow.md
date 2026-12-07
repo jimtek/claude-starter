@@ -24,7 +24,17 @@ then `/test-first`. If the finding is new behavior, revise the spec first.
 Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
 it, so it won't act on them early. When one is ready, describe it in `/spec`.
 
+If you ask Claude directly for a fix or change, it first adds a task to
+`tasks.md` with the criteria it affects and "Requested directly" with the date.
+Your request approves that task, so the list stays approved, but not its tests:
+they're still written first and shown to you. If the change isn't covered by the
+spec, the spec is revised first. The task is done when the checks pass, like any
+other.
+
 ## Reviews
+- What was reviewed must be what gets merged. If behavior, tests or configuration
+  changed after the commit on the last "Reviews" line, run `/spec-review` again
+  before merging. It covers that change only, from round 3.
 - Run `/spec-review` after every 5 tasks and again when all are done, so a
   mistake is found before later tasks copy it. It looks for bugs the spec doesn't
   mention as well as unmet criteria.

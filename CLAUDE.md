@@ -21,8 +21,7 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 ## Workflow
 Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Steps: /spec, /feature-plan, /test-first (one task), /spec-review, /retro.
-- I run these. When one stops, name the next step and write it in "Next:"
-  under Current work.
+- I run these. When one stops, name the next step and write it in "Next:".
 - Only its Status line makes a file approved. Change that only after I say yes.
 - Changing an approved spec, plan or task list, other than recording progress,
   sets it and every later file in its folder back to draft.
@@ -45,6 +44,7 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Don't open, search or diff `ideas/`: those features aren't ready yet.
 
 ## Rules
+- If I ask for a change that has no task, add one first (docs/workflow.md).
 - Note other ideas under "Later" in tasks.md; don't build them.
 - Fix a bug everywhere it occurs, not only where it was found.
 - Never read or print secrets.

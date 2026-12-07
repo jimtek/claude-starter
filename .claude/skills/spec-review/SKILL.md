@@ -22,6 +22,9 @@ Use the lines under "Reviews" in `tasks.md`:
 - **The same tasks again, after fixes:** add 1 to the round. In round 2, review
   them again in full. From round 3, review only what changed since the commit on
   the last line, plus the code that calls it or that it calls.
+- **Anything else changed since the last line:** review that change the same way,
+  even if no task lists it. Report a change to behavior, tests or configuration
+  that has no task as a finding.
 
 Don't repeat a finding that was already reported and decided.
 
@@ -64,7 +67,8 @@ what goes wrong:
 - **Pre-existing:** an important problem that was there before this work.
 - **Nit:** anything else. List at most 5, and say how many you left out.
 
-Then say what you could not check. If this is round 3 or later and there are
+Name the commit you reviewed and any uncommitted changes. Then say what you could
+not check. If this is round 3 or later and there are
 still Important findings, say what they have in common and suggest a change of
 approach, not more separate fixes.
 

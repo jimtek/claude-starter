@@ -2,6 +2,8 @@
 # Tests scripts/check-starter.sh. Each case copies the files the checker reads
 # to a temporary folder, changes one thing and runs the checker on the copy.
 # Needs python3. Colors show only in a terminal; set NO_COLOR to turn them off.
+# Each case's change is in single quotes on purpose: run_case runs it later.
+# shellcheck disable=SC2016
 cd "$(dirname "$0")/.." || exit 2
 command -v python3 >/dev/null 2>&1 || { echo "Needs python3"; exit 2; }
 

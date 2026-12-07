@@ -83,6 +83,14 @@ def count_usage(sessions, pr):
     return [len(responses), *(sum(column) for column in zip(*responses.values()))]
 
 
+def shorten(tokens):
+    if tokens < 1000:
+        return str(tokens)
+    if tokens < 999_950:  # From here, K would round to 1000.0K.
+        return f"{tokens / 1000:.1f}K"
+    return f"{tokens / 1_000_000:.1f}M"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Save a PR's Claude Code token usage.")
     parser.add_argument("number", nargs="?", type=int, help="default: the current branch's PR")
@@ -107,7 +115,8 @@ def main():
         print(f"No usage found for {name}.")
         return
 
-    cells = [pr["headRefName"], datetime.date.today().isoformat(), *(f"{n:,}" for n in usage)]
+    cells = [pr["headRefName"], datetime.date.today().isoformat(),
+             f"{usage[0]:,}", *map(shorten, usage[1:])]
     row = f"{start} {' | '.join(cells)} |"
     if old is None:
         lines.append(row)

@@ -53,6 +53,8 @@ def link(number, url=None):
 
 
 class PrUsageTest(unittest.TestCase):
+    before_run = None  # Called in the script's process just before it starts.
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -92,7 +94,7 @@ class PrUsageTest(unittest.TestCase):
         )
         return subprocess.run(
             [sys.executable, str(self.project / "scripts" / "pr_usage.py"), *args],
-            env=env, capture_output=True, text=True,
+            env=env, capture_output=True, text=True, preexec_fn=self.before_run,
         )
 
     def succeed(self, *args):
@@ -246,6 +248,53 @@ class PrUsageTest(unittest.TestCase):
             f.write('{"type": "assis')
         self.succeed()
         self.assertEqual(self.row(6)[1][0], "1")
+
+    def test_skips_a_line_cut_inside_a_character(self):
+        path = self.log("a", response("m1", "feature"))
+        with path.open("ab") as f:
+            f.write(b'{"type": "assistant", "text": "caf\xc3\n')
+            f.write(json.dumps(response("m2", "feature")).encode() + b"\n")
+        self.succeed()
+        self.assertEqual(self.row(6)[1][0], "2")
+
+    def test_pr_0_is_not_the_current_pr(self):
+        self.log("a", response("m1", "feature"))
+        self.refuse("Can't find the PR", "0")
+
+    # Saving
+
+    def test_a_failed_save_keeps_every_row(self):
+        self.log("a", response("m1", "feature"), response("m2", "other"))
+        self.succeed("6")
+
+        def limit_file_size():
+            import resource
+            resource.setrlimit(resource.RLIMIT_FSIZE, (50, 50))
+
+        self.before_run = limit_file_size
+        self.refuse("Can't save pr-usage.md", "7")
+        self.assertEqual({p.name for p in self.project.iterdir()}, {"scripts", "pr-usage.md"})
+
+    def test_git_ignores_the_temporary_file(self):
+        lines = (SCRIPTS.parent / ".gitignore").read_text().splitlines()
+        self.assertIn("/pr-usage.md.tmp", lines)
+
+    def test_an_empty_file_gets_the_table_header(self):
+        self.log("a", response("m1", "feature"))
+        self.saved.write_text("")
+        self.succeed()
+        self.assertIn("| PR | Branch |", self.saved.read_text())
+
+    def test_explains_that_a_saved_row_was_edited(self):
+        self.log("a", response("m1", "feature"))
+        for name, row in {
+            "responses in K": "| #6 | feature | 2026-12-07 | 1.2K | 1 | 10 | 100 | 1.0K |",
+            "extra column": "| #6 | feature | 2026-12-07 | 1 | 1 | 10 | 100 | 1.0K | my note |",
+            "cut short": "| #6 | feature | 2026",
+        }.items():
+            with self.subTest(name):
+                self.saved.write_text(row + "\n")
+                self.refuse("Can't read the row for PR #6 in pr-usage.md")
 
     # 5. Privacy
 

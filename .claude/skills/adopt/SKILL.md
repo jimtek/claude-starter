@@ -17,8 +17,11 @@ own checks write and what an install I approved writes. Run Git there with
 If SPEC.md says `Status: approved`, don't assume the setup works: run
 `scripts/check-starter.sh` and `scripts/run-checks.sh` and tell me what fails.
 - Resolve the path I gave and "Code repo:" to full paths, because one can be
-  relative. If they name different folders, or a folder that one of these names
-  is gone, the folder moved. If I gave no path and the folder is gone, ask me for
+  relative. A relative path counts from the companion. If they name different
+  folders, or a folder that one of these names is gone, the folder moved. It
+  moved too if a full path that `/adopt` wrote (in the Edit and Read rules, in
+  "Test paths:", or in `additionalDirectories`) differs from the repo's current
+  full path. This happens when both folders move together. If I gave no path and the folder is gone, ask me for
   the new one. Update all seven: "Code repo:", the `cd` line in
   `scripts/run-checks.sh`, "Test paths:", the Edit and Read rules and
   `additionalDirectories` in `.claude/settings.json`, and the team's import in

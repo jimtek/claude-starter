@@ -1,0 +1,146 @@
+---
+name: adopt
+description: Set up this companion for a team's existing repo. Read the repo, interview me, fill in the files, and point the checks at the repo.
+argument-hint: "<path to the existing repo>"
+disable-model-invocation: true
+---
+
+Path: $ARGUMENTS (if blank, use the "Code repo:" line in `docs/adopted-repo.md`;
+if there is none, ask me).
+
+"The companion" is this folder, a clone of the starter. "The team's repo" is that
+path. Change no branch or Git config there. Write no file there, except what its
+own checks write and what an install I approved writes. Run Git there with
+`git -C <path>`. Build every full path from `git -C <path> rev-parse
+--show-toplevel`.
+
+If SPEC.md says `Status: approved`, don't assume the setup works: run
+`scripts/check-starter.sh` and `scripts/run-checks.sh` and tell me what fails.
+- Resolve the path I gave, "Code repo:" and each relative `additionalDirectories`
+  entry to full paths. A relative path counts from the companion. The folder
+  moved if they name different folders, or if a folder that one of them names is
+  gone. It also moved if a full path that `/adopt` wrote (in the Edit and Read
+  rules or in "Test paths:") doesn't start with the repo's current full path.
+  This happens when both folders move together. If I gave no path and the folder
+  is gone, ask me for the new one.
+- If the folder moved, update these seven: "Code repo:", the `cd` line in
+  `scripts/run-checks.sh`, "Test paths:", the Edit rules, the Read rules,
+  `additionalDirectories` in `.claude/settings.json`, and the team's import in
+  CLAUDE.md. Show me each change and ask first. Run both scripts again. Once they
+  pass, commit the repair in the companion and don't push. Ask me to start a new
+  session.
+- Otherwise, repair only what fails.
+
+If an earlier run stopped partway, SPEC.md is still a draft: check which steps
+below are done and continue from the first that isn't. Step 9 isn't done until I
+approve: run it again and show me the result. If a new session doesn't have my
+answers to parts 3 and 4, ask for them again before step 5.
+
+1. Check that the path is a Git repo and isn't the companion.
+   - Look at every remote in `git remote -v`. If `starter` exists, don't rename
+     it. If another remote points at the starter, run `git remote rename <name>
+     starter`. If it's not clear what a remote is, show me its URL and ask.
+   - If a `starter` remote exists, run `git remote set-url --push starter
+     DISABLED`, so that nothing from the companion goes to the starter. If no
+     remote points at the starter, there is nothing to disable.
+   - If `git config core.hooksPath` is `.githooks`, unset it. The hook belongs to
+     the starter.
+   - In each repo, read `git config user.name` and `git config user.email`. Always
+     show me what each repo will use, because a personal address may be wrong for
+     the team. If one prints nothing, tell me that Git would make it up from the
+     computer's account, and ask what to use. Set it for the companion only. For
+     the team's repo, give me the exact `git -C <path> config ...` commands to run
+     myself. Mention that the team may expect my work address.
+   - Edit CLAUDE.md. Delete the line about `/kickoff` and the blank line after it.
+     Set "Next:" to `/adopt <path>`, so that a new session resumes here.
+2. Add the path to `additionalDirectories` in `.claude/settings.json`, after I
+   agree. If you still can't read the team's repo, ask me to start a new session
+   and type `/adopt <path>` again, because no path is stored yet.
+3. Read the team's README, contributing guide, CI files, configs, pull request
+   template, `CLAUDE.md` or `AGENTS.md`, and the last 30 commits. Note where each
+   fact comes from. Don't read secrets.
+4. Read `docs/interviews.md` and follow it, with the changes below. Then finish
+   SPEC.md (one page), REVIEW.md and every placeholder in CLAUDE.md. Put each
+   CLAUDE.md answer on one line, because CLAUDE.md has a line limit. The "One
+   test file" command must run from the companion, such as `cd ../acme-api &&
+   npx jest <file>`, with quotes if the path has a space. Otherwise
+   `/test-feature` looks for tests in the companion. In REVIEW.md, write the
+   worst failures for this repo's users, and the code that is high risk. Steps 5
+   to 8 use the answers from parts 3 and 4.
+5. Copy `.claude/skills/adopt/adopted-repo.md` to `docs/adopted-repo.md` and fill
+   it in from the answers. Use one line per answer and per known failure, because
+   the file has a 40-line limit. In "Code repo:", write only the path, relative to
+   the companion, such as `../acme-api`. Use no `~` and add no note after it. Then
+   edit CLAUDE.md:
+   - After `@docs/handoff.md`, add `@docs/adopted-repo.md`. Then add an import of
+     the team's `CLAUDE.md` (or `AGENTS.md`, if there is no `CLAUDE.md`), such as
+     `@../acme-api/CLAUDE.md`. Claude Code asks me to approve that import. If the
+     path has a space, write `\ ` for it. We haven't confirmed that Claude Code
+     accepts this: tell me to check in the next session that the import loaded.
+   - Replace the line "Never commit to `main` or merge a PR..." with "Commit
+     where `docs/adopted-repo.md` says. Never merge a PR." The old line
+     contradicts the rules file.
+   If the team wants AI credit, remove `attribution` from `.claude/settings.json`,
+   after I agree.
+6. List the Claude skills, hooks and permission rules in the team's repo. They
+   don't load from a second folder. Copy only what I choose, into the companion.
+7. Make the changes to `.claude/settings.json` that I approved in part 4. Don't
+   ask again.
+   - Ask rules for the team's tests and test config. Write each as
+     `Edit(//full/path/tests/**)`, with the full path from the root. `Edit(../...)`
+     protects nothing. Set "Test paths:" in CLAUDE.md to the same paths.
+   - Deny rules for the team's secret files, such as `Read(//full/path/.env)`.
+   - Deny rules for the merge commands of the team's Git host. The starter
+     already denies `gh pr merge`.
+8. In `scripts/run-checks.sh`, change only the `cd` line and the three commands.
+   In the `cd` line, replace only the `/..` after the closing parenthesis with
+   `/../<Code repo path>`, and leave the rest of the line as it is. For
+   `../acme-api`, that part becomes `/../../acme-api`.
+   Use the commands I approved in part 4. Delete the line of a check that CI
+   doesn't have. Ask me before you install anything I didn't approve. Run the
+   script, then `git -C <path> status --short`, and tell me if the run left new
+   files. If something new fails, propose a narrower command
+   that uses the tool's own options. Write what any narrower command leaves out
+   under "Known failures" in `docs/adopted-repo.md`, or "None". Don't add
+   deliberate mistakes to the team's repo, as `/kickoff` does.
+9. Delete `.github/workflows/starter-checks.yml`. Run `scripts/check-starter.sh`.
+   Show me what changed in the companion, the output of both scripts,
+   `git -C <path> status --short`, and the Git name and email of each repo. Then
+   stop with this request: "Setup isn't finished. Reply "approved" and I'll mark
+   it approved and commit it."
+10. After I approve, set `Status: approved` in SPEC.md and set "Next:" in
+    CLAUDE.md to `/spec <first feature>`. Run `scripts/check-starter.sh` again and
+    commit in the companion once it passes. Don't push. Tell me the next step is
+    `/spec`.
+
+## The interview
+
+| Part | Name | You bring | I answer |
+|---|---|---|---|
+| 1 | Project | a draft of the purpose, users, stack and scope, with the source of each fact | what is wrong or missing |
+| 2 | Your work | nothing | current goal (a deadline as a date), areas to avoid, the worst things to break |
+| 3 | Team rules | the branch, commit, test and pull request rules you found | unwritten rules, and any policy on AI use or credit |
+| 4 | Checks and protections | the commands from CI, a narrower command for each check that fails, the files to protect, and the merge commands to deny | yes or no to each proposal |
+
+- These parts replace the parts of `/kickoff`. Show "Part 1 of 4" and so on.
+- This overrides one rule in `docs/interviews.md`. You may draft facts that you
+  found in the team's repo. Before you ask, show them in the chat, each with its
+  source. Then ask me about each one, with "ok" as an option. I pick "ok" or
+  type a correction. A fact I haven't confirmed isn't an answer. Never draft my
+  goals or the team's unwritten rules.
+- Part 4 holds the setup questions. Its options may suggest answers.
+- Parts 3 and 4 have no file until steps 5 to 8. This is the exception to
+  writing each answer at once: keep them in the chat.
+- In parts 1 to 3, if I say "later", write "To be decided" and don't ask again
+  in this run.
+- Before part 4, pick only the test, lint and build commands from CI. Show me
+  those exact commands and the install they need, in one question. Run them once,
+  only after I say yes. Never run a CI command that deploys, publishes, releases,
+  or changes a database or service outside this computer. If a test needs such a
+  service, tell me and ask. If I say no, part 4 says the commands haven't been run.
+- Before you propose to skip a failing test, try a few other inputs on that code,
+  without changing the team's repo. Record the worst wrong result under "Known
+  failures", because a test name can hide a worse problem. Never deploy,
+  publish, release or change a database or service outside this computer, and ask
+  if a test needs one. This applies to these runs, and to step 8 when it finds a
+  new failure. Keep scratch files outside the team's repo.

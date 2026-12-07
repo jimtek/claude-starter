@@ -6,6 +6,7 @@ You start each stage by typing its command at the start of a message.
 | Command | Produces | You approve |
 |---|---|---|
 | `/kickoff` (once) | `SPEC.md`, `REVIEW.md`, CLAUDE.md placeholders, `scripts/run-checks.sh` | project spec |
+| `/adopt <path>` (once, instead of `/kickoff`) | the same files, for a team's existing repo, and `docs/adopted-repo.md` and permission rules | project spec |
 | `/spec <feature or folder>` | `specs/NNN-name/spec.md` | feature spec |
 | `/feature-plan` | `plan.md`, then `tasks.md` | each in turn |
 | `/test-first` (per task) | failing tests, then code | the tests |
@@ -48,8 +49,8 @@ other.
 
 ## Interviews
 `/kickoff` and `/spec` each have up to 5 parts, and every question says which one
-you're in. When a part has several questions, you type your answers into a table
-in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
+you're in. Claude asks in the question dialog: you pick an option or type your
+answer under "Other". Details: `docs/interviews.md`.
 
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed
@@ -91,9 +92,9 @@ in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
 - Approved tests don't change to make code pass. A wrong test is discussed,
   fixed, shown failing again, committed on its own and listed under "Test
   fixes" in `tasks.md`.
-- `scripts/run-checks.sh` runs every check: test, lint and build. A task starts
-  only from passing checks and is done only when the script exits 0. Run it
-  unpiped, since a pipe can hide the exit code; its last line is the result.
+- `scripts/run-checks.sh` runs every check. A task starts only from passing
+  checks and is done only when the script exits 0. Run it unpiped, since a pipe
+  can hide the exit code; its last line is the result.
 
 ## Commits
 Nothing is committed to `main` directly: work happens on a branch and reaches
@@ -146,6 +147,40 @@ version, commit and notes, and publishes only after you say yes. Merging never
 publishes anything.
 
 Don't move or delete a published tag. To fix a release, publish a new version.
+
+## Existing repos
+To use the starter in a team's repo, work from a companion: a clone of the
+starter that sits beside the team's repo. Type `/adopt <path>` in the companion
+instead of `/kickoff`; see the README. The team sees only normal code, tests,
+commits and pull requests.
+
+`docs/adopted-repo.md` in the companion holds the rules that differ. These
+rules override the other files. What each command writes:
+
+| Command | In the companion | In the team's repo |
+|---|---|---|
+| `/adopt` | `SPEC.md`, `REVIEW.md`, CLAUDE.md, `docs/adopted-repo.md`, `scripts/run-checks.sh`, `.claude/settings.json` (permission rules) | nothing, except what its own checks write and what an install you approved writes |
+| `/spec` | `specs/NNN-name/spec.md`, and "Current work" in CLAUDE.md | nothing |
+| `/feature-plan` | `plan.md`, `tasks.md`, and "Current work" in CLAUDE.md | nothing |
+| `/test-first` | progress in `tasks.md` and CLAUDE.md, in a commit after the code | the tests and the code, in separate commits, and a stub if the tests need one; the checks can write build output |
+| `/spec-review` | nothing: `/test-first`, `/feature-plan` or you add its result line to `tasks.md` later | nothing, but the checks it runs can write build output |
+| `/handoff` | `docs/handoff.md` | nothing |
+| `/retro` | `docs/lessons-learned.md`, `REVIEW.md` and CLAUDE.md, after you agree | nothing |
+
+- Commit specs and progress to the companion's `main`. The companion has no pull
+  requests.
+- Never commit to the team's default branch. Follow the team's pull request
+  rules and template.
+- The team's rules win for code, branches, commits and pull requests. The
+  starter's rules win for the workflow.
+- `/spec-review`, `/handoff` and `/retro` check both repos.
+- `/kickoff` and `/create-release` don't apply to a companion.
+- Don't put spec IDs or links to the companion in the team's repo.
+- If a folder moves, open the companion where it is now and type `/adopt <path
+  to the team's repo>`. Do this also if both folders moved. `/adopt` updates the
+  paths that it wrote, and shows each change first. Then start a new session.
+  Until you do, the rules for the team's tests and secret files protect
+  nothing.
 
 ## Permissions
 What Claude can't read or change, what it must ask about first, how to change

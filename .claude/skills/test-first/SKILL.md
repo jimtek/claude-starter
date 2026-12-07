@@ -11,10 +11,14 @@ Run `scripts/run-checks.sh` exactly as written, never piped or redirected, and
 judge it by its exit code.
 
 ## Start
-1. Check that `tasks.md` is `approved`, then run `scripts/check-starter.sh`. It
-   also checks the approval order and that every criterion has a task. If
-   either fails, stop and say why. If the last review's line isn't under
-   "Reviews" in `tasks.md`, add it.
+1. If `tasks.md` isn't `approved`: if `spec.md` or `plan.md` isn't approved, or
+   `tasks.md` has gaps or a criterion without a task, stop and name
+   `/feature-plan`. Otherwise show me `tasks.md` and ask me to approve it. After
+   I say yes, read the `SKILL.md` of `/feature-plan`, do its approval step for
+   `tasks.md` and go on. Then run `scripts/check-starter.sh`. It also checks the
+   approval order and that every criterion has a task. If it fails, stop and
+   say why.
+   If the last review's line isn't under "Reviews" in `tasks.md`, add it.
 2. If the task has a test commit, go to step 8. If its tests are written but
    not committed, show them and go to step 6.
 3. Run `scripts/run-checks.sh`. If it fails, stop: a task starts from passing

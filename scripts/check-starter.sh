@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.." || exit 1
 MAX_CLAUDE_LINES=59
 MAX_HANDOFF_LINES=40
 MAX_REVIEW_LINES=40
+MAX_ADOPTED_LINES=40
+adopted=docs/adopted-repo.md
 failures=0
 fail() {
   echo "FAIL $1"
@@ -23,15 +25,17 @@ for f in \
   .claude/skills/feature-plan/SKILL.md .claude/skills/test-first/SKILL.md \
   .claude/skills/spec-review/SKILL.md .claude/skills/retro/SKILL.md \
   .claude/skills/handoff/SKILL.md .claude/skills/test-feature/SKILL.md \
-  .claude/skills/create-release/SKILL.md
+  .claude/skills/create-release/SKILL.md \
+  .claude/skills/adopt/SKILL.md .claude/skills/adopt/adopted-repo.md
 do
   [ -f "$f" ] || fail "missing file: $f"
 done
 for f in scripts/run-checks.sh .githooks/pre-commit; do
   if [ -f "$f" ] && [ ! -x "$f" ]; then fail "not executable: $f"; fi
 done
-# Git doesn't copy this setting to a new clone.
-if git rev-parse --git-dir >/dev/null 2>&1 &&
+# Git doesn't copy this setting to a new clone. A companion keeps it off, so
+# that its commits don't run the hook, which belongs to the starter.
+if [ ! -f "$adopted" ] && git rev-parse --git-dir >/dev/null 2>&1 &&
   [ "$(git config core.hooksPath)" != .githooks ]; then
   fail "git hook: off in this clone; run: git config core.hooksPath .githooks"
 fi
@@ -42,7 +46,7 @@ if grep -q '^Status:[[:space:]]*approved[[:space:]]*$' SPEC.md 2>/dev/null; then
   if [ -f .github/workflows/starter-checks.yml ]; then
     fail "starter workflow: delete .github/workflows/starter-checks.yml, which only tests the template"
   fi
-  for f in CLAUDE.md SPEC.md REVIEW.md scripts/run-checks.sh; do
+  for f in CLAUDE.md SPEC.md REVIEW.md scripts/run-checks.sh "$adopted"; do
     if grep -q '{{[A-Z_]*}}' "$f" 2>/dev/null; then
       fail "placeholder: $f still has one, but SPEC.md is approved"
     fi
@@ -86,9 +90,13 @@ for f in .claude/skills/*/SKILL.md; do
       fail "skill frontmatter: $f has no $key"
   done
   case $f in
-    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/* | */test-feature/* | */create-release/*)
+    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/* | */test-feature/* | */create-release/* | */adopt/*)
       printf '%s\n' "$fields" | grep -q '^disable-model-invocation:[[:space:]]*true[[:space:]]*$' ||
         fail "skill lock: $f lacks disable-model-invocation: true"
+      # Claude Code replaces $ and a digit with an argument, so the text changes.
+      if grep -q '\$[0-9]' "$f"; then
+        fail "skill argument: $f has a dollar sign and a digit, which Claude Code replaces; write the text another way"
+      fi
       if printf '%s\n' "$fields" | grep -q '^allowed-tools:'; then
         grant=$(printf '%s\n' "$fields" |
           awk '/^allowed-tools:/ { sub(/^allowed-tools:[ \t]*/, ""); sub(/[ \t]+$/, ""); print }')
@@ -144,6 +152,17 @@ else
   done
   if printf '%s\n' "$found" | grep -q '^allow '; then
     fail "permission rules: allow list is not empty"
+  fi
+  # A companion's rules are read from the companion, so a path above it
+  # protects nothing.
+  if [ -f "$adopted" ]; then
+    relative=$(printf '%s\n' "$found" | grep -E '^[^ ]+ (Edit|Read)\(\.\./')
+    while IFS= read -r rule; do
+      [ -n "$rule" ] || continue
+      fail "relative rule: $rule; use a full path, such as //Users/me/repo/tests/**"
+    done <<EOF
+$relative
+EOF
   fi
   if ! paths=$(listed_test_paths); then
     fail "protected path: CLAUDE.md has no Test paths line"
@@ -237,6 +256,49 @@ for dir in specs/*/; do
       fail "criteria coverage: $dir: $id is not in spec.md"
   done
 done
+
+# 9. A companion keeps its rules for an existing repo in docs/adopted-repo.md,
+# which CLAUDE.md loads into every session, so it stays short. The repo must
+# exist, and nothing may push the companion's notes to the starter.
+if [ -f "$adopted" ]; then
+  grep -qx '@docs/adopted-repo.md' CLAUDE.md 2>/dev/null ||
+    fail "adopted repo: CLAUDE.md doesn't load $adopted"
+  lines=$(awk 'END { print NR }' "$adopted")
+  [ "$lines" -le "$MAX_ADOPTED_LINES" ] ||
+    fail "line limit: $adopted has $lines lines (max $MAX_ADOPTED_LINES)"
+  path=$(awk '/^- Code repo:/ {
+                sub(/^- Code repo:/, "")
+                gsub(/`/, "")
+                gsub(/^[ \t]+|[ \t\r]+$/, "")
+                print
+                exit
+              }' "$adopted")
+  if [ -z "$path" ]; then
+    fail "adopted repo: no Code repo line in $adopted"
+  elif ! repo_top=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null); then
+    fail "adopted repo: $path is not a Git repo"
+  elif [ "$repo_top" = "$(git rev-parse --show-toplevel 2>/dev/null)" ]; then
+    fail "adopted repo: $path is the companion itself"
+  else
+    # A full test path starts with two slashes and the repo's path. Compare it
+    # as plain text, not as a pattern.
+    while IFS= read -r tp; do
+      case $tp in
+        /*) case $tp in
+              "/$repo_top"/*) ;;
+              *) fail "stale path: $tp is not inside $repo_top; run /adopt again" ;;
+            esac ;;
+      esac
+    done <<EOF
+$paths
+EOF
+  fi
+  # No starter remote is fine.
+  if urls=$(git remote get-url --push --all starter 2>/dev/null) &&
+    printf '%s\n' "$urls" | grep -qvx DISABLED; then
+    fail "starter remote: still accepts a push; run: git remote set-url --push starter DISABLED"
+  fi
+fi
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"

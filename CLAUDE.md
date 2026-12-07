@@ -14,7 +14,7 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 @docs/handoff.md
 
 ## Commands
-- Checks: `scripts/run-checks.sh` runs test, lint and build. Don't pipe it.
+- Checks: `scripts/run-checks.sh` runs every check. Don't pipe it.
 - One test file: {{ONE_TEST_FILE_COMMAND}}
 - Test paths: `tests/**`
 

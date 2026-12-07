@@ -92,9 +92,9 @@ answer under "Other". Details: `docs/interviews.md`.
 - Approved tests don't change to make code pass. A wrong test is discussed,
   fixed, shown failing again, committed on its own and listed under "Test
   fixes" in `tasks.md`.
-- `scripts/run-checks.sh` runs every check: test, lint and build. A task starts
-  only from passing checks and is done only when the script exits 0. Run it
-  unpiped, since a pipe can hide the exit code; its last line is the result.
+- `scripts/run-checks.sh` runs every check. A task starts only from passing
+  checks and is done only when the script exits 0. Run it unpiped, since a pipe
+  can hide the exit code; its last line is the result.
 
 ## Commits
 Nothing is committed to `main` directly: work happens on a branch and reaches

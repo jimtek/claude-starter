@@ -236,6 +236,24 @@ run_case "run-checks.sh is not executable" \
   "not executable: scripts/run-checks.sh" \
   'printf "#!/bin/sh\n" > scripts/run-checks.sh && chmod -x scripts/run-checks.sh'
 
+section "Finished setup"
+# filled_in STATUS: fills in every placeholder and sets SPEC.md's status.
+filled_in() {
+  for f in CLAUDE.md SPEC.md scripts/run-checks.sh; do
+    sed 's/{{[A-Z_]*}}/filled in/g' "$f" > "$f.new" && cat "$f.new" > "$f" &&
+      rm "$f.new" || return 1
+  done
+  edit SPEC.md "s/^Status:.*/Status: $1/"
+}
+run_case "an approved project with everything filled in" pass \
+  'filled_in approved'
+for f in CLAUDE.md SPEC.md scripts/run-checks.sh; do
+  run_case "an approved project with a placeholder in $f" \
+    "placeholder: $f" "filled_in approved && echo '# {{LEFT_OVER}}' >> $f"
+done
+run_case "a draft project with a placeholder" pass \
+  'filled_in draft && echo "# {{LEFT_OVER}}" >> SPEC.md'
+
 section "Protected paths"
 for path in /.claude/settings.json /scripts/check-starter.sh \
   /scripts/run-checks.sh /scripts/test-check-starter.sh; do

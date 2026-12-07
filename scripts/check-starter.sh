@@ -25,7 +25,8 @@ for f in \
   .claude/skills/feature-plan/SKILL.md .claude/skills/test-first/SKILL.md \
   .claude/skills/spec-review/SKILL.md .claude/skills/retro/SKILL.md \
   .claude/skills/handoff/SKILL.md .claude/skills/test-feature/SKILL.md \
-  .claude/skills/create-release/SKILL.md
+  .claude/skills/create-release/SKILL.md \
+  .claude/skills/adopt/SKILL.md .claude/skills/adopt/adopted-repo.md
 do
   [ -f "$f" ] || fail "missing file: $f"
 done
@@ -89,7 +90,7 @@ for f in .claude/skills/*/SKILL.md; do
       fail "skill frontmatter: $f has no $key"
   done
   case $f in
-    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/* | */test-feature/* | */create-release/*)
+    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/* | */test-feature/* | */create-release/* | */adopt/*)
       printf '%s\n' "$fields" | grep -q '^disable-model-invocation:[[:space:]]*true[[:space:]]*$' ||
         fail "skill lock: $f lacks disable-model-invocation: true"
       if printf '%s\n' "$fields" | grep -q '^allowed-tools:'; then

@@ -37,7 +37,7 @@ fi
 
 # An approved project has no placeholders left from the template.
 if grep -q '^Status:[[:space:]]*approved[[:space:]]*$' SPEC.md 2>/dev/null; then
-  for f in CLAUDE.md SPEC.md scripts/run-checks.sh; do
+  for f in CLAUDE.md SPEC.md REVIEW.md scripts/run-checks.sh; do
     if grep -q '{{[A-Z_]*}}' "$f" 2>/dev/null; then
       fail "placeholder: $f still has one, but SPEC.md is approved"
     fi

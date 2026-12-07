@@ -89,7 +89,8 @@ Read `docs/interviews.md` and follow it. The parts are:
    GitHub's free plan don't have.
 6. Record the stack choice in `docs/decisions/`, using `0000-template.md`.
 7. Ask whether to replace README.md with a project README. The workflow stays in
-   `docs/workflow.md`.
+   `docs/workflow.md`. If you replace README.md, keep the “Use the skills in OpenAI
+   Codex” section, including the setup commands.
 8. Run `scripts/check-starter.sh`. Show me what changed and the output of both
    scripts, and stop.
 9. After I approve, set `Status: approved` in SPEC.md, set "Next:" in CLAUDE.md

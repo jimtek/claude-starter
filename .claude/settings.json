@@ -25,7 +25,12 @@
       "Read(/ideas/**)",
       "Read(~/.ssh/**)",
       "Read(~/.aws/**)",
-      "Read(~/.kube/**)"
+      "Read(~/.kube/**)",
+      "Bash(gh pr merge)",
+      "Bash(gh pr merge *)",
+      "Bash(gh api *pulls/*/merge*)",
+      "Bash(gh api */merges*)",
+      "Bash(gh api *mergePullRequest*)"
     ],
     "ask": [
       "Bash(git push)",
@@ -35,6 +40,8 @@
       "Bash(git *--no-verify*)",
       "Bash(git *commit* -n*)",
       "Bash(git *commit* -an*)",
+      "Bash(gh release create)",
+      "Bash(gh release create *)",
       "Edit(/.claude/settings.json)",
       "Edit(/.githooks/**)",
       "Edit(/.github/workflows/**)",

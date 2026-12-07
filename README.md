@@ -65,6 +65,23 @@ at it.
 
 Details: [docs/workflow.md](docs/workflow.md#existing-repos).
 
+## Use the skills in OpenAI Codex
+
+New projects inherit both Codex skill links from the template. Open the
+project root in Codex and type `$anchor help`. If you use a companion,
+open the companion root.
+
+For older projects missing both links, run these commands from the same folder:
+
+```bash
+mkdir -p .agents/skills
+ln -s ../../.claude/skills/anchor .agents/skills/anchor
+ln -s ../../.claude/skills/spec-review .agents/skills/spec-review
+```
+
+The `review` action currently uses Claude Code's `Skill` tool to
+start `spec-review`.
+
 ## Workflow
 `/anchor` is the only command to learn. Type `/anchor help` to see every action, or
 `/anchor help build` for one action's details and examples.

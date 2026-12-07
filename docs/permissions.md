@@ -48,7 +48,8 @@ turns it on. In every other clone, run this once:
 `git merge` on `main`.
 
 A companion keeps this hook off, and the checker doesn't require it, because the
-companion commits to its own `main`.
+companion commits to its own `main`. Don't run the `git config` command above in
+a companion.
 
 Private repos on GitHub's free plan have no branch protection. There, GitHub lets
 anyone with write access push to `main`, merge a pull request whose checks failed,
@@ -69,6 +70,9 @@ require 0 approvals: GitHub doesn't let you approve your own pull request.
 
 A path that starts with `/` counts from the folder Claude Code was started in,
 so start Claude Code in the project folder.
+
+A full path starts with two slashes. One slash counts from the project folder,
+so `/Users/me/...` protects nothing.
 
 In a companion, write the full path for any rule about the team's repo. A rule
 such as `Edit(../acme-api/tests/**)` protects nothing, and Claude Code gives no

@@ -39,24 +39,28 @@ separate folder, the companion. Put it beside the team's repo:
     ~/work/acme-api/           the team's repo: its code and tests
     ~/work/acme-api-claude/    the companion: specs, plans, tasks and notes
 
-Clone both. Skip the first command if you already have the team's repo.
+Clone both, in the folder that holds, or will hold, the team's repo. Skip the
+first command if you already have the team's repo.
 
     cd ~/work
     git clone <team-repo-url> acme-api
-    git clone -o starter <starter-url> acme-api-claude
+    git clone -o starter https://github.com/OWNER/claude-starter.git acme-api-claude
 
-Then open `acme-api-claude` in Claude Code, accept the trust prompt and type
-`/adopt ../acme-api`. `/adopt` reads the team's repo, asks you questions, and
-points the checks at it. It replaces `/kickoff`.
+Then open `acme-api-claude` itself in Claude Code, not the folder above it, and
+accept the trust prompt. Type `/adopt ../acme-api`. `/adopt` reads the team's
+repo, asks you questions, and points the checks at it. It replaces `/kickoff`.
 
 - The team's repo gets only code, tests, commits and pull requests. Specs,
   plans, tasks, lessons and notes stay in the companion, which has its own Git
   history.
-- Each team repo needs its own companion.
+- Each of the team's repos needs its own companion.
 - The companion can hold company information. Keep it local, or back it up only
   where your employer allows. `/adopt` turns off pushing to the `starter`
   remote.
-- If you move a folder, type `/adopt <new path>` in the companion to repair it.
+- If you move a folder, open the companion where it is now and type `/adopt
+  <path to the team's repo>`. Do this also if both folders moved. `/adopt`
+  shows each change first. Then start a new session. Until you do, the rules
+  for the team's tests and secret files protect nothing.
 
 Details: [docs/workflow.md](docs/workflow.md#existing-repos).
 

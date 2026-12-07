@@ -15,6 +15,8 @@ exceptions. Say what the user sees and can do next when:
 - it's sent twice, or the user does something else before it finishes
 - the data changed in another window or process
 - the app stops partway and starts again
+- time passes, if time matters here: the computer sleeps, or a timer or login
+  runs out
 
 Write "none" if the feature has no such actions.
 

@@ -15,7 +15,9 @@ For each action that saves, loads or deletes data, what happens when:
 - it fails, or works but the response is lost
 - it's sent twice, or the user does something else before it finishes
 - the data changed in another window or process
-- the app stops partway and starts again
+- the app stops partway and starts again, including during a database change
+- it loads data that an older version saved
+- time passes: the computer sleeps, or a timer or login runs out
 
 Afterwards, the screen must match what's saved, show no old error and leave the
 user a way forward.

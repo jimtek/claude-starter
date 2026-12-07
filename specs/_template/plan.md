@@ -10,6 +10,10 @@ Status: draft
 The test level for each criterion, and anything that can't be tested
 automatically.
 
+## Saved data
+What happens to data that an older version saved, how a database change recovers
+if it stops partway, and the test for each. "None" if nothing saved changes.
+
 ## Risks
 
 ## Decisions

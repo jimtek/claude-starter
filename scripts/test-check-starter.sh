@@ -181,6 +181,14 @@ run_case "Claude can read ideas/" "missing deny Read(/ideas/**)" \
   'settings drop "Read(/ideas/**)"'
 run_case "pushing doesn't ask" "missing ask Bash(git push *)" \
   'settings drop "Bash(git push *)"'
+run_case "Claude can merge a pull request" "missing deny Bash(gh pr merge *)" \
+  'settings drop "Bash(gh pr merge *)"'
+run_case "Claude can merge through the GitHub API" \
+  "missing deny Bash(gh api *pulls/*/merge*)" \
+  'settings drop "Bash(gh api *pulls/*/merge*)"'
+run_case "publishing a release doesn't ask" \
+  "missing ask Bash(gh release create *)" \
+  'settings drop "Bash(gh release create *)"'
 run_case "CLAUDE.md is too long" "line limit:" \
   'yes "" | head -n 60 >> CLAUDE.md'
 
@@ -253,6 +261,14 @@ for f in CLAUDE.md SPEC.md REVIEW.md scripts/run-checks.sh; do
 done
 run_case "a draft project with a placeholder" pass \
   'filled_in draft && echo "# {{LEFT_OVER}}" >> SPEC.md'
+# starter_workflow: adds the workflow that tests the template itself.
+starter_workflow() {
+  mkdir -p .github/workflows &&
+    echo 'name: Starter checks' > .github/workflows/starter-checks.yml
+}
+run_case "an approved project with the starter's own workflow" \
+  "starter workflow:" 'filled_in approved && starter_workflow'
+run_case "the starter with its own workflow" pass 'starter_workflow'
 
 section "Protected paths"
 for path in /.claude/settings.json /scripts/check-starter.sh \
@@ -297,6 +313,17 @@ run_case "the test-feature command is missing" \
 run_case "Claude can start the test-feature command" \
   "test-feature/SKILL.md lacks disable-model-invocation" \
   'edit .claude/skills/test-feature/SKILL.md "/^disable-model-invocation:/d"'
+
+section "Releases"
+run_case "the create-release command is missing" \
+  "missing file: .claude/skills/create-release/SKILL.md" \
+  'rm -rf .claude/skills/create-release'
+run_case "Claude can start the create-release command" \
+  "create-release/SKILL.md lacks disable-model-invocation" \
+  'edit .claude/skills/create-release/SKILL.md "/^disable-model-invocation:/d"'
+run_case "the create-release command pre-approves tools" \
+  "create-release/SKILL.md pre-approves tools" \
+  'skill_field create-release allowed-tools "Bash(*)"'
 
 section "Feature approvals"
 run_case "a fully approved feature" pass \

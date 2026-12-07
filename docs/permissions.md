@@ -10,6 +10,8 @@ so everyone who works on the project gets the same rules.
 | unable to read or change a path | `deny` | `Read(path)` |
 | able to read a path but not change it | `deny` | `Edit(path)` |
 | ask you before each change to a path | `ask` | `Edit(path)` |
+| unable to run a command | `deny` | `Bash(command *)` |
+| ask you before running a command | `ask` | `Bash(command *)` |
 
 A `Read` deny also stops Claude's file tools from changing the path or creating
 files there.
@@ -28,8 +30,12 @@ Claude asks you before changing:
 - `.claude/settings.json`, the scripts in `scripts/`, the Git hooks in
   `.githooks/` and GitHub workflows
 
-Claude also asks before running `git push`, or a commit that skips the Git hooks
-(`--no-verify`, `-n` or `-an`).
+Claude also asks before running `git push`, `gh release create`, or a commit that
+skips the Git hooks (`--no-verify`, `-n` or `-an`).
+
+Claude can't merge a pull request with `gh pr merge` or `gh api`. You merge on
+GitHub. To let Claude merge after asking, move those rules from `deny` to `ask`,
+and change the checker as described in "Change the rules".
 
 ## Commits to main
 
@@ -39,8 +45,14 @@ turns it on. In every other clone, run this once:
     git config core.hooksPath .githooks
 
 `scripts/check-starter.sh` fails while it's off. It doesn't block a local
-`git merge` on `main`. If your GitHub plan has branch protection, turn that on
-too.
+`git merge` on `main`.
+
+Private repos on GitHub's free plan have no branch protection. There, GitHub lets
+anyone with write access push to `main`, merge a pull request whose checks failed,
+or move a release tag, so look for the green check before you merge. If your plan
+has rulesets, add one for `main` that requires a pull request and passing checks,
+and one that stops `v*` tags from being changed or deleted. If you work alone,
+require 0 approvals: GitHub doesn't let you approve your own pull request.
 
 ## Writing a path
 
@@ -79,9 +91,10 @@ You can also add or remove rules from the `/permissions` screen. Save a rule
 everyone should share in the project settings.
 
 The checker requires some rules: the `.env` and `ideas/` read denies, the
-`git push` and `--no-verify` asks, and the ask rules for the settings file, the
-Git hooks, the scripts and the test paths. To remove one of those, change `scripts/check-starter.sh` and its
-tests in `scripts/test-check-starter.sh` as well.
+`git push`, `--no-verify` and `gh release create` asks, the denies for merging a
+pull request, and the ask rules for the settings file, the Git hooks, the scripts
+and the test paths. To remove one of those, change `scripts/check-starter.sh` and
+its tests in `scripts/test-check-starter.sh` as well.
 
 ## Rules just for you
 
@@ -96,7 +109,8 @@ These rules reduce mistakes, but they aren't a security boundary:
   reading a file. Keep real secrets outside the project.
 - An edit prompt doesn't stop a shell command from changing a test. The diff in
   `/spec-review` is the backstop.
-- A push written another way, such as inside `sh -c`, can get past the prompt.
+- A push, merge or release written another way, such as inside `sh -c` or with
+  options before the command (`gh pr -R owner/repo merge`), can get past its rule.
   So can a commit that skips the hooks with other joined options, such as
   `git commit -sn`.
 - Tests inside source files, as in Rust, can't be protected by path.

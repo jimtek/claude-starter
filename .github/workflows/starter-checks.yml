@@ -1,0 +1,37 @@
+# Tests the template itself. /kickoff deletes this file from new projects and
+# writes checks.yml for them instead.
+name: Starter checks
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    # The template copies this file to new projects, where it must not run.
+    if: github.repository == 'jimtek/claude-starter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the starter
+        run: |
+          git config core.hooksPath .githooks
+          scripts/check-starter.sh
+      - name: Test the checker
+        run: scripts/test-check-starter.sh
+      - name: Lint the shell scripts
+        run: shellcheck scripts/*.sh .githooks/*
+      - name: Lint the workflows
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          file=$RUNNER_TEMP/actionlint.tar.gz
+          curl -fsSL -o "$file" "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  $file" | sha256sum -c -
+          tar -xzf "$file" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"

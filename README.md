@@ -15,7 +15,22 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
    accept the trust prompt.
 3. Type `/kickoff`. Among other things, it shows which files and folders Claude
    can't read or change. To change them later, see
-   [docs/permissions.md](docs/permissions.md).
+   [docs/permissions.md](docs/permissions.md). It also sets up a GitHub workflow
+   that runs the project's checks on each pull request, unless you say no.
+
+### From a release
+**Use this template** always copies the latest `main`. To start from a release
+instead, replace step 1 with these commands. If the starter is private, you need
+access to it.
+
+    gh repo create my-project --private --clone
+    cd my-project
+    gh release download v1.0.0 --repo OWNER/claude-starter --archive tar.gz --output ../starter.tar.gz
+    tar -xzf ../starter.tar.gz --strip-components 1
+    git add -A
+    git commit -m "Start from claude-starter v1.0.0"
+    git branch -M main
+    git push -u origin main
 
 ## Workflow
 `/spec` → `/feature-plan` → `/test-first` (once per task) → `/spec-review` (every
@@ -28,6 +43,8 @@ a new session. Details: [docs/workflow.md](docs/workflow.md).
 Type `/test-feature T2` to run only one task's tests.
 
 Type `/handoff` before stopping partway, so the next session can pick up.
+
+Type `/create-release v1.0.0` on `main` to publish a version on GitHub.
 
 ## Personal settings
 Keep these out of the repo:
@@ -55,3 +72,7 @@ first. Then run both:
     scripts/test-check-starter.sh
 
 The checker needs `jq` or `python3`; its tests need `python3`.
+
+On each pull request, `.github/workflows/starter-checks.yml` runs both, and lints
+the shell scripts and workflows. It runs only in `jimtek/claude-starter`: if you
+host your own copy of the template, change that name in the file.

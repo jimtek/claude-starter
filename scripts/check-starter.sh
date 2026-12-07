@@ -22,7 +22,8 @@ for f in \
   .claude/skills/kickoff/SKILL.md .claude/skills/spec/SKILL.md \
   .claude/skills/feature-plan/SKILL.md .claude/skills/test-first/SKILL.md \
   .claude/skills/spec-review/SKILL.md .claude/skills/retro/SKILL.md \
-  .claude/skills/handoff/SKILL.md .claude/skills/test-feature/SKILL.md
+  .claude/skills/handoff/SKILL.md .claude/skills/test-feature/SKILL.md \
+  .claude/skills/create-release/SKILL.md
 do
   [ -f "$f" ] || fail "missing file: $f"
 done
@@ -35,8 +36,12 @@ if git rev-parse --git-dir >/dev/null 2>&1 &&
   fail "git hook: off in this clone; run: git config core.hooksPath .githooks"
 fi
 
-# An approved project has no placeholders left from the template.
+# An approved project has no placeholders left from the template, and not the
+# workflow that tests the template itself.
 if grep -q '^Status:[[:space:]]*approved[[:space:]]*$' SPEC.md 2>/dev/null; then
+  if [ -f .github/workflows/starter-checks.yml ]; then
+    fail "starter workflow: delete .github/workflows/starter-checks.yml, which only tests the template"
+  fi
   for f in CLAUDE.md SPEC.md REVIEW.md scripts/run-checks.sh; do
     if grep -q '{{[A-Z_]*}}' "$f" 2>/dev/null; then
       fail "placeholder: $f still has one, but SPEC.md is approved"
@@ -81,7 +86,7 @@ for f in .claude/skills/*/SKILL.md; do
       fail "skill frontmatter: $f has no $key"
   done
   case $f in
-    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/* | */test-feature/*)
+    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/* | */test-feature/* | */create-release/*)
       printf '%s\n' "$fields" | grep -q '^disable-model-invocation:[[:space:]]*true[[:space:]]*$' ||
         fail "skill lock: $f lacks disable-model-invocation: true"
       if printf '%s\n' "$fields" | grep -q '^allowed-tools:'; then
@@ -133,7 +138,8 @@ if ! found=$(rules) || [ ! -f "$settings" ]; then
   fail "permission rules: cannot read $settings"
 else
   for rule in 'deny Read(.env)' 'deny Read(/ideas/**)' 'ask Bash(git push *)' \
-    'ask Bash(git *--no-verify*)'; do
+    'ask Bash(git *--no-verify*)' 'deny Bash(gh pr merge *)' \
+    'deny Bash(gh api *pulls/*/merge*)' 'ask Bash(gh release create *)'; do
     printf '%s\n' "$found" | grep -Fqx "$rule" || fail "permission rules: missing $rule"
   done
   if printf '%s\n' "$found" | grep -q '^allow '; then

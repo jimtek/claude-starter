@@ -124,10 +124,10 @@ answers to parts 3 and 4, ask for them again before step 5.
 
 - These parts replace the parts of `/kickoff`. Show "Part 1 of 4" and so on.
 - This overrides one rule in `docs/interviews.md`. You may draft facts that you
-  found in the team's repo. Put each in a "Found in the repo" column, with its
-  source, before the Answer column, and leave every Answer cell empty. I confirm
-  a fact by typing "ok" or a correction in its cell. An empty cell means I
-  haven't confirmed it. Never draft my goals or the team's unwritten rules.
+  found in the team's repo. Before you ask, show them in the chat, each with its
+  source. Then ask me about each one, with "ok" as an option. I pick "ok" or
+  type a correction. A fact I haven't confirmed isn't an answer. Never draft my
+  goals or the team's unwritten rules.
 - In parts 1 to 3, if I say "later", write "To be decided" and don't ask again
   in this run.
 - Before part 4, pick only the test, lint and build commands from CI. Show me

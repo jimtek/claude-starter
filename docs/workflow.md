@@ -49,8 +49,8 @@ other.
 
 ## Interviews
 `/kickoff` and `/spec` each have up to 5 parts, and every question says which one
-you're in. When a part has several questions, you type your answers into a table
-in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
+you're in. Claude asks in the question dialog: you pick an option or type your
+answer under "Other". Details: `docs/interviews.md`.
 
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed

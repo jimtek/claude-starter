@@ -30,9 +30,7 @@ Read `docs/interviews.md` and follow it. The parts are:
 - In parts 1 to 3, if I say "later" to anything but the stack, write
   "To be decided" and don't ask it again in this run.
 - Part 4 holds the setup questions. Give 2 to 4 options that fit the stack for
-  each, and offer "None" only where it's a real answer. For a single setup
-  question, use AskUserQuestion; if I dismiss it, stop and tell me /kickoff will
-  resume there.
+  each, and offer "None" only where it's a real answer.
 
 1. Interview me through parts 1 to 4, in order. If resuming, start at the first
    part with a gap. After part 4, summarize what you have, including anything

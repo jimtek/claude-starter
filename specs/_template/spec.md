@@ -8,6 +8,9 @@ Who needs what, and why. Two or three lines.
 ## Behavior
 What the user can do or sees. No implementation.
 
+## Sequence
+A Mermaid `sequenceDiagram` of the behavior, if it helps explain it, or "None".
+
 ## When things go wrong
 One rule for every action that saves, loads or deletes data, then any
 exceptions. Say what the user sees and can do next when:

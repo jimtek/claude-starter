@@ -1,8 +1,8 @@
 # Review guide
 
-What a review of this project must look for. `/spec-review` has the method and
-reads this file. `/kickoff` fills it in and `/retro` adds to it. Keep it under 40
-lines, and leave out anything a linter or test can catch.
+What a review of this project must look for. `/anchor review` has the method
+and reads this file. `/anchor setup` fills it in and `/anchor retro` adds to it.
+Keep it under 40 lines, and leave out anything a linter or test can catch.
 
 ## What failure looks like here
 {{WORST_FAILURES}}

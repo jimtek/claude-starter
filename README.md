@@ -13,8 +13,8 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
 
 2. Open the project folder itself in Claude Code, not a folder above it, and
    accept the trust prompt.
-3. Type `/kickoff`. Among other things, it shows which files and folders Claude
-   can't read or change. To change them later, see
+3. Type `/anchor setup`. Among other things, it shows which files and folders
+   Claude can't read or change. To change them later, see
    [docs/permissions.md](docs/permissions.md). It also sets up a GitHub workflow
    that runs the project's checks on each pull request, unless you say no.
 
@@ -47,36 +47,51 @@ first command if you already have the team's repo.
     git clone -o starter https://github.com/OWNER/claude-starter.git acme-api-claude
 
 Then open `acme-api-claude` itself in Claude Code, not the folder above it, and
-accept the trust prompt. Type `/adopt ../acme-api`. `/adopt` reads the team's
-repo, asks you questions, and points the checks at it. It replaces `/kickoff`.
+accept the trust prompt. Type `/anchor setup ../acme-api`. With a path,
+`/anchor setup` reads the team's repo, asks you questions, and points the checks
+at it.
 
 - The team's repo gets only code, tests, commits and pull requests. Specs,
   plans, tasks, lessons and notes stay in the companion, which has its own Git
   history.
 - Each of the team's repos needs its own companion.
 - The companion can hold company information. Keep it local, or back it up only
-  where your employer allows. `/adopt` turns off pushing to the `starter`
+  where your employer allows. `/anchor setup` turns off pushing to the `starter`
   remote.
-- If you move a folder, open the companion where it is now and type `/adopt
-  <path to the team's repo>`. Do this also if both folders moved. `/adopt`
+- If you move a folder, open the companion where it is now and type
+  `/anchor setup <path to the team's repo>`. Do this also if both folders moved. It
   shows each change first. Then start a new session. Until you do, the rules
   for the team's tests and secret files protect nothing.
 
 Details: [docs/workflow.md](docs/workflow.md#existing-repos).
 
 ## Workflow
-`/spec` → `/feature-plan` → `/test-first` (once per task) → `/spec-review` (every
-5 tasks, and at the end) → `/retro`
+`/anchor` is the only command to learn. Type `/anchor help` to see every action, or
+`/anchor help build` for one action's details and examples.
+
+`/anchor brief` → `/anchor chart` → `/anchor build` (once per task) →
+`/anchor review` (every 5 tasks, and at the end) → `/anchor retro`
 
 You type each command, and approve each stage before the next begins. The
 "Next:" line in CLAUDE.md names the command to run next, so you can pick up in
 a new session. Details: [docs/workflow.md](docs/workflow.md).
 
-Type `/test-feature T2` to run only one task's tests.
+Use these at any time:
+- `/anchor explain how the pre-commit checks work` draws a diagram and explains it.
+- `/anchor test T2` runs only one task's tests.
+- `/anchor security` reviews your uncommitted changes for security risks.
+- `/anchor log <lesson>` records one lesson while it's fresh.
+- `/anchor handoff` saves where you are before you stop partway, so the next session
+  can pick up.
+- `/anchor release v1.0.0`, on `main`, publishes a version on GitHub after you
+  approve it.
 
-Type `/handoff` before stopping partway, so the next session can pick up.
+`/anchor build` also draws what each task does, as a Mermaid diagram in `plan.md`.
+You review it with the failing tests. See
+[docs/workflow.md](docs/workflow.md#diagrams).
 
-Type `/create-release v1.0.0` on `main` to publish a version on GitHub.
+Each action has a second name, such as `test-first` for `build`. The names of the
+older commands, such as `/test-first`, work only after `/anchor`.
 
 Run `python3 scripts/pr_usage.py` to estimate the Claude Code tokens used for the
 current branch's PR. It saves the result in `pr-usage.md`, which Git ignores.
@@ -99,7 +114,7 @@ The template turns off the lines that credit Claude in commits and PRs. To keep
 them, remove `attribution` from `.claude/settings.json`.
 
 ## Improve the template
-Apply the `starter` lessons from `/retro` here. To change
+Apply the `starter` lessons from `/anchor retro` here. To change
 `scripts/check-starter.sh`, change its tests in `scripts/test-check-starter.sh`
 first. Then run both:
 

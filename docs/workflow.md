@@ -2,28 +2,42 @@
 
 ## Stages
 You start each stage by typing its command at the start of a message.
+`/anchor help` lists every action and its second name.
 
 | Command | Produces | You approve |
 |---|---|---|
-| `/kickoff` (once) | `SPEC.md`, `REVIEW.md`, CLAUDE.md placeholders, `scripts/run-checks.sh` | project spec |
-| `/adopt <path>` (once, instead of `/kickoff`) | the same files, for a team's existing repo, and `docs/adopted-repo.md` and permission rules | project spec |
-| `/spec <feature or folder>` | `specs/NNN-name/spec.md` | feature spec |
-| `/feature-plan` | `plan.md`, then `tasks.md` | each in turn |
-| `/test-first` (per task) | failing tests, then code | the tests |
-| `/spec-review` | findings from a fresh context | what to fix |
-| `/retro` | `docs/lessons-learned.md` | each lesson |
+| `/anchor setup` (once) | `SPEC.md`, `REVIEW.md`, CLAUDE.md placeholders, `scripts/run-checks.sh` | project spec |
+| `/anchor setup <path>` (once, for a team's existing repo) | the same files, `docs/adopted-repo.md` and permission rules | project spec |
+| `/anchor brief <feature or folder>` | `specs/NNN-name/spec.md` | feature spec |
+| `/anchor chart` | `plan.md`, then `tasks.md` | each in turn |
+| `/anchor build T1` (per task) | a diagram and failing tests, then code | the diagram and the tests |
+| `/anchor review` | findings from a fresh context | what to fix |
+| `/anchor retro` | `docs/lessons-learned.md` | each lesson |
+
+Use these at any time. They aren't stages:
+
+| Command | Does |
+|---|---|
+| `/anchor explain <target or question>` | draws a diagram and explains how something works; changes nothing |
+| `/anchor test T2` | runs one task's, criterion's or spec's tests; changes nothing |
+| `/anchor security [target]` | reviews code or a proposed change for security risks; changes nothing |
+| `/anchor log <lesson>` | adds one line to `docs/lessons-learned.md`, uncommitted |
+| `/anchor handoff` | saves where things stand for the next session |
+| `/anchor release` | publishes a version after you approve it |
 
 A file is approved when its `Status:` line reads `approved`. Changing an
 approved spec, plan or task list sets it and every later file in its folder back
-to `draft`; recording progress in `tasks.md` doesn't count. To revise a spec,
-run `/spec <folder>`. `scripts/check-starter.sh` fails while a file is approved
+to `draft`; recording progress in `tasks.md`, or a task's sequence in `plan.md`,
+doesn't count. To revise a spec,
+run `/anchor brief <folder>`. `scripts/check-starter.sh` fails while a file is approved
 before the one it depends on, or while approved tasks miss a criterion.
 
-To fix a review finding, run `/feature-plan <finding>` to add a task for it,
-then `/test-first`. If the finding is new behavior, revise the spec first.
+To fix a review finding, run `/anchor chart <finding>` to add a task for it,
+then `/anchor build` with that task. If the finding is new behavior, revise the
+spec first.
 
 Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
-it, so it won't act on them early. When one is ready, describe it in `/spec`.
+it, so it won't act on them early. When one is ready, describe it in `/anchor brief`.
 
 If you ask Claude directly for a fix or change, it first adds a task to
 `tasks.md` with the criteria it affects and "Requested directly" with the date.
@@ -34,9 +48,9 @@ other.
 
 ## Reviews
 - What was reviewed must be what gets merged. If behavior, tests or configuration
-  changed after the commit on the last "Reviews" line, run `/spec-review` again
+  changed after the commit on the last "Reviews" line, run `/anchor review` again
   before merging. It covers that change only, from round 3.
-- Run `/spec-review` after every 5 tasks and again when all are done, so a
+- Run `/anchor review` after every 5 tasks and again when all are done, so a
   mistake is found before later tasks copy it. It looks for bugs the spec doesn't
   mention as well as unmet criteria.
 - `REVIEW.md` says what matters in this project. `/code-review` doesn't load it by
@@ -45,26 +59,46 @@ other.
 - Each review adds a line under "Reviews" in `tasks.md`. From round 3, a review
   covers only what changed since the last one. If round 3 still has important
   findings, stop fixing them one by one and look for their common cause.
+- A review also compares the diagrams with the spec and the code.
+- `/anchor security` is a separate review. Use it when a change touches logins,
+  permissions, private data or input from outside.
 - Nits are optional. Fixing them all leads to more commits and more rounds.
 
+## Diagrams
+A saved diagram is a Mermaid `sequenceDiagram` in a feature file. You can edit it
+as text, and GitHub draws it. In a terminal, Claude shows it as plain text.
+
+- `spec.md`, under "Sequence": the whole feature, if a diagram helps.
+- `plan.md`, under "Task sequences": one per task, under the task's ID and title.
+
+`/anchor build T2` saves the diagram as "Proposed behavior" and shows it with the
+failing tests. You approve both at once. After the code passes, Claude compares the
+diagram with the code, corrects it and changes the label to "Implemented
+behavior". If the code conflicts with the approved spec, Claude stops and asks you.
+To update a diagram later, run `/anchor build T2` again: each task keeps one.
+
+`/anchor explain` draws on demand and saves nothing. If a saved diagram is out of
+date, it shows the right one and says what to update. The rules are in
+`.claude/skills/anchor/diagrams.md`.
+
 ## Interviews
-`/kickoff` and `/spec` each have up to 5 parts, and every question says which one
-you're in. Claude asks in the question dialog: you pick an option or type your
-answer under "Other". Details: `docs/interviews.md`.
+`/anchor setup` and `/anchor brief` each have up to 5 parts, and every question
+says which one you're in. Claude asks in the question dialog: you pick an option
+or type your answer under "Other". Details: `docs/interviews.md`.
 
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed
   attempts and open questions to it as you work.
-- Before stopping partway, type `/handoff`. It rewrites the note and commits it
-  alone. Unfinished work stays uncommitted, and nothing is pushed.
+- Before stopping partway, type `/anchor handoff`. It rewrites the note and commits
+  it alone. Unfinished work stays uncommitted, and nothing is pushed.
 - If a session ends without it, the note may be incomplete: check `git status`.
 - Start a fresh session for each task, or type `/clear`. Progress lives in
   files, not in the chat: "Current work" in CLAUDE.md names the spec, the task
   and the next step, and each command picks up where it stopped.
 - To reopen the last conversation instead, run `claude --continue`.
-- Don't run `/init`. `/kickoff` writes CLAUDE.md, and the commands rely on its
+- Don't run `/init`. `/anchor setup` writes CLAUDE.md, and the commands rely on its
   "Current work" section and "Test paths:" line. To keep CLAUDE.md current, use
-  `/retro`, which proposes changes when a lesson should apply in every session.
+  `/anchor retro`, which proposes changes when a lesson should apply in every session.
 
 ## Specs and tasks
 - Each behavior gets one acceptance criterion, with its examples listed under
@@ -75,11 +109,11 @@ answer under "Other". Details: `docs/interviews.md`.
   starts.
 
 ## Tests
-- `/kickoff` proves that each check fails on a deliberate mistake, and that the
+- `/anchor setup` proves that each check fails on a deliberate mistake, and that the
   database works if there is one. Do the same for any check you add later.
 - Keep scratch files outside the repo, where the linter can't read them.
-- To run only one task's or criterion's tests, type `/test-feature T2` or
-  `/test-feature 001-AC5`.
+- To run only one task's or criterion's tests, type `/anchor test T2` or
+  `/anchor test 001-AC5`.
 - A setup task has no failing test. It's proved by a check you approve first,
   run before and after. A task isn't done while part of its plan is missing.
 - Tests with random data, timers or concurrency run 20 times before the commit.
@@ -141,7 +175,7 @@ The result is an estimate:
   warning. If a count looks too low after an update, check the script.
 
 ## Releases
-To publish a version, type `/create-release v1.2.0` on an up-to-date `main`, or
+To publish a version, type `/anchor release v1.2.0` on an up-to-date `main`, or
 leave out the version to get a suggestion. It runs the checks, shows you the
 version, commit and notes, and publishes only after you say yes. Merging never
 publishes anything.
@@ -150,8 +184,8 @@ Don't move or delete a published tag. To fix a release, publish a new version.
 
 ## Existing repos
 To use the starter in a team's repo, work from a companion: a clone of the
-starter that sits beside the team's repo. Type `/adopt <path>` in the companion
-instead of `/kickoff`; see the README. The team sees only normal code, tests,
+starter that sits beside the team's repo. Type `/anchor setup <path>` in the
+companion; see the README. The team sees only normal code, tests,
 commits and pull requests.
 
 `docs/adopted-repo.md` in the companion holds the rules that differ. These
@@ -159,13 +193,15 @@ rules override the other files. What each command writes:
 
 | Command | In the companion | In the team's repo |
 |---|---|---|
-| `/adopt` | `SPEC.md`, `REVIEW.md`, CLAUDE.md, `docs/adopted-repo.md`, `scripts/run-checks.sh`, `.claude/settings.json` (permission rules) | nothing, except what its own checks write and what an install you approved writes |
-| `/spec` | `specs/NNN-name/spec.md`, and "Current work" in CLAUDE.md | nothing |
-| `/feature-plan` | `plan.md`, `tasks.md`, and "Current work" in CLAUDE.md | nothing |
-| `/test-first` | progress in `tasks.md` and CLAUDE.md, in a commit after the code | the tests and the code, in separate commits, and a stub if the tests need one; the checks can write build output |
-| `/spec-review` | nothing: `/test-first`, `/feature-plan` or you add its result line to `tasks.md` later | nothing, but the checks it runs can write build output |
-| `/handoff` | `docs/handoff.md` | nothing |
-| `/retro` | `docs/lessons-learned.md`, `REVIEW.md` and CLAUDE.md, after you agree | nothing |
+| `/anchor setup <path>` | `SPEC.md`, `REVIEW.md`, CLAUDE.md, `docs/adopted-repo.md`, `scripts/run-checks.sh`, `.claude/settings.json` (permission rules) | nothing, except what its own checks write and what an install you approved writes |
+| `/anchor brief` | `specs/NNN-name/spec.md`, and "Current work" in CLAUDE.md | nothing |
+| `/anchor chart` | `plan.md`, `tasks.md`, and "Current work" in CLAUDE.md | nothing |
+| `/anchor build` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, in a commit after the code | the tests and the code, in separate commits, and a stub if the tests need one; the checks can write build output |
+| `/anchor review` | nothing: `/anchor build`, `/anchor chart` or you add its result line to `tasks.md` later | nothing, but the checks it runs can write build output |
+| `/anchor handoff` | `docs/handoff.md` | nothing |
+| `/anchor log` | `docs/lessons-learned.md` | nothing |
+| `/anchor explain`, `/anchor security` | nothing | nothing |
+| `/anchor retro` | `docs/lessons-learned.md`, `REVIEW.md` and CLAUDE.md, after you agree | nothing |
 
 - Commit specs and progress to the companion's `main`. The companion has no pull
   requests.
@@ -173,13 +209,14 @@ rules override the other files. What each command writes:
   rules and template.
 - The team's rules win for code, branches, commits and pull requests. The
   starter's rules win for the workflow.
-- `/spec-review`, `/handoff` and `/retro` check both repos.
-- `/kickoff` and `/create-release` don't apply to a companion.
+- `/anchor review`, `/anchor handoff` and `/anchor retro` check both repos.
+- In a companion, `/anchor setup` always means the team's repo. `/anchor release`
+  doesn't apply.
 - Don't put spec IDs or links to the companion in the team's repo.
-- If a folder moves, open the companion where it is now and type `/adopt <path
-  to the team's repo>`. Do this also if both folders moved. `/adopt` updates the
-  paths that it wrote, and shows each change first. Then start a new session.
-  Until you do, the rules for the team's tests and secret files protect
+- If a folder moves, open the companion where it is now and type
+  `/anchor setup <path to the team's repo>`. Do this also if both folders moved. It
+  updates the paths that it wrote, and shows each change first. Then start a new
+  session. Until you do, the rules for the team's tests and secret files protect
   nothing.
 
 ## Permissions

@@ -39,8 +39,8 @@ and change the checker as described in "Change the rules".
 
 ## Commits to main
 
-`.githooks/pre-commit` blocks commits on `main`, whoever makes them. `/kickoff`
-turns it on. In every other clone, run this once:
+`.githooks/pre-commit` blocks commits on `main`, whoever makes them.
+`/anchor setup` turns it on in a new project. In every other clone, run this once:
 
     git config core.hooksPath .githooks
 
@@ -121,7 +121,7 @@ These rules reduce mistakes, but they aren't a security boundary:
 - A read deny doesn't stop a shell command such as `grep -r`, or a script, from
   reading a file. Keep real secrets outside the project.
 - An edit prompt doesn't stop a shell command from changing a test. The diff in
-  `/spec-review` is the backstop.
+  `/anchor review` is the backstop.
 - A push, merge or release written another way, such as inside `sh -c` or with
   options before the command (`gh pr -R owner/repo merge`), can get past its rule.
   So can a commit that skips the hooks with other joined options, such as
@@ -132,12 +132,15 @@ These rules reduce mistakes, but they aren't a security boundary:
   the prompt before each push, and the team's own branch protection, if it has
   any.
 - In a companion, the team's own Claude skills, hooks and permission rules don't
-  load from a second folder. `/adopt` lists them and copies the ones you choose.
+  load from a second folder. `/anchor setup <path>` lists them and copies the ones
+  you choose.
 - In `auto` mode, project file edits and commands judged safe run without
   asking. In `dontAsk` mode, anything that would prompt is denied.
 
-`/spec-review` may run `scripts/run-checks.sh` without asking, and nothing
-else, so a review run with `claude -p` can run the checks. If it can't, pass
+Two things are approved in advance, and nothing else. `/anchor` may start the
+reviewer, a hidden skill in `.claude/skills/spec-review/` that you can't type as a
+command. The reviewer may run `scripts/run-checks.sh` without asking, so a review
+run with `claude -p` can run the checks. If it can't, pass
 `--allowedTools "Bash(scripts/run-checks.sh)"` to `claude -p`.
 
 For protection enforced by the operating system, look into Claude Code

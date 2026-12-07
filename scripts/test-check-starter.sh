@@ -239,7 +239,7 @@ run_case "run-checks.sh is not executable" \
 section "Finished setup"
 # filled_in STATUS: fills in every placeholder and sets SPEC.md's status.
 filled_in() {
-  for f in CLAUDE.md SPEC.md scripts/run-checks.sh; do
+  for f in CLAUDE.md SPEC.md REVIEW.md scripts/run-checks.sh; do
     sed 's/{{[A-Z_]*}}/filled in/g' "$f" > "$f.new" && cat "$f.new" > "$f" &&
       rm "$f.new" || return 1
   done
@@ -247,7 +247,7 @@ filled_in() {
 }
 run_case "an approved project with everything filled in" pass \
   'filled_in approved'
-for f in CLAUDE.md SPEC.md scripts/run-checks.sh; do
+for f in CLAUDE.md SPEC.md REVIEW.md scripts/run-checks.sh; do
   run_case "an approved project with a placeholder in $f" \
     "placeholder: $f" "filled_in approved && echo '# {{LEFT_OVER}}' >> $f"
 done

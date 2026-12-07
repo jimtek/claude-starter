@@ -307,8 +307,19 @@ run_case "a read rule that may protect nothing" \
   'companion && settings add deny "Read(../team/.env)"'
 run_case "a test path that protects nothing" "relative rule: ask Edit(../team/e2e/**)" \
   'companion && test_paths "../team/e2e/**" && settings add ask "Edit(../team/e2e/**)"'
+# full_test_path PATH: makes PATH the only test path, with a matching ask rule.
+full_test_path() { test_paths "$1" && settings add ask "Edit($1)"; }
 run_case "a full test path" pass \
-  'companion && test_paths "//work/team/e2e/**" && settings add ask "Edit(//work/team/e2e/**)"'
+  'companion && full_test_path "/$(git -C ../team rev-parse --show-toplevel)/e2e/**"'
+run_case "a full test path, and the repo's path has a space" pass \
+  'companion "../team repo" && full_test_path "/$(git -C "../team repo" rev-parse --show-toplevel)/e2e/**"'
+run_case "both folders moved, so a test path is out of date" \
+  "stale path: //old/team/e2e/**" \
+  'companion && full_test_path "//old/team/e2e/**"'
+run_case "a full test path with one slash" "stale path: /" \
+  'companion && full_test_path "$(git -C ../team rev-parse --show-toplevel)/e2e/**"'
+run_case "a test path in a folder whose name only starts the same" "stale path: //" \
+  'companion && full_test_path "/$(git -C ../team rev-parse --show-toplevel)-old/e2e/**"'
 run_case "company notes can be pushed to the starter" \
   "starter remote: still accepts a push" \
   'companion && git remote set-url --push starter https://example.com/starter.git'
@@ -354,6 +365,13 @@ run_case "the reviewer may run more than the checks" \
   'skill_field spec-review allowed-tools "Bash(*)"'
 run_case "the reviewer may run the checks" pass \
   'skill_field spec-review allowed-tools "Bash(scripts/run-checks.sh)"'
+
+section "Skill arguments"
+run_case "a workflow skill has text that Claude Code replaces" \
+  "skill argument: .claude/skills/retro/SKILL.md" \
+  'echo "Run dirname \$0." >> .claude/skills/retro/SKILL.md'
+run_case "a project's own skill uses an argument" pass \
+  'mkdir .claude/skills/own && printf -- "---\nname: own\ndescription: x\n---\nOpen \$0.\n" > .claude/skills/own/SKILL.md'
 
 section "Review guide"
 run_case "the review guide is missing" "missing file: REVIEW.md" \

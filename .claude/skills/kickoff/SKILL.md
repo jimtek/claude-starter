@@ -87,5 +87,6 @@ Read `docs/interviews.md` and follow it. The parts are:
 8. Run `scripts/check-starter.sh`. Show me what changed and the output of both
    scripts, and stop.
 9. After I approve, set `Status: approved` in SPEC.md, set "Next:" in CLAUDE.md
-   to `/spec <first feature>` and commit. Offer to push and open a PR. Tell me the
+   to `/spec <first feature>`, run `scripts/check-starter.sh` again and commit
+   once it passes. Offer to push and open a PR. Tell me the
    next step is to merge it, then run `/spec` on a new branch from `main`.

@@ -170,11 +170,8 @@ run_case "the permissions guide is missing" "missing file: docs/permissions.md" 
   'rm -f docs/permissions.md'
 run_case "settings.json is not JSON" "settings parse:" \
   'printf "{" > .claude/settings.json'
-run_case "a skill has no description" "retro/SKILL.md has no description" \
-  'edit .claude/skills/retro/SKILL.md "/^description:/d"'
-run_case "Claude can start a workflow skill" \
-  "retro/SKILL.md lacks disable-model-invocation" \
-  'edit .claude/skills/retro/SKILL.md "/^disable-model-invocation:/d"'
+run_case "a skill has no description" "anchor/SKILL.md has no description" \
+  'edit .claude/skills/anchor/SKILL.md "/^description:/d"'
 run_case "something is pre-approved" "allow list is not empty" \
   'settings add allow "Bash(ls *)"'
 run_case "secret files can be read" "missing deny Read(.env)" \
@@ -328,18 +325,53 @@ run_case "company notes can be pushed to the starter" \
 run_case "a companion without a starter remote" pass \
   'companion && git remote remove starter'
 
-section "Adopting an existing repo"
-run_case "the adopt command is missing" \
-  "missing file: .claude/skills/adopt/SKILL.md" \
-  'rm -rf .claude/skills/adopt'
+section "The /anchor command"
+# typed_commands: prints the name of every command this repo lets a user type.
+typed_commands() {
+  for f in .claude/skills/*/SKILL.md .claude/commands/*.md; do
+    if [ -f "$f" ] && ! grep -q '^user-invocable: false$' "$f"; then
+      sed -n 's/^name: *//p' "$f"
+    fi
+  done
+}
+typed=$(typed_commands)
+if [ "$typed" = anchor ]; then
+  pass_case "/anchor is the only command a user can type"
+else
+  fail_case "/anchor is the only command a user can type" anchor "$(echo "$typed" | tr '\n' ' ')"
+fi
+for pair in setup/kickoff brief/spec chart/feature-plan build/test-first \
+  test/test-feature review/spec-review security/security-review \
+  explain/explain-me log/lesson-learned retro/debrief handoff/relay \
+  release/create-release; do
+  action=${pair%/*}
+  run_case "$action has no instructions" \
+    "missing file: .claude/skills/anchor/actions/$action.md" \
+    "rm -f .claude/skills/anchor/actions/$action.md"
+  run_case "$pair isn't in the menu" "anchor menu: no line for $action / ${pair#*/}" \
+    "edit .claude/skills/anchor/SKILL.md '/^    $action  *\/ /d'"
+  run_case "$pair has no detailed help" "anchor help: no section for $action / ${pair#*/}" \
+    "edit .claude/skills/anchor/help.md '/^## $action \/ /d'"
+done
+run_case "the menu doesn't list help" "anchor menu: no line for help / -h" \
+  'edit .claude/skills/anchor/SKILL.md "/^    help  *\/ /d"'
+run_case "the detailed help is missing" "missing file: .claude/skills/anchor/help.md" \
+  'rm -f .claude/skills/anchor/help.md'
+run_case "the diagram rules are missing" "missing file: .claude/skills/anchor/diagrams.md" \
+  'rm -f .claude/skills/anchor/diagrams.md'
+run_case "the steps for an existing repo are missing" \
+  "missing file: .claude/skills/anchor/actions/adopt.md" \
+  'rm -f .claude/skills/anchor/actions/adopt.md'
 run_case "the rules template is missing" \
-  "missing file: .claude/skills/adopt/adopted-repo.md" \
-  'rm -rf .claude/skills/adopt'
-run_case "Claude can start the adopt command" \
-  "adopt/SKILL.md lacks disable-model-invocation" \
-  'mkdir -p .claude/skills/adopt && printf -- "---\nname: adopt\ndescription: x\n---\n" > .claude/skills/adopt/SKILL.md'
-run_case "the adopt command pre-approves tools" "adopt/SKILL.md pre-approves tools" \
-  'mkdir -p .claude/skills/adopt && printf -- "---\nname: adopt\ndescription: x\nallowed-tools: Bash(*)\n---\n" > .claude/skills/adopt/SKILL.md'
+  "missing file: .claude/skills/anchor/adopted-repo.md" \
+  'rm -f .claude/skills/anchor/adopted-repo.md'
+run_case "Claude can start /anchor" "anchor/SKILL.md lacks disable-model-invocation" \
+  'edit .claude/skills/anchor/SKILL.md "/^disable-model-invocation:/d"'
+run_case "the reviewer is a second command" "spec-review/SKILL.md lacks user-invocable: false" \
+  'edit .claude/skills/spec-review/SKILL.md "/^user-invocable:/d"'
+run_case "/anchor can't start the reviewer" \
+  "spec-review/SKILL.md has disable-model-invocation" \
+  'skill_field spec-review disable-model-invocation true'
 
 section "Protected paths"
 for path in /.claude/settings.json /scripts/check-starter.sh \
@@ -359,19 +391,66 @@ run_case "a test path is denied, not asked" pass \
   'test_paths "tests/**"; settings drop "Edit(tests/**)"; settings add deny "Edit(tests/**)"'
 
 section "Skill grants"
-run_case "a workflow skill pre-approves tools" \
-  "kickoff/SKILL.md pre-approves tools" \
-  'skill_field kickoff allowed-tools "Bash(*)"'
+run_case "/anchor pre-approves more than starting the reviewer" \
+  "anchor/SKILL.md may pre-approve only Skill(spec-review)" \
+  'skill_field anchor allowed-tools "Skill(spec-review), Bash(*)"'
+run_case "/anchor pre-approves tools in a list" \
+  "anchor/SKILL.md may pre-approve only Skill(spec-review)" \
+  'skill_field anchor allowed-tools "\n  - Bash(*)"'
 run_case "the reviewer may run more than the checks" \
   "spec-review/SKILL.md may pre-approve only Bash(scripts/run-checks.sh)" \
   'skill_field spec-review allowed-tools "Bash(*)"'
 run_case "the reviewer may run the checks" pass \
   'skill_field spec-review allowed-tools "Bash(scripts/run-checks.sh)"'
 
+section "Skill headers"
+run_case "a header value has a colon and no quotes" \
+  "skill header: .claude/skills/spec-review/SKILL.md: description" \
+  'skill_field spec-review description "Review the work: spec, bugs and tests"'
+run_case "a header value ends with a colon" "spec-review/SKILL.md: description" \
+  'skill_field spec-review description "Review the work:"'
+run_case "a colon is on the second line of a value" "spec-review/SKILL.md: description" \
+  'skill_field spec-review description "Review\n  the work: all of it"'
+run_case "a header value has text after its quotes" "spec-review/SKILL.md: argument-hint" \
+  'skill_field spec-review argument-hint "\"[spec folder]\" or none"'
+run_case "a header value has text after its brackets" "spec-review/SKILL.md: argument-hint" \
+  'skill_field spec-review argument-hint "[spec] [task]"'
+run_case "a header value has no closing quote" "spec-review/SKILL.md: description" \
+  'skill_field spec-review description "\"Review the work"'
+run_case "a header value starts with a reserved character" "spec-review/SKILL.md: description" \
+  'skill_field spec-review description "@me reviews the work"'
+run_case "a header line has no space after its key" "spec-review/SKILL.md: model:opus" \
+  'edit .claude/skills/spec-review/SKILL.md "s/^context:/model:opus\\
+context:/"'
+run_case "a project's own skill has an invalid header" "own/SKILL.md: description" \
+  'mkdir .claude/skills/own && printf -- "---\nname: own\ndescription: Do this: now\n---\n" > .claude/skills/own/SKILL.md'
+run_case "colons that are valid" pass \
+  'skill_field spec-review description "Review at 10:30, see https://example.com" &&
+   skill_field spec-review argument-hint "\"a: \\\\\"b\\\\\"\" # note: fine"'
+run_case "other valid header values" pass \
+  'mkdir .claude/skills/own && cat > .claude/skills/own/SKILL.md <<EOF
+---
+# note: a comment
+name: '"'own'"'
+description: >-
+  Do this: now.
+
+  Then: that.
+argument-hint: [file]
+when_to_use: "Use it
+  for this: that"
+allowed-tools:
+  - Read
+  - Bash(ls *)
+paths:
+- src/**
+---
+EOF'
+
 section "Skill arguments"
 run_case "a workflow skill has text that Claude Code replaces" \
-  "skill argument: .claude/skills/retro/SKILL.md" \
-  'echo "Run dirname \$0." >> .claude/skills/retro/SKILL.md'
+  "skill argument: .claude/skills/anchor/SKILL.md" \
+  'echo "Run dirname \$0." >> .claude/skills/anchor/SKILL.md'
 run_case "a project's own skill uses an argument" pass \
   'mkdir .claude/skills/own && printf -- "---\nname: own\ndescription: x\n---\nOpen \$0.\n" > .claude/skills/own/SKILL.md'
 
@@ -381,27 +460,8 @@ run_case "the review guide is missing" "missing file: REVIEW.md" \
 run_case "the review guide is too long" "line limit: REVIEW.md" \
   'yes "" | head -n 41 >> REVIEW.md'
 run_case "the reviewer doesn't read the guide" \
-  "review guide: /spec-review doesn't read REVIEW.md" \
+  "review guide: /anchor review doesn't read REVIEW.md" \
   'edit .claude/skills/spec-review/SKILL.md "/REVIEW.md/d"'
-
-section "Running one feature's tests"
-run_case "the test-feature command is missing" \
-  "missing file: .claude/skills/test-feature/SKILL.md" \
-  'rm -rf .claude/skills/test-feature'
-run_case "Claude can start the test-feature command" \
-  "test-feature/SKILL.md lacks disable-model-invocation" \
-  'edit .claude/skills/test-feature/SKILL.md "/^disable-model-invocation:/d"'
-
-section "Releases"
-run_case "the create-release command is missing" \
-  "missing file: .claude/skills/create-release/SKILL.md" \
-  'rm -rf .claude/skills/create-release'
-run_case "Claude can start the create-release command" \
-  "create-release/SKILL.md lacks disable-model-invocation" \
-  'edit .claude/skills/create-release/SKILL.md "/^disable-model-invocation:/d"'
-run_case "the create-release command pre-approves tools" \
-  "create-release/SKILL.md pre-approves tools" \
-  'skill_field create-release allowed-tools "Bash(*)"'
 
 section "Feature approvals"
 run_case "a fully approved feature" pass \
@@ -422,15 +482,6 @@ run_case "AC12 doesn't count as AC1" "AC1 is in no task" \
 section "Handoff"
 run_case "the handoff note is missing" "missing file: docs/handoff.md" \
   'rm -f docs/handoff.md'
-run_case "the handoff command is missing" \
-  "missing file: .claude/skills/handoff/SKILL.md" \
-  'rm -rf .claude/skills/handoff'
-run_case "Claude can start the handoff command" \
-  "handoff/SKILL.md lacks disable-model-invocation" \
-  'edit .claude/skills/handoff/SKILL.md "/^disable-model-invocation:/d"'
-run_case "the handoff command pre-approves tools" \
-  "handoff/SKILL.md pre-approves tools" \
-  'skill_field handoff allowed-tools "Bash(*)"'
 run_case "CLAUDE.md doesn't load the note" \
   "handoff: CLAUDE.md doesn't load docs/handoff.md" \
   'edit CLAUDE.md "/^@docs\/handoff.md$/d"'

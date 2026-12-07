@@ -51,7 +51,7 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Write docs, specs, commits and PRs in this style: {{WRITING_STYLE}}
 
 ## Commits
-- Never commit to `main`; merge PRs into it. After each merge, branch from it.
+- Never commit to `main` or merge a PR: I merge on GitHub. Then branch from `main`.
 - Commit without asking at these points only: an approved spec, plan or tasks
   file; approved failing tests and any stub; a task whose checks now pass; /handoff.
 - One purpose per commit. Keep tests and implementation in separate commits.

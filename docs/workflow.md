@@ -99,6 +99,7 @@ in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
 Nothing is committed to `main` directly: work happens on a branch and reaches
 `main` by merging a pull request. A Git hook blocks the rest; see
 `docs/permissions.md`. Pull requests follow `.github/pull_request_template.md`.
+You merge them on GitHub, once the checks there pass; Claude can't.
 After a merge, the next work starts on a new branch from the updated `main`.
 
 Claude commits at each approval and when a task passes, for example:
@@ -109,6 +110,14 @@ Claude commits at each approval and when a task passes, for example:
     001 T1: implement login lockout
 
 `git revert <commit>` undoes one step. Pushing always prompts.
+
+## Releases
+To publish a version, type `/create-release v1.2.0` on an up-to-date `main`, or
+leave out the version to get a suggestion. It runs the checks, shows you the
+version, commit and notes, and publishes only after you say yes. Merging never
+publishes anything.
+
+Don't move or delete a published tag. To fix a release, publish a new version.
 
 ## Permissions
 What Claude can't read or change, what it must ask about first, how to change

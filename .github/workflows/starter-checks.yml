@@ -1,5 +1,5 @@
-# Tests the template itself. /kickoff deletes this file from new projects and
-# writes checks.yml for them instead.
+# Tests the template itself. /anchor setup deletes this file from new projects
+# and writes checks.yml for them instead.
 name: Starter checks
 
 on: pull_request

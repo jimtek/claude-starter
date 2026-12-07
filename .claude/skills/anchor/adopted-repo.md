@@ -19,15 +19,15 @@ These rules override CLAUDE.md, the skills and the other docs.
 - Never commit to the team's default branch. Check the branch before each commit.
 - The team's rules win for code, branches, commits and pull requests. The starter's
   rules win for the workflow.
-- `/test-first` makes two commits when a task passes: the code in the team's repo,
-  then the progress in the companion.
+- `/anchor build` makes two commits when a task passes: the code in the team's
+  repo, then the progress and the task's sequence in the companion.
 - Hashes in `tasks.md` are commits in the team's repo. If a rebase or squash
   changes them, update them.
 - Name tests in the team's style. List each criterion's tests on a "Tests:" line in
-  `tasks.md`. `/test-feature` and `/spec-review` use that line.
-- `/spec-review`, `/handoff` and `/retro` check both repos.
+  `tasks.md`. `/anchor test` and `/anchor review` use that line.
+- `/anchor review`, `/anchor handoff` and `/anchor retro` check both repos.
 - Don't put spec IDs or links to the companion in the team's repo.
-- Don't use `/kickoff` or `/create-release`.
+- Don't use `/anchor release`.
 - Never run `gh`, or another Git host's command, for the companion: its `starter`
   remote points at the starter. Run it in the team's repo folder, since `gh` has
   no `-C`, or name the team's repo with `-R`.

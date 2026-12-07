@@ -1,11 +1,4 @@
----
-name: handoff
-description: Save where things stand in docs/handoff.md so a new session can continue without rediscovering it.
-argument-hint: "[anything the next session should know]"
-disable-model-invocation: true
----
-
-From me: $ARGUMENTS
+From me: the arguments.
 
 1. Look at this session, `git status` and "Current work" in CLAUDE.md. Don't
    explore the code again.

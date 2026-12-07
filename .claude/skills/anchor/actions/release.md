@@ -1,11 +1,4 @@
----
-name: create-release
-description: Publish a version of this repo on GitHub, with a tag and release notes, after the checks pass and I approve it.
-argument-hint: "[version, such as v1.2.0]"
-disable-model-invocation: true
----
-
-Version I want: $ARGUMENTS
+Version I want: the arguments.
 
 If a step fails, stop and tell me why. Don't switch branches, pull, stash, commit
 or change a tag to get past it.
@@ -26,7 +19,7 @@ or change a tag to get past it.
    `gh repo view --json isTemplate` instead. If that says `true`, this is the
    starter: run `scripts/check-starter.sh`, `scripts/test-check-starter.sh` and
    `python3 scripts/test_pr_usage.py`, and all must exit 0. If it says `false`,
-   tell me to run /kickoff first.
+   tell me to run `/anchor setup` first.
 4. Show me the version, the commit, the check results and draft notes: what
    changed for the people who use it, and anything they must do to update. Then
    stop and wait. Typing this command isn't approval to publish: I must say yes

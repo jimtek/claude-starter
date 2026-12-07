@@ -21,14 +21,26 @@ for f in \
   docs/workflow.md docs/permissions.md docs/lessons-learned.md \
   docs/decisions/0000-template.md docs/handoff.md docs/interviews.md \
   .githooks/pre-commit tests/README.md .claude/settings.json scripts/run-checks.sh \
-  .claude/skills/kickoff/SKILL.md .claude/skills/spec/SKILL.md \
-  .claude/skills/feature-plan/SKILL.md .claude/skills/test-first/SKILL.md \
-  .claude/skills/spec-review/SKILL.md .claude/skills/retro/SKILL.md \
-  .claude/skills/handoff/SKILL.md .claude/skills/test-feature/SKILL.md \
-  .claude/skills/create-release/SKILL.md \
-  .claude/skills/adopt/SKILL.md .claude/skills/adopt/adopted-repo.md
+  .claude/skills/anchor/SKILL.md .claude/skills/anchor/help.md \
+  .claude/skills/anchor/diagrams.md .claude/skills/anchor/adopted-repo.md \
+  .claude/skills/anchor/actions/adopt.md .claude/skills/spec-review/SKILL.md
 do
   [ -f "$f" ] || fail "missing file: $f"
+done
+# Each /anchor action has instructions, a line in the menu and detailed help.
+for pair in setup/kickoff brief/spec chart/feature-plan build/test-first \
+  test/test-feature review/spec-review security/security-review \
+  explain/explain-me log/lesson-learned retro/debrief handoff/relay \
+  release/create-release help/-h
+do
+  action=${pair%/*} alias=${pair#*/}
+  grep -q "^    $action  *\/ $alias " .claude/skills/anchor/SKILL.md 2>/dev/null ||
+    fail "anchor menu: no line for $action / $alias"
+  [ "$action" != help ] || continue
+  f=.claude/skills/anchor/actions/$action.md
+  [ -f "$f" ] || fail "missing file: $f"
+  grep -qx "## $action / $alias" .claude/skills/anchor/help.md 2>/dev/null ||
+    fail "anchor help: no section for $action / $alias"
 done
 for f in scripts/run-checks.sh .githooks/pre-commit; do
   if [ -f "$f" ] && [ ! -x "$f" ]; then fail "not executable: $f"; fi
@@ -68,14 +80,47 @@ else
   fail "settings parse: install jq or python3"
 fi
 
-# 3. Every skill has a name and a description in its frontmatter. The workflow
-# skills may only be started by the user, and only the reviewer may pre-approve
-# a tool: the check script.
+# 3. Every skill has a name and a description in its frontmatter. Only the user
+# may start /anchor. Only Claude may start the reviewer, which is a separate
+# skill so that it runs in a fresh context. /anchor may pre-approve only starting
+# the reviewer, and the reviewer only the check script.
 frontmatter() {
   awk 'NR == 1 { if ($0 != "---") exit; next }
        $0 == "---" { closed = 1; exit }
        { print }
        END { exit !closed }' "$1"
+}
+# Prints each frontmatter key whose value isn't valid YAML, such as an unquoted
+# one with a colon and a space in it.
+# shortcut: it doesn't look inside lists, nested keys or brackets; use a YAML
+# parser if a skill needs those checked.
+invalid_fields() {
+  awk '
+    function check() {
+      if (key == "" || value ~ /^([|>#]|$)/) return
+      if (value ~ /^"/) ok = value ~ /^"([^"\\]|\\.)*"[ \t]*(#.*)?$/
+      else if (value ~ /^\047/) ok = value ~ /^\047([^\047]|\047\047)*\047[ \t]*(#.*)?$/
+      else {
+        sub(/[ \t]#.*$/, "", value)
+        sub(/[ \t]+$/, "", value)
+        if (value ~ /^\[/) ok = value ~ /^\[[^]]*\]$/
+        else if (value ~ /^[{]/) ok = value ~ /[}]$/
+        else ok = value !~ /:([ \t]|$)/ && value !~ /^([]},%@`*&!]|[-?][ \t])/
+      }
+      if (!ok) print key
+    }
+    { sub(/\r$/, "") }
+    /^[ \t]*$/ || /^#/ || /^- / { next }
+    /^[ \t]/ { if (value != "") { sub(/^[ \t]+/, " "); value = value $0 }; next }
+    { check(); key = value = "" }
+    /^[A-Za-z0-9_-]+:([ \t]|$)/ {
+      key = value = $0
+      sub(/:.*/, "", key)
+      sub(/^[^:]*:[ \t]*/, "", value)
+      next
+    }
+    { print }
+    END { check() }'
 }
 skills=0
 for f in .claude/skills/*/SKILL.md; do
@@ -89,10 +134,27 @@ for f in .claude/skills/*/SKILL.md; do
     printf '%s\n' "$fields" | grep -q "^$key:[[:space:]]*[^[:space:]]" ||
       fail "skill frontmatter: $f has no $key"
   done
+  invalid=$(printf '%s\n' "$fields" | invalid_fields)
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    fail "skill header: $f: $key is not valid YAML; write it as key: \"value\""
+  done <<EOF
+$invalid
+EOF
   case $f in
-    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/* | */test-feature/* | */create-release/* | */adopt/*)
-      printf '%s\n' "$fields" | grep -q '^disable-model-invocation:[[:space:]]*true[[:space:]]*$' ||
-        fail "skill lock: $f lacks disable-model-invocation: true"
+    */skills/anchor/* | */skills/spec-review/*)
+      locked=$(printf '%s\n' "$fields" | grep '^disable-model-invocation:[[:space:]]*true[[:space:]]*$')
+      case $f in
+        */anchor/*)
+          only='Skill(spec-review)'
+          [ -n "$locked" ] || fail "skill lock: $f lacks disable-model-invocation: true" ;;
+        *)
+          only='Bash(scripts/run-checks.sh)'
+          [ -z "$locked" ] ||
+            fail "skill lock: $f has disable-model-invocation, so /anchor review can't start it"
+          printf '%s\n' "$fields" | grep -q '^user-invocable:[[:space:]]*false[[:space:]]*$' ||
+            fail "skill lock: $f lacks user-invocable: false" ;;
+      esac
       # Claude Code replaces $ and a digit with an argument, so the text changes.
       if grep -q '\$[0-9]' "$f"; then
         fail "skill argument: $f has a dollar sign and a digit, which Claude Code replaces; write the text another way"
@@ -100,13 +162,7 @@ for f in .claude/skills/*/SKILL.md; do
       if printf '%s\n' "$fields" | grep -q '^allowed-tools:'; then
         grant=$(printf '%s\n' "$fields" |
           awk '/^allowed-tools:/ { sub(/^allowed-tools:[ \t]*/, ""); sub(/[ \t]+$/, ""); print }')
-        case $f in
-          */spec-review/*)
-            [ "$grant" = 'Bash(scripts/run-checks.sh)' ] ||
-              fail "skill grant: $f may pre-approve only Bash(scripts/run-checks.sh)" ;;
-          *)
-            fail "skill grant: $f pre-approves tools" ;;
-        esac
+        [ "$grant" = "$only" ] || fail "skill grant: $f may pre-approve only $only"
       fi ;;
   esac
 done
@@ -203,7 +259,7 @@ fi
 
 # 7. The reviewer reads the review guide, which stays short.
 grep -q 'REVIEW\.md' .claude/skills/spec-review/SKILL.md 2>/dev/null ||
-  fail "review guide: /spec-review doesn't read REVIEW.md"
+  fail "review guide: /anchor review doesn't read REVIEW.md"
 if [ -f REVIEW.md ]; then
   lines=$(awk 'END { print NR }' REVIEW.md)
   [ "$lines" -le "$MAX_REVIEW_LINES" ] ||
@@ -286,7 +342,7 @@ if [ -f "$adopted" ]; then
       case $tp in
         /*) case $tp in
               "/$repo_top"/*) ;;
-              *) fail "stale path: $tp is not inside $repo_top; run /adopt again" ;;
+              *) fail "stale path: $tp is not inside $repo_top; run /anchor setup <path to the repo>" ;;
             esac ;;
       esac
     done <<EOF

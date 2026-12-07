@@ -1,11 +1,4 @@
----
-name: test-feature
-description: Run only the tests of one task, one criterion or one spec, and show the result. Changes nothing.
-argument-hint: "[T2 | 001-AC5 | AC5 | 001]"
-disable-model-invocation: true
----
-
-Target: $ARGUMENTS (if blank, use "Task:" in CLAUDE.md).
+Target: the arguments (if blank, use "Task:" in CLAUDE.md).
 
 Only run tests. Don't change files, commit or fix a failure.
 

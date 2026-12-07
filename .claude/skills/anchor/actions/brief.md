@@ -1,22 +1,17 @@
----
-name: spec
-description: Interview me and write a feature spec with testable acceptance criteria, or continue or revise one.
-argument-hint: "[feature, or a spec folder to continue or revise]"
-disable-model-invocation: true
----
+Feature: the arguments.
 
-Feature: $ARGUMENTS
-
-1. Read SPEC.md. If its Status isn't `approved`, read the `SKILL.md` of
-   `/adopt` if `docs/adopted-repo.md` exists or "Next:" in CLAUDE.md starts with
-   `/adopt`, otherwise of `/kickoff`. Check which of its steps are done.
-   - A complete SPEC.md isn't enough. Stop and name that command if SPEC.md has
-     gaps or open questions ("To be decided" isn't a gap). Do the same if any
-     step before its "show me and stop" step isn't done.
+1. Read SPEC.md. If its Status isn't `approved`, read a file in
+   `.claude/skills/anchor/actions/`: `adopt.md` if `docs/adopted-repo.md` exists or
+   "Next:" in CLAUDE.md is `/anchor setup` with a path, otherwise `setup.md`. Check
+   which of its steps are done.
+   - A complete SPEC.md isn't enough. Stop and name `/anchor setup`, with the
+     path if it's `adopt.md`, if SPEC.md has gaps or open questions ("To be
+     decided" isn't a gap). Do the same if any step before its "show me and stop"
+     step isn't done.
    - If only my approval is missing, show me SPEC.md. Then do that "show me"
      step and ask me to approve. After I say yes, do its approval step. After
-     `/kickoff`'s, stop: its pull request must be merged first. After
-     `/adopt`'s, go on.
+     the one in `setup.md`, stop: its pull request must be merged first. After
+     the one in `adopt.md`, go on.
 2. If the argument names a folder in `specs/`, continue that spec. If its
    `spec.md` is approved, first set it, `plan.md` and `tasks.md` back to
    `draft`. Show me what's there and go to step 4. Otherwise list the folder
@@ -54,6 +49,10 @@ Feature: $ARGUMENTS
    rather than as more criteria. Give every action from part 3 its failure
    examples, not only the main one. Give content a quality criterion. No
    implementation detail, and no words like "fast" or "easy" without a measure.
-7. Show me the spec and stop. Don't plan or code.
+   Read `.claude/skills/anchor/diagrams.md`. If a sequence helps explain the
+   behavior, draw it under "Sequence", otherwise write "None". When you revise a
+   spec, correct its sequence to match the criteria.
+7. Show me the spec, with its sequence as `diagrams.md` says, and stop. Don't
+   plan or code.
 8. After I approve, set `Status: approved` and commit. Tell me the next step is
-   `/feature-plan`.
+   `/anchor chart`.

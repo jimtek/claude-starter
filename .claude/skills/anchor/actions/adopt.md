@@ -1,12 +1,8 @@
----
-name: adopt
-description: Set up this companion for a team's existing repo. Read the repo, interview me, fill in the files, and point the checks at the repo.
-argument-hint: "<path to the existing repo>"
-disable-model-invocation: true
----
+Set up this companion for a team's existing repo.
 
-Path: $ARGUMENTS (if blank, use the "Code repo:" line in `docs/adopted-repo.md`;
-if there is none, ask me).
+Path: the arguments (if blank, use the "Code repo:" line in
+`docs/adopted-repo.md`; if there is none, use the path on the "Next:" line in
+CLAUDE.md; if there is none, ask me).
 
 "The companion" is this folder, a clone of the starter. "The team's repo" is that
 path. Change no branch or Git config there. Write no file there, except what its
@@ -19,7 +15,7 @@ If SPEC.md says `Status: approved`, don't assume the setup works: run
 - Resolve the path I gave, "Code repo:" and each relative `additionalDirectories`
   entry to full paths. A relative path counts from the companion. The folder
   moved if they name different folders, or if a folder that one of them names is
-  gone. It also moved if a full path that `/adopt` wrote (in the Edit and Read
+  gone. It also moved if a full path that an earlier run wrote (in the Edit and Read
   rules or in "Test paths:") doesn't start with the repo's current full path.
   This happens when both folders move together. If I gave no path and the folder
   is gone, ask me for the new one.
@@ -51,11 +47,12 @@ answers to parts 3 and 4, ask for them again before step 5.
      computer's account, and ask what to use. Set it for the companion only. For
      the team's repo, give me the exact `git -C <path> config ...` commands to run
      myself. Mention that the team may expect my work address.
-   - Edit CLAUDE.md. Delete the line about `/kickoff` and the blank line after it.
-     Set "Next:" to `/adopt <path>`, so that a new session resumes here.
+   - Edit CLAUDE.md. Delete the line that asks for `/anchor setup` and the blank
+     line after it. Set "Next:" to `/anchor setup <path>`, so that a new session
+     resumes here.
 2. Add the path to `additionalDirectories` in `.claude/settings.json`, after I
    agree. If you still can't read the team's repo, ask me to start a new session
-   and type `/adopt <path>` again, because no path is stored yet.
+   and type `/anchor setup <path>` again, because no path is stored yet.
 3. Read the team's README, contributing guide, CI files, configs, pull request
    template, `CLAUDE.md` or `AGENTS.md`, and the last 30 commits. Note where each
    fact comes from. Don't read secrets.
@@ -64,11 +61,11 @@ answers to parts 3 and 4, ask for them again before step 5.
    CLAUDE.md answer on one line, because CLAUDE.md has a line limit. The "One
    test file" command must run from the companion, such as `cd ../acme-api &&
    npx jest <file>`, with quotes if the path has a space. Otherwise
-   `/test-feature` looks for tests in the companion. In REVIEW.md, write the
+   `/anchor test` looks for tests in the companion. In REVIEW.md, write the
    worst failures for this repo's users, and the code that is high risk. Steps 5
    to 8 use the answers from parts 3 and 4.
-5. Copy `.claude/skills/adopt/adopted-repo.md` to `docs/adopted-repo.md` and fill
-   it in from the answers. Use one line per answer and per known failure, because
+5. Copy `.claude/skills/anchor/adopted-repo.md` to `docs/adopted-repo.md` and
+   fill it in from the answers. Use one line per answer and per known failure, because
    the file has a 40-line limit. In "Code repo:", write only the path, relative to
    the companion, such as `../acme-api`. Use no `~` and add no note after it. Then
    edit CLAUDE.md:
@@ -102,16 +99,16 @@ answers to parts 3 and 4, ask for them again before step 5.
    files. If something new fails, propose a narrower command
    that uses the tool's own options. Write what any narrower command leaves out
    under "Known failures" in `docs/adopted-repo.md`, or "None". Don't add
-   deliberate mistakes to the team's repo, as `/kickoff` does.
+   deliberate mistakes to the team's repo, as the setup of a new project does.
 9. Delete `.github/workflows/starter-checks.yml`. Run `scripts/check-starter.sh`.
    Show me what changed in the companion, the output of both scripts,
    `git -C <path> status --short`, and the Git name and email of each repo. Then
    stop with this request: "Setup isn't finished. Reply "approved" and I'll mark
    it approved and commit it."
 10. After I approve, set `Status: approved` in SPEC.md and set "Next:" in
-    CLAUDE.md to `/spec <first feature>`. Run `scripts/check-starter.sh` again and
-    commit in the companion once it passes. Don't push. Tell me the next step is
-    `/spec`.
+    CLAUDE.md to `/anchor brief <first feature>`. Run `scripts/check-starter.sh`
+    again and commit in the companion once it passes. Don't push. Tell me the next
+    step is `/anchor brief <first feature>`.
 
 ## The interview
 
@@ -122,7 +119,7 @@ answers to parts 3 and 4, ask for them again before step 5.
 | 3 | Team rules | the branch, commit, test and pull request rules you found | unwritten rules, and any policy on AI use or credit |
 | 4 | Checks and protections | the commands from CI, a narrower command for each check that fails, the files to protect, and the merge commands to deny | yes or no to each proposal |
 
-- These parts replace the parts of `/kickoff`. Show "Part 1 of 4" and so on.
+- These parts replace the parts in `setup.md`. Show "Part 1 of 4" and so on.
 - This overrides one rule in `docs/interviews.md`. You may draft facts that you
   found in the team's repo. Before you ask, show them in the chat, each with its
   source. Then ask me about each one, with "ok" as an option. I pick "ok" or

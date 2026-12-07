@@ -1,19 +1,13 @@
----
-name: feature-plan
-description: Turn an approved spec into plan.md and tasks.md, or add a task for a review finding.
-argument-hint: "[review finding]"
-disable-model-invocation: true
----
-
-Finding: $ARGUMENTS (blank unless I'm adding a task for a review finding)
+Finding: the arguments (blank unless I'm adding a task for a review finding).
 
 1. Read the current `spec.md` (see "Spec:" in CLAUDE.md). If its Status is not
-   `approved`: if it has gaps or open questions, stop and name `/spec <folder>`.
-   Otherwise show it and ask me to approve it. After I say yes, read the
-   `SKILL.md` of `/spec`, do its approval step and go on.
+   `approved`: if it has gaps or open questions, stop and name
+   `/anchor brief <folder>`. Otherwise show it and ask me to approve it. After I
+   say yes, read `.claude/skills/anchor/actions/brief.md`, do its approval step and
+   go on.
    If the finding is behavior the spec doesn't cover, stop and suggest revising
-   it with `/spec <folder>`. The rule under "When things go wrong" covers every
-   action, even one without an example. If `plan.md` and `tasks.md` are both
+   it with `/anchor brief <folder>`. The rule under "When things go wrong" covers
+   every action, even one without an example. If `plan.md` and `tasks.md` are both
    approved and there's no finding, say so and stop.
    For a finding, also:
    - Add the review's line under "Reviews" in `tasks.md` if it isn't there.
@@ -26,7 +20,8 @@ Finding: $ARGUMENTS (blank unless I'm adding a task for a review finding)
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the
    code involved.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the
-   draft to match the spec. Show it and stop.
+   draft to match the spec. Leave "Task sequences" as it is: `/anchor build` fills
+   it in. Show it and stop.
 4. After I approve, set `Status: approved` and commit.
 5. Write or update `tasks.md`: ordered tasks, each listing its criteria, with
    every criterion covered. Keep finished tasks as they are. Add tasks for new
@@ -35,4 +30,5 @@ Finding: $ARGUMENTS (blank unless I'm adding a task for a review finding)
    it starts. Size each so its implementation is one small commit that can be
    reviewed and reverted on its own. Show it and stop.
 6. After I approve, set `Status: approved`, set "Task:" in CLAUDE.md to the
-   first task that isn't done and commit. Tell me the next step is `/test-first`.
+   first task that isn't done and commit. Tell me the next step is `/anchor build`
+   with that task, such as `/anchor build T1`.

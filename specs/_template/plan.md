@@ -18,3 +18,7 @@ if it stops partway, and the test for each. "None" if nothing saved changes.
 
 ## Decisions
 Links to records in `docs/decisions/`.
+
+## Task sequences
+One Mermaid `sequenceDiagram` per task, under a heading such as
+`### T1: <task title>`. `/anchor build` adds and updates them.

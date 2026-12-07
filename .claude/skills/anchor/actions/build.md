@@ -1,11 +1,7 @@
----
-name: test-first
-description: Write failing tests for one task, stop for review, then implement without changing them.
-argument-hint: "[task]"
-disable-model-invocation: true
----
+Task: the arguments (if blank, use "Task:" in CLAUDE.md). Do one task only.
 
-Task: $ARGUMENTS (if blank, use "Task:" in CLAUDE.md). Do one task only.
+Read `.claude/skills/anchor/diagrams.md` before you draw, save or check the task's
+sequence.
 
 Run `scripts/run-checks.sh` exactly as written, never piped or redirected, and
 judge it by its exit code.
@@ -13,14 +9,14 @@ judge it by its exit code.
 ## Start
 1. If `tasks.md` isn't `approved`: if `spec.md` or `plan.md` isn't approved, or
    `tasks.md` has gaps or a criterion without a task, stop and name
-   `/feature-plan`. Otherwise show me `tasks.md` and ask me to approve it. After
-   I say yes, read the `SKILL.md` of `/feature-plan`, do its approval step for
-   `tasks.md` and go on. Then run `scripts/check-starter.sh`. It also checks the
+   `/anchor chart`. Otherwise show me `tasks.md` and ask me to approve it. After
+   I say yes, read `.claude/skills/anchor/actions/chart.md`, do its approval step
+   for `tasks.md` and go on. Then run `scripts/check-starter.sh`. It also checks the
    approval order and that every criterion has a task. If it fails, stop and
    say why.
    If the last review's line isn't under "Reviews" in `tasks.md`, add it.
 2. If the task has a test commit, go to step 8. If its tests are written but
-   not committed, show them and go to step 6.
+   not committed, go to step 6.
 3. Run `scripts/run-checks.sh`. If it fails, stop: a task starts from passing
    checks.
 
@@ -36,13 +32,17 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
    test doesn't exist yet, add a stub that only declares what the tests use and
    raises "not implemented", which counts as missing behavior. Never let a stub
    return a value. If a test already passes, say so and ask.
-6. Stop for my review of the tests and any stub. Don't implement.
+6. Save the task's sequence in `plan.md`, labeled "Proposed behavior". Draw it
+   from the criteria and the plan. If the task already has one there, update it.
+   Then show me the failing tests, any stub and the sequence together, and stop for
+   one review of them all. Don't implement.
 
 ## Green, after I approve
 7. Commit any stub alone (`NNN T1: add stub for ...`), then the tests alone
    (`NNN T1: add failing tests for ...`). Record the tests' commit hash under
    "Test commit" in `tasks.md`. If that commit changes older tests, also list it
-   under "Test fixes" with the reason.
+   under "Test fixes" with the reason. Leave `plan.md` and `tasks.md` for the
+   commit in step 11.
 8. Implement until the tests pass. Don't edit the tests or test configuration.
    If a test seems wrong, stop and ask. If I agree, fix it, show it failing,
    commit it alone and list that commit under "Test fixes" with the reason.
@@ -50,15 +50,28 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
    pass proves little, and one failure means the test or the code is wrong. Then
    run `scripts/run-checks.sh` and show its output. If anything fails, leave
    "Done: no", don't commit the implementation, and stop with the failure.
-10. Compare the result with the task and its part of `plan.md`. If anything is
-    missing or different, leave "Done: no", tell me what and why, and stop: I
-    decide whether to do it or change the plan. Otherwise set "Done: yes", move
-    "Task:" in CLAUDE.md to the next task and commit: `NNN T1: implement ...`.
-    Stop. Name the next step: `/spec-review` when every task is done or 5 tasks
-    are done since the last line under "Reviews", otherwise `/test-first`.
+10. Check the task's sequence against the code, message by message. If the task
+    has none, draw it from the code.
+    - If the code meets the spec and the rest of the plan but works in another
+      order or through other parts, correct the diagram in place.
+    - If the code conflicts with the approved spec, including its sequence, leave
+      "Done: no" and the label as it is. Show me the spec's line and the code's,
+      and stop. Never change the spec to match the code.
+    - Once every message matches, set the label to "Implemented behavior".
+11. Compare the result with the task and the rest of its part of `plan.md`. If
+    anything is missing or different, leave "Done: no", tell me what and why, and
+    stop: I decide whether to do it or change the plan. Otherwise set "Done: yes",
+    set "Task:" in CLAUDE.md to the first task that isn't done, or none, and
+    commit: `NNN T1: implement ...`, or `NNN T1: update sequence` if only the
+    diagram changed. Show me the sequence if it changed since I approved it, and
+    say what changed. Stop. Name the next step: `/anchor review` when every task is
+    done or 5 tasks are done since the last line under "Reviews", otherwise
+    `/anchor build` with the next task, such as `/anchor build T2`.
 
 ## Tasks without a failing test
-- **Setup:** before changing anything, tell me what you'll run to prove it works
+Both kinds stop for my approval once. Save the sequence as in step 6 and show it
+then. For a setup task, draw what happens when the proof runs.
+- **Setup:** before changing anything else, tell me what you'll run to prove it works
   and what it shows now. For a new check, that's an example of bad code it must
   reject. Say "the check accepts bad code now", not "red". Stop for my approval,
   then do the work, run the same proof again and remove any example files.

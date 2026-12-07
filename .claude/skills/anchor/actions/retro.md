@@ -1,11 +1,8 @@
----
-name: retro
-description: Record lessons from recent work, keep CLAUDE.md current, and say which lessons belong back in the starter.
-disable-model-invocation: true
----
-
 1. Look at this session, the current spec folder, the git log since the last
-   lesson was added, and what reviews and PR comments found since then.
+   retro, what reviews and PR comments found since then, and the lessons that
+   `/anchor log` added since then. The last retro is the newest commit that
+   `git log --grep='^Retro:'` lists. If there is none, start from the first commit
+   of the current spec folder.
 2. Ask me what went well and what didn't.
 3. Propose lessons, one specific, actionable line each. Tag each `project` or
    `starter` (it would help any project in any stack).
@@ -21,4 +18,5 @@ disable-model-invocation: true
    keep it within the line limit that `scripts/check-starter.sh` checks.
 6. For each `starter` lesson, name the template file to change and give the new
    text, ready to apply in the template repo. Don't edit files outside this repo.
-7. Ask before committing.
+7. Ask before committing. Start the message with `Retro:`, so that the next retro
+   knows where to start.

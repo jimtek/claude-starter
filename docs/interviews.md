@@ -1,7 +1,7 @@
 # Interviews
 
-How `/kickoff` and `/spec` ask their questions. Each command names its own parts,
-never more than 5.
+How `/anchor setup` and `/anchor brief` ask their questions. Each names its own
+parts, never more than 5.
 
 ## Where we are
 Start every message and every question during the command with the part, even
@@ -30,7 +30,7 @@ If the dialog isn't available, ask in the chat.
   "reopened from" in a chat message before the call. A part with more than 4
   questions takes more than one call.
 - "Can't answer yet" means "later". Leave it out for a question that can't be
-  "later", such as the stack in `/kickoff`.
+  "later", such as the stack in `/anchor setup`.
 - If I dismiss the dialog, that isn't an answer. Stop, and say which command
   resumes here.
 

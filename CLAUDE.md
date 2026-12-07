@@ -1,6 +1,6 @@
 # {{PROJECT_NAME}}
 
-If this file still has double-brace placeholders, ask me to run /kickoff.
+If this file still has double-brace placeholders, ask me to run `/anchor setup`.
 
 ## Direction
 {{WHAT_IT_IS_AND_WHO_IT_IS_FOR}}
@@ -10,7 +10,7 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 ## Current work
 - Spec: none
 - Task: none
-- Next: /kickoff
+- Next: /anchor setup
 @docs/handoff.md
 
 ## Commands
@@ -20,11 +20,11 @@ If this file still has double-brace placeholders, ask me to run /kickoff.
 
 ## Workflow
 Spec, then plan, then tasks, then code. I approve each before the next starts.
-- Steps: /spec, /feature-plan, /test-first (one task), /spec-review, /retro.
+- `/anchor` steps: brief, chart, build (one task), review, retro. `/anchor help`.
 - I run these. When one stops, name the next step and write it in "Next:".
 - Only its Status line makes a file approved. Change that only after I say yes.
-- Changing an approved spec, plan or task list, other than recording progress,
-  sets it and every later file in its folder back to draft.
+- Changing an approved spec, plan or task list, other than recording progress or
+  a task's sequence, sets it and every later file in its folder to draft.
 
 ## Tests
 - Write tests from the acceptance criteria, show them failing for the expected
@@ -53,7 +53,7 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 ## Commits
 - Never commit to `main` or merge a PR: I merge on GitHub. Then branch from `main`.
 - Commit without asking at these points only: an approved spec, plan or tasks
-  file; approved failing tests and any stub; a task whose checks now pass; /handoff.
+  file; approved failing tests and any stub; a task whose checks now pass; handoff.
 - One purpose per commit. Keep tests and implementation in separate commits.
 - If a commit would be too big to review or revert on its own, split the task.
 - Never push, amend, rebase, reset or discard work without asking.

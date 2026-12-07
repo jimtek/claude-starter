@@ -18,6 +18,9 @@ secrets/
 # Interview scratch file, see docs/interviews.md
 /answers.md
 
+# Token usage per PR, saved by scripts/pr_usage.py
+/pr-usage.md
+
 # Personal Claude Code files
 .claude/settings.local.json
 CLAUDE.local.md

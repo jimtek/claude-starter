@@ -24,9 +24,13 @@ such as "Can't answer yet", "Choose for me" on a technical question, or "ok" for
 a fact found in the repo. If a part needs a long answer, ask for it in the chat.
 If the dialog isn't available, ask in the chat.
 
-- Each question needs at least 2 options. If only one fits, add "Ask me in the
-  chat".
-- "Can't answer yet" means "later".
+- Each question has 2 to 4 options in all, counting "Can't answer yet", "Choose
+  for me", "ok" and "None". If only one fits, add "Ask me in the chat".
+- The header holds only `Part 3 of 5`. Put the Done/Now/Left line, the round and
+  "reopened from" in a chat message before the call. A part with more than 4
+  questions takes more than one call.
+- "Can't answer yet" means "later". Leave it out for a question that can't be
+  "later", such as the stack in `/kickoff`.
 - If I dismiss the dialog, that isn't an answer. Stop, and say which command
   resumes here.
 
@@ -42,9 +46,9 @@ Ask a follow-up only if the answer would change what you write.
 ## What counts as an answer
 - Record only what I type or pick. If an answer is empty or doesn't answer the
   question, ask again. Never fill it in yourself.
-- Offer no examples, suggestions, defaults or choices unless I ask, except on
-  setup questions, whose options may suggest answers. If I ask, give a few and
-  let me answer.
+- Offer no examples, suggestions, defaults or choices unless I ask. The options
+  under "Asking" are the exception, and so are the options of setup questions,
+  which may suggest answers. If I ask, give a few and let me answer.
 - On technical questions, such as the stack, a command, a limit, a format or an
   error response, I may answer "choose for me". Propose one answer with a
   one-line reason, and record it only after I say yes.

@@ -47,6 +47,9 @@ turns it on. In every other clone, run this once:
 `scripts/check-starter.sh` fails while it's off. It doesn't block a local
 `git merge` on `main`.
 
+A companion keeps this hook off, and the checker doesn't require it, because the
+companion commits to its own `main`.
+
 Private repos on GitHub's free plan have no branch protection. There, GitHub lets
 anyone with write access push to `main`, merge a pull request whose checks failed,
 or move a release tag, so look for the green check before you merge. If your plan
@@ -62,9 +65,14 @@ require 0 approvals: GitHub doesn't let you approve your own pull request.
 | `secrets/**` | a `secrets` folder and everything in it |
 | `.env`, `*.pem` | files with that name, or that ending, in any folder |
 | `~/.aws/**` | a folder in your home folder, and everything in it |
+| `//Users/me/work/acme-api/tests/**` | a folder at a full path, such as the tests of a team's repo |
 
 A path that starts with `/` counts from the folder Claude Code was started in,
 so start Claude Code in the project folder.
+
+In a companion, write the full path for any rule about the team's repo. A rule
+such as `Edit(../acme-api/tests/**)` protects nothing, and Claude Code gives no
+warning. `scripts/check-starter.sh` rejects it in a companion.
 
 ## Change the rules
 

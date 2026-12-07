@@ -32,6 +32,29 @@ access to it.
     git branch -M main
     git push -u origin main
 
+## Use it with an existing repo
+To use the workflow in a repo that your team owns, keep the starter's files in a
+separate folder, the companion. Clone the starter beside the team's repo:
+
+    cd ~/work
+    ls                  # acme-api
+    git clone -o starter <starter-url> acme-api-claude
+
+Then open `acme-api-claude` in Claude Code, accept the trust prompt and type
+`/adopt ../acme-api`. `/adopt` reads the team's repo, asks you questions, and
+points the checks at it. It replaces `/kickoff`.
+
+- The team's repo gets only code, tests, commits and pull requests. Specs,
+  plans, tasks, lessons and notes stay in the companion, which has its own Git
+  history.
+- Each team repo needs its own companion.
+- The companion can hold company information. Keep it local, or back it up only
+  where your employer allows. `/adopt` turns off pushing to the `starter`
+  remote.
+- If you move a folder, type `/adopt <new path>` in the companion to repair it.
+
+Details: [docs/workflow.md](docs/workflow.md#existing-repos).
+
 ## Workflow
 `/spec` → `/feature-plan` → `/test-first` (once per task) → `/spec-review` (every
 5 tasks, and at the end) → `/retro`

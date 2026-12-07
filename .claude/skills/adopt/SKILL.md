@@ -129,7 +129,7 @@ answers to parts 3 and 4, ask for them again before step 5.
   type a correction. A fact I haven't confirmed isn't an answer. Never draft my
   goals or the team's unwritten rules.
 - Part 4 holds the setup questions. Its options may suggest answers.
-- Parts 3 and 4 have no file until steps 5 to 7. This is the exception to
+- Parts 3 and 4 have no file until steps 5 to 8. This is the exception to
   writing each answer at once: keep them in the chat.
 - In parts 1 to 3, if I say "later", write "To be decided" and don't ask again
   in this run.
@@ -140,6 +140,7 @@ answers to parts 3 and 4, ask for them again before step 5.
   service, tell me and ask. If I say no, part 4 says the commands haven't been run.
 - Before you propose to skip a failing test, try a few other inputs on that code,
   without changing the team's repo. Record the worst wrong result under "Known
-  failures", because a test name can hide a worse problem. The limits on CI
-  commands above apply to these runs, and so does step 8, when it finds a new
-  failure. Keep scratch files outside the team's repo.
+  failures", because a test name can hide a worse problem. Never deploy,
+  publish, release or change a database or service outside this computer, and ask
+  if a test needs one. This applies to these runs, and to step 8 when it finds a
+  new failure. Keep scratch files outside the team's repo.

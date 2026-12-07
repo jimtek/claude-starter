@@ -76,7 +76,8 @@ so `/Users/me/...` protects nothing.
 
 In a companion, write the full path for any rule about the team's repo. A rule
 such as `Edit(../acme-api/tests/**)` protects nothing, and Claude Code gives no
-warning. `scripts/check-starter.sh` rejects it in a companion.
+warning. `scripts/check-starter.sh` rejects it in a companion. It also rejects a full
+test path with one slash, or one outside the team's repo.
 
 ## Change the rules
 

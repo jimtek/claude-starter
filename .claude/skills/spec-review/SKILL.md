@@ -1,8 +1,8 @@
 ---
 name: spec-review
-description: In a fresh context, check the work against the spec and look for bugs the spec doesn't mention, missing tests and code written only to satisfy tests.
+description: Only for /anchor review, which the user types. Never start it for any other reason.
 argument-hint: "[spec folder]"
-disable-model-invocation: true
+user-invocable: false
 context: fork
 background: false
 allowed-tools: Bash(scripts/run-checks.sh)
@@ -52,6 +52,11 @@ Don't repeat a finding that was already reported and decided.
 8. **Scope:** behavior the spec doesn't ask for, or lists as out of scope.
 9. **Checks:** run `scripts/run-checks.sh` exactly as written and report its
    real result.
+10. **Diagrams:** read `.claude/skills/anchor/diagrams.md`. Check the sequence in
+   `spec.md` against the criteria, and against the code once every task is done.
+   Check the sequence of each done task in `plan.md` against both. Report one
+   that is stale, still says "Proposed behavior" or has a second copy. A done
+   task without a sequence isn't a finding: it may be older than this rule.
 
 ## Before reporting
 - Try to prove each finding wrong: read the callers, the tests and the code that
@@ -69,6 +74,9 @@ what goes wrong:
   part of a done task, or a changed test that isn't listed. Being unlikely
   doesn't make one of these a nit.
 - **Pre-existing:** an important problem that was there before this work.
+- **Diagram:** a stale diagram. Give its file and heading, the message that's
+  wrong, and the line of the spec or code that proves it. If the code breaks a
+  criterion, that is an Important finding instead.
 - **Nit:** anything else. List at most 5, and say how many you left out.
 
 Name the commit you reviewed and any uncommitted changes. Then say what you could
@@ -79,7 +87,9 @@ approach, not more separate fixes.
 End with the line to add under "Reviews" in `tasks.md`, using today's date and
 the current commit:
 
-    - YYYY-MM-DD, T1-T5, round 1, at <hash>: 2 important, 1 nit
+    - YYYY-MM-DD, T1-T5, round 1, at <hash>: 2 important, 1 diagram, 1 nit
 
-Name the next step: `/feature-plan <finding>` for a finding to fix,
-`/test-first` if tasks remain, or `/retro`.
+Name the next step, as an exact command: `/anchor chart <finding>` for a finding to
+fix, `/anchor build <task>` for a stale diagram in `plan.md`,
+`/anchor brief <folder>` for one in `spec.md`, `/anchor build <next task>` if tasks
+remain, or `/anchor retro`.

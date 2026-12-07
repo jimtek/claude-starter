@@ -1,13 +1,15 @@
----
-name: kickoff
-description: Interview me about a new project, fill in SPEC.md and CLAUDE.md, show what Claude can't read or change, and set up checks that run.
-disable-model-invocation: true
----
+Path: the arguments. Read `.claude/skills/anchor/actions/adopt.md` and follow it
+instead of this file if any of these is true:
+- I gave a path, or typed `adopt`
+- `docs/adopted-repo.md` exists
+- "Next:" in CLAUDE.md is `/anchor setup` with a path
+
+Otherwise, set up a new project in this folder:
 
 If SPEC.md says `Status: approved`, don't assume the setup works: run
 `scripts/check-starter.sh` and `scripts/run-checks.sh`, tell me what's missing or
-failing, and ask what to change. If an earlier kickoff stopped partway, SPEC.md is still a draft:
-check which steps below are done and continue from the first that isn't.
+failing, and ask what to change. If an earlier setup stopped partway, SPEC.md is
+still a draft: check which steps below are done and continue from the first that isn't.
 
 Before the interview:
 - If on `main`, create the branch `chore/kickoff`.
@@ -39,8 +41,8 @@ Read `docs/interviews.md` and follow it. The parts are:
    left to be decided, and ask what's wrong or missing. If I name something, go
    back to its part.
 2. Finish SPEC.md (one page) and every placeholder in CLAUDE.md. Remove the
-   line in CLAUDE.md that asks for /kickoff. Fill in REVIEW.md from SPEC.md: the
-   worst failures for these users, and the code that will be high risk, such as
+   line in CLAUDE.md that asks for `/anchor setup`. Fill in REVIEW.md from SPEC.md:
+   the worst failures for these users, and the code that will be high risk, such as
    saved data, security, deletion and permissions. I check it in step 8.
 3. Read `.claude/settings.json` and tell me in plain words which paths Claude
    can't read or change, which it can read but not change, and which it must
@@ -91,9 +93,9 @@ Read `docs/interviews.md` and follow it. The parts are:
 8. Run `scripts/check-starter.sh`. Show me what changed and the output of both
    scripts, and stop.
 9. After I approve, set `Status: approved` in SPEC.md, set "Next:" in CLAUDE.md
-   to `/spec <first feature>`, run `scripts/check-starter.sh` again and commit
+   to `/anchor brief <first feature>`, run `scripts/check-starter.sh` again and commit
    once it passes. Offer to push and open a PR. If there's a `checks.yml`, wait
    for its run on the PR to finish; "no checks reported" isn't a pass. If it
    fails, show me why and fix the setup. Once it passes, give me the link and tell
-   me the next step is to merge the PR on GitHub, then run `/spec` on a new branch
-   from `main`.
+   me the next step is to merge the PR on GitHub, then run
+   `/anchor brief <first feature>` on a new branch from `main`.

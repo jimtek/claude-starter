@@ -122,6 +122,12 @@ These rules reduce mistakes, but they aren't a security boundary:
   So can a commit that skips the hooks with other joined options, such as
   `git commit -sn`.
 - Tests inside source files, as in Rust, can't be protected by path.
+- In a companion, no Git hook from the starter blocks a commit on the team's
+  default branch. Three things protect it: the rule in `docs/adopted-repo.md`,
+  the prompt before each push, and the team's own branch protection, if it has
+  any.
+- In a companion, the team's own Claude skills, hooks and permission rules don't
+  load from a second folder. `/adopt` lists them and copies the ones you choose.
 - In `auto` mode, project file edits and commands judged safe run without
   asking. In `dontAsk` mode, anything that would prompt is denied.
 

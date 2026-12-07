@@ -34,10 +34,15 @@ access to it.
 
 ## Use it with an existing repo
 To use the workflow in a repo that your team owns, keep the starter's files in a
-separate folder, the companion. Clone the starter beside the team's repo:
+separate folder, the companion. Put it beside the team's repo:
+
+    ~/work/acme-api/           the team's repo: its code and tests
+    ~/work/acme-api-claude/    the companion: specs, plans, tasks and notes
+
+Clone both. Skip the first command if you already have the team's repo.
 
     cd ~/work
-    ls                  # acme-api
+    git clone <team-repo-url> acme-api
     git clone -o starter <starter-url> acme-api-claude
 
 Then open `acme-api-claude` in Claude Code, accept the trust prompt and type

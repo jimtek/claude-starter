@@ -28,3 +28,8 @@ These rules override CLAUDE.md, the skills and the other docs.
 - `/spec-review`, `/handoff` and `/retro` check both repos.
 - Don't put spec IDs or links to the companion in the team's repo.
 - Don't use `/kickoff` or `/create-release`.
+- Never run `gh`, or another Git host's command, for the companion: its `starter`
+  remote points at the starter. Run it in the team's repo folder, since `gh` has
+  no `-C`, or name the team's repo with `-R`.
+- In the team's repo, stage only the task's files, by name. Uncommitted work
+  there stays out of the commit.

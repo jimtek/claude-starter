@@ -16,14 +16,15 @@ own checks write and what an install I approved writes. Run Git there with
 
 If SPEC.md says `Status: approved`, don't assume the setup works: run
 `scripts/check-starter.sh` and `scripts/run-checks.sh` and tell me what fails.
-- Resolve the path I gave and "Code repo:" to full paths, because one can be
-  relative. A relative path counts from the companion. If they name different
-  folders, or a folder that one of these names is gone, the folder moved. It
-  moved too if a full path that `/adopt` wrote (in the Edit and Read rules, in
-  "Test paths:", or in `additionalDirectories`) doesn't start with the repo's
-  current full path. This happens when both folders move together. If I gave no
-  path and the folder is gone, ask me for the new one. Update all seven: "Code repo:", the `cd` line in
-  `scripts/run-checks.sh`, "Test paths:", the Edit and Read rules and
+- Resolve the path I gave, "Code repo:" and each relative `additionalDirectories`
+  entry to full paths. A relative path counts from the companion. The folder
+  moved if they name different folders, or if a folder that one of them names is
+  gone. It also moved if a full path that `/adopt` wrote (in the Edit and Read
+  rules or in "Test paths:") doesn't start with the repo's current full path.
+  This happens when both folders move together. If I gave no path and the folder
+  is gone, ask me for the new one.
+- If the folder moved, update these seven: "Code repo:", the `cd` line in
+  `scripts/run-checks.sh`, "Test paths:", the Edit rules, the Read rules,
   `additionalDirectories` in `.claude/settings.json`, and the team's import in
   CLAUDE.md. Show me each change and ask first. Run both scripts again. Once they
   pass, commit the repair in the companion and don't push. Ask me to start a new
@@ -32,7 +33,8 @@ If SPEC.md says `Status: approved`, don't assume the setup works: run
 
 If an earlier run stopped partway, SPEC.md is still a draft: check which steps
 below are done and continue from the first that isn't. Step 9 isn't done until I
-approve: run it again and show me the result.
+approve: run it again and show me the result. If a new session doesn't have my
+part 4 answers, ask for them again before step 7.
 
 1. Check that the path is a Git repo and isn't the companion.
    - Look at every remote in `git remote -v`. If `starter` exists, don't rename
@@ -43,11 +45,14 @@ approve: run it again and show me the result.
      remote points at the starter, there is nothing to disable.
    - If `git config core.hooksPath` is `.githooks`, unset it. The hook belongs to
      the starter.
-   - In each repo, read `git config user.name` and `git config user.email`. If one
-     prints nothing, tell me that Git would make it up from the computer's
-     account, and ask what to use. Set it for the companion only. For the team's
-     repo, give me the exact `git -C <path> config ...` commands to run myself.
-     Mention that the team may expect my work address.
+   - In each repo, read `git config user.name` and `git config user.email`. Always
+     show me what each repo will use, because a personal address may be wrong for
+     the team. If one prints nothing, tell me that Git would make it up from the
+     computer's account, and ask what to use. Set it for the companion only. For
+     the team's repo, give me the exact `git -C <path> config ...` commands to run
+     myself. Mention that the team may expect my work address.
+   - Edit CLAUDE.md. Delete the line about `/kickoff` and the blank line after it.
+     Set "Next:" to `/adopt <path>`, so that a new session resumes here.
 2. Add the path to `additionalDirectories` in `.claude/settings.json`, after I
    agree. If you still can't read the team's repo, ask me to start a new session
    and type `/adopt <path>` again, because no path is stored yet.
@@ -56,21 +61,21 @@ approve: run it again and show me the result.
    fact comes from. Don't read secrets.
 4. Read `docs/interviews.md` and follow it, with the changes below. Then finish
    SPEC.md (one page), REVIEW.md and every placeholder in CLAUDE.md. Put each
-   CLAUDE.md answer on one line, because CLAUDE.md has a line limit. In
-   REVIEW.md, write the worst failures for this repo's users, and the code that
-   is high risk. Steps 5 to 8 use the answers from parts 3 and 4.
+   CLAUDE.md answer on one line, because CLAUDE.md has a line limit. The "One
+   test file" command must run from the companion, such as `cd ../acme-api &&
+   npx jest <file>`, with quotes if the path has a space. Otherwise
+   `/test-feature` looks for tests in the companion. In REVIEW.md, write the
+   worst failures for this repo's users, and the code that is high risk. Steps 5 to 8 use the answers from parts 3 and 4.
 5. Copy `.claude/skills/adopt/adopted-repo.md` to `docs/adopted-repo.md` and fill
    it in from the answers. Use one line per answer and per known failure, because
    the file has a 40-line limit. In "Code repo:", write only the path, relative to
    the companion, such as `../acme-api`. Use no `~` and add no note after it. Then
    edit CLAUDE.md:
-   - Delete the line about `/kickoff` and the blank line after it.
    - After `@docs/handoff.md`, add `@docs/adopted-repo.md`. Then add an import of
      the team's `CLAUDE.md` (or `AGENTS.md`, if there is no `CLAUDE.md`), such as
      `@../acme-api/CLAUDE.md`. Claude Code asks me to approve that import. If the
      path has a space, write `\ ` for it. We haven't confirmed that Claude Code
      accepts this: tell me to check in the next session that the import loaded.
-   - Set "Next:" to `/adopt <path>`, so that a new session resumes here.
    - Replace the line "Never commit to `main` or merge a PR..." with "Commit
      where `docs/adopted-repo.md` says. Never merge a PR." The old line
      contradicts the rules file.
@@ -96,9 +101,10 @@ approve: run it again and show me the result.
    under "Known failures" in `docs/adopted-repo.md`, or "None". Don't add
    deliberate mistakes to the team's repo, as `/kickoff` does.
 9. Delete `.github/workflows/starter-checks.yml`. Run `scripts/check-starter.sh`.
-   Show me what changed in the companion, the output of both scripts, and
-   `git -C <path> status --short`. Then stop with this request: "Setup isn't
-   finished. Reply "approved" and I'll mark it approved and commit it."
+   Show me what changed in the companion, the output of both scripts,
+   `git -C <path> status --short`, and the Git name and email of each repo. Then
+   stop with this request: "Setup isn't finished. Reply "approved" and I'll mark
+   it approved and commit it."
 10. After I approve, set `Status: approved` in SPEC.md and set "Next:" in
     CLAUDE.md to `/spec <first feature>`. Run `scripts/check-starter.sh` again and
     commit in the companion once it passes. Don't push. Tell me the next step is

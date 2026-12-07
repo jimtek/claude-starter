@@ -50,6 +50,11 @@ in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
   starts.
 
 ## Tests
+- To run only one task's or criterion's tests, type `/test-feature T2` or
+  `/test-feature 001-AC5`.
+- A setup task has no failing test. It's proved by a check you approve first,
+  run before and after. A task isn't done while part of its plan is missing.
+- Tests with random data, timers or concurrency run 20 times before the commit.
 - Tests come from acceptance criteria and carry their IDs, such as `001-AC1`.
 - A new test must fail because the behavior is missing, not because of a typo,
   import or setup error.
@@ -65,8 +70,9 @@ in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
 
 ## Commits
 Nothing is committed to `main` directly: work happens on a branch and reaches
-`main` by merging a pull request. After a merge, the next work starts on a new
-branch from the updated `main`.
+`main` by merging a pull request. A Git hook blocks the rest; see
+`docs/permissions.md`. Pull requests follow `.github/pull_request_template.md`.
+After a merge, the next work starts on a new branch from the updated `main`.
 
 Claude commits at each approval and when a task passes, for example:
 

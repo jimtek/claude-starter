@@ -46,9 +46,11 @@ Don't repeat a finding that was already reported and decided.
    and `git log -p <hash>..HEAD -- <paths>`, with the Test paths from CLAUDE.md.
    New tests are fine. Changing or removing an existing test is a finding
    unless its commit is listed under "Test fixes".
-7. **Scope:** behavior the spec doesn't ask for, or lists as out of scope, and
-   parts of the plan that a done task left out.
-8. **Checks:** run `scripts/run-checks.sh` exactly as written and report its
+7. **Finished tasks:** for each done task, setup tasks included, compare every
+   part of its text and of its part of `plan.md` with the code and configuration.
+   List each part that's missing or different. "Done: yes" isn't proof.
+8. **Scope:** behavior the spec doesn't ask for, or lists as out of scope.
+9. **Checks:** run `scripts/run-checks.sh` exactly as written and report its
    real result.
 
 ## Before reporting
@@ -62,8 +64,10 @@ Don't repeat a finding that was already reported and decided.
 Start with the number of findings of each kind, or say there's nothing to fix.
 List them from most to least serious, each with file, line and an example of
 what goes wrong:
-- **Important:** a wrong result, lost data, a security hole, a user who gets
-  stuck, an unmet criterion, or a changed test that isn't listed.
+- **Important:** a wrong result, lost data, a security hole, a crash, a failure
+  the user isn't told about, a user who gets stuck, an unmet criterion, a missing
+  part of a done task, or a changed test that isn't listed. Being unlikely
+  doesn't make one of these a nit.
 - **Pre-existing:** an important problem that was there before this work.
 - **Nit:** anything else. List at most 5, and say how many you left out.
 

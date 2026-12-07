@@ -13,7 +13,8 @@ judge it by its exit code.
 ## Start
 1. Check that `tasks.md` is `approved`, then run `scripts/check-starter.sh`. It
    also checks the approval order and that every criterion has a task. If
-   either fails, stop and say why.
+   either fails, stop and say why. If the last review's line isn't under
+   "Reviews" in `tasks.md`, add it.
 2. If the task has a test commit, go to step 8. If its tests are written but
    not committed, show them and go to step 6.
 3. Run `scripts/run-checks.sh`. If it fails, stop: a task starts from passing
@@ -49,8 +50,8 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
     missing or different, leave "Done: no", tell me what and why, and stop: I
     decide whether to do it or change the plan. Otherwise set "Done: yes", move
     "Task:" in CLAUDE.md to the next task and commit: `NNN T1: implement ...`.
-    Stop. Name the next step: `/test-first`, or `/spec-review` when every task is
-    done.
+    Stop. Name the next step: `/spec-review` when every task is done or 5 tasks
+    are done since the last line under "Reviews", otherwise `/test-first`.
 
 ## Tasks without a failing test
 - **Setup:** before changing anything, tell me what you'll run to prove it works

@@ -9,8 +9,17 @@ Finding: $ARGUMENTS (blank unless I'm adding a task for a review finding)
 
 1. Read the current `spec.md` (see "Spec:" in CLAUDE.md). If its Status is not
    `approved`, stop and say so. If the finding is behavior the spec doesn't
-   cover, stop and suggest revising it with `/spec <folder>`. If `plan.md` and
+   cover, stop and suggest revising it with `/spec <folder>`. The rule under
+   "When things go wrong" covers every action, even one without an example. If `plan.md` and
    `tasks.md` are both approved and there's no finding, say so and stop.
+   For a finding, also:
+   - Add the review's line under "Reviews" in `tasks.md` if it isn't there.
+   - Search for every other place with the same problem, such as each similar
+     action, and list them. One task fixes and tests them all.
+   - If that line says round 3 or later and has important findings, don't add
+     more separate fixes. Tell me what the findings so far have in common,
+     propose one change of approach and stop. Once I agree to it, plan that
+     change as the finding.
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the
    code involved.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the

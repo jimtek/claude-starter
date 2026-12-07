@@ -5,7 +5,7 @@ You start each stage by typing its command at the start of a message.
 
 | Command | Produces | You approve |
 |---|---|---|
-| `/kickoff` (once) | `SPEC.md`, CLAUDE.md placeholders, `scripts/run-checks.sh` | project spec |
+| `/kickoff` (once) | `SPEC.md`, `REVIEW.md`, CLAUDE.md placeholders, `scripts/run-checks.sh` | project spec |
 | `/spec <feature or folder>` | `specs/NNN-name/spec.md` | feature spec |
 | `/feature-plan` | `plan.md`, then `tasks.md` | each in turn |
 | `/test-first` (per task) | failing tests, then code | the tests |
@@ -23,6 +23,18 @@ then `/test-first`. If the finding is new behavior, revise the spec first.
 
 Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
 it, so it won't act on them early. When one is ready, describe it in `/spec`.
+
+## Reviews
+- Run `/spec-review` after every 5 tasks and again when all are done, so a
+  mistake is found before later tasks copy it. It looks for bugs the spec doesn't
+  mention as well as unmet criteria.
+- `REVIEW.md` says what matters in this project. `/code-review` doesn't load it by
+  itself, so CLAUDE.md points to it.
+- A fix covers every place with the same problem, not only the one reported.
+- Each review adds a line under "Reviews" in `tasks.md`. From round 3, a review
+  covers only what changed since the last one. If round 3 still has important
+  findings, stop fixing them one by one and look for their common cause.
+- Nits are optional. Fixing them all leads to more commits and more rounds.
 
 ## Interviews
 `/kickoff` and `/spec` each have up to 5 parts, and every question says which one
@@ -46,6 +58,8 @@ in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
 ## Specs and tasks
 - Each behavior gets one acceptance criterion, with its examples listed under
   it. Every example gets a test.
+- Every action that saves, loads or deletes data gets failure examples.
+- Content that Claude writes gets a criterion for its quality, not only its form.
 - Tasks are split by behavior, so that no task's tests already pass when it
   starts.
 

@@ -78,6 +78,9 @@ Type `/handoff` before stopping partway, so the next session can pick up.
 
 Type `/create-release v1.0.0` on `main` to publish a version on GitHub.
 
+Run `python3 scripts/pr_usage.py` to estimate the Claude Code tokens used for the
+current branch's PR. It saves the result in `pr-usage.md`, which Git ignores.
+
 ## Personal settings
 Keep these out of the repo:
 - `~/.claude/CLAUDE.md`: how you like replies, explanations and commit style.
@@ -105,6 +108,9 @@ first. Then run both:
 
 The checker needs `jq` or `python3`; its tests need `python3`.
 
-On each pull request, `.github/workflows/starter-checks.yml` runs both, and lints
-the shell scripts and workflows. It runs only in `jimtek/claude-starter`: if you
+To change `scripts/pr_usage.py`, change its tests first. Then run
+`python3 scripts/test_pr_usage.py`.
+
+On each pull request, `.github/workflows/starter-checks.yml` runs all three, and
+lints the shell scripts and workflows. It runs only in `jimtek/claude-starter`: if you
 host your own copy of the template, change that name in the file.

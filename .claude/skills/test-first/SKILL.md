@@ -19,6 +19,9 @@ judge it by its exit code.
 3. Run `scripts/run-checks.sh`. If it fails, stop: a task starts from passing
    checks.
 
+If the task has no criteria (setup) or only adds tests for code that already
+works, there's nothing to fail first. Follow "Tasks without a failing test".
+
 ## Red
 4. Write tests from the task's acceptance criteria, not from the code you intend
    to write. Name each after its criterion, such as `001-AC1`. If a criterion
@@ -38,8 +41,23 @@ judge it by its exit code.
 8. Implement until the tests pass. Don't edit the tests or test configuration.
    If a test seems wrong, stop and ask. If I agree, fix it, show it failing,
    commit it alone and list that commit under "Test fixes" with the reason.
-9. Run `scripts/run-checks.sh` and show its output. If it fails, leave
+9. If a new test uses random data, timers or concurrency, run it 20 times: one
+   pass proves little, and one failure means the test or the code is wrong. Then
+   run `scripts/run-checks.sh` and show its output. If anything fails, leave
    "Done: no", don't commit the implementation, and stop with the failure.
-10. Set "Done: yes", move "Task:" in CLAUDE.md to the next task and commit:
-    `NNN T1: implement ...`. Stop. Name the next step: `/test-first`, or
-    `/spec-review` when every task is done.
+10. Compare the result with the task and its part of `plan.md`. If anything is
+    missing or different, leave "Done: no", tell me what and why, and stop: I
+    decide whether to do it or change the plan. Otherwise set "Done: yes", move
+    "Task:" in CLAUDE.md to the next task and commit: `NNN T1: implement ...`.
+    Stop. Name the next step: `/test-first`, or `/spec-review` when every task is
+    done.
+
+## Tasks without a failing test
+- **Setup:** before changing anything, tell me what you'll run to prove it works
+  and what it shows now. For a new check, that's an example of bad code it must
+  reject. Say "the check accepts bad code now", not "red". Stop for my approval,
+  then do the work, run the same proof again and remove any example files.
+  Leave "Test commit: none" and continue at step 9.
+- **Tests only:** write the tests, then show each one can fail by breaking the code
+  in a temporary copy outside the repo. Stop for my review. Commit the tests,
+  record the hash and continue at step 9.

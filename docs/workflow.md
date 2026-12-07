@@ -128,8 +128,16 @@ The result is an estimate:
 - It covers only this computer and this project folder, not other worktrees.
 - Work on `main` in a linked session counts, even if it was for something else.
   If a session is linked to two PRs, that work counts in both.
+- If two PRs use the same branch name, work on that branch counts in both. Use a
+  new branch name for each PR.
+- If Claude Code deletes some of a PR's logs, a later run can't count that work.
+  It keeps the saved row only if the logs now have fewer responses than the row.
+  Otherwise, it replaces the row, and the deleted work is lost from it.
 - The script reads Claude Code's own log format. A new version can change it. If
-  the script can't read the logs, it says so and doesn't change `pr-usage.md`.
+  a field that the script needs is missing, the script says so and doesn't change
+  `pr-usage.md`. It can't detect every change. For example, if the entries that
+  link a session to a PR get a new name, the count is too low and there is no
+  warning. If a count looks too low after an update, check the script.
 
 ## Releases
 To publish a version, type `/create-release v1.2.0` on an up-to-date `main`, or

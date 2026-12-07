@@ -27,8 +27,8 @@ Claude can't read or change:
 
 Claude asks you before changing:
 - the tests and test config on the "Test paths:" line in CLAUDE.md
-- `.claude/settings.json`, the scripts in `scripts/`, the Git hooks in
-  `.githooks/` and GitHub workflows
+- `.claude/settings.json`, the check scripts and all tests in `scripts/`, the Git
+  hooks in `.githooks/` and GitHub workflows
 
 Claude also asks before running `git push`, `gh release create`, or a commit that
 skips the Git hooks (`--no-verify`, `-n` or `-an`).

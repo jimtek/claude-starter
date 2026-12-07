@@ -111,6 +111,34 @@ Claude commits at each approval and when a task passes, for example:
 
 `git revert <commit>` undoes one step. Pushing always prompts.
 
+## Token usage per PR
+To estimate the Claude Code tokens used for a pull request, run one of these.
+They need `python3` and `gh`.
+
+    python3 scripts/pr_usage.py       # the current branch's PR
+    python3 scripts/pr_usage.py 6     # PR 6, also after the merge
+
+The script saves one row per PR in `pr-usage.md`. Git ignores that file, so it
+stays on your computer. Run the script again to update a row. Run it before
+Claude Code deletes the logs, which it does after about 30 days by default.
+
+The script counts responses on the PR's branch. If Claude Code linked a session
+to the PR, the script also counts that session's work on `main` or on no branch.
+The result is an estimate:
+- It covers only this computer and this project folder, not other worktrees.
+- Work on `main` in a linked session counts, even if it was for something else.
+  If a session is linked to two PRs, that work counts in both.
+- If two PRs use the same branch name, work on that branch counts in both. Use a
+  new branch name for each PR.
+- If Claude Code deletes some of a PR's logs, a later run can't count that work.
+  It keeps the saved row only if the logs now have fewer responses than the row.
+  Otherwise, it replaces the row, and the deleted work is lost from it.
+- The script reads Claude Code's own log format. A new version can change it. If
+  a field that the script needs is missing, the script says so and doesn't change
+  `pr-usage.md`. It can't detect every change. For example, if the entries that
+  link a session to a PR get a new name, the count is too low and there is no
+  warning. If a count looks too low after an update, check the script.
+
 ## Releases
 To publish a version, type `/create-release v1.2.0` on an up-to-date `main`, or
 leave out the version to get a suggestion. It runs the checks, shows you the

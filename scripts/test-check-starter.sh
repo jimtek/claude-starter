@@ -270,6 +270,64 @@ run_case "an approved project with the starter's own workflow" \
   "starter workflow:" 'filled_in approved && starter_workflow'
 run_case "the starter with its own workflow" pass 'starter_workflow'
 
+section "Companion of an existing repo"
+# companion [PATH]: makes the copy an approved companion of a new repo at PATH.
+companion() {
+  repo=${1:-../team}
+  filled_in approved && rm -rf "$repo" && git init -q "$repo" && git init -q . &&
+    git remote add starter https://example.com/starter.git &&
+    git remote set-url --push starter DISABLED &&
+    printf '# Adopted repo\n\n- Code repo: `%s`\n' "$repo" > docs/adopted-repo.md &&
+    edit CLAUDE.md '/^If this file still has/d
+s|^@docs/handoff.md$|&\
+@docs/adopted-repo.md|'
+}
+run_case "a finished companion, with the hook off" pass 'companion'
+run_case "the repo's path has a space" pass 'companion "../team repo"'
+run_case "CLAUDE.md doesn't load the rules" \
+  "adopted repo: CLAUDE.md doesn't load docs/adopted-repo.md" \
+  'companion && edit CLAUDE.md "/^@docs\/adopted-repo.md$/d"'
+run_case "the rules are too long" "line limit: docs/adopted-repo.md" \
+  'companion && yes "" | head -n 41 >> docs/adopted-repo.md'
+run_case "an approved companion with a placeholder" \
+  "placeholder: docs/adopted-repo.md" \
+  'companion && echo "{{LEFT_OVER}}" >> docs/adopted-repo.md'
+run_case "the rules name no repo" "adopted repo: no Code repo line" \
+  'companion && edit docs/adopted-repo.md "/^- Code repo:/d"'
+run_case "the repo was moved" "adopted repo: ../team is not a Git repo" \
+  'companion && rm -rf ../team'
+run_case "the repo is the companion itself" \
+  "adopted repo: . is the companion itself" \
+  'companion && edit docs/adopted-repo.md "s|^- Code repo:.*|- Code repo: .|"'
+run_case "an edit rule that protects nothing" \
+  "relative rule: ask Edit(../team/tests/**)" \
+  'companion && settings add ask "Edit(../team/tests/**)"'
+run_case "a read rule that may protect nothing" \
+  "relative rule: deny Read(../team/.env)" \
+  'companion && settings add deny "Read(../team/.env)"'
+run_case "a test path that protects nothing" "relative rule: ask Edit(../team/e2e/**)" \
+  'companion && test_paths "../team/e2e/**" && settings add ask "Edit(../team/e2e/**)"'
+run_case "a full test path" pass \
+  'companion && test_paths "//work/team/e2e/**" && settings add ask "Edit(//work/team/e2e/**)"'
+run_case "company notes can be pushed to the starter" \
+  "starter remote: still accepts a push" \
+  'companion && git remote set-url --push starter https://example.com/starter.git'
+run_case "a companion without a starter remote" pass \
+  'companion && git remote remove starter'
+
+section "Adopting an existing repo"
+run_case "the adopt command is missing" \
+  "missing file: .claude/skills/adopt/SKILL.md" \
+  'rm -rf .claude/skills/adopt'
+run_case "the rules template is missing" \
+  "missing file: .claude/skills/adopt/adopted-repo.md" \
+  'rm -rf .claude/skills/adopt'
+run_case "Claude can start the adopt command" \
+  "adopt/SKILL.md lacks disable-model-invocation" \
+  'mkdir -p .claude/skills/adopt && printf -- "---\nname: adopt\ndescription: x\n---\n" > .claude/skills/adopt/SKILL.md'
+run_case "the adopt command pre-approves tools" "adopt/SKILL.md pre-approves tools" \
+  'mkdir -p .claude/skills/adopt && printf -- "---\nname: adopt\ndescription: x\nallowed-tools: Bash(*)\n---\n" > .claude/skills/adopt/SKILL.md'
+
 section "Protected paths"
 for path in /.claude/settings.json /scripts/check-starter.sh \
   /scripts/run-checks.sh /scripts/test-check-starter.sh; do

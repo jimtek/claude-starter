@@ -23,15 +23,13 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Steps: /spec, /feature-plan, /test-first (one task), /spec-review, /retro.
 - I run these. When one stops, name the next step and write it in "Next:"
   under Current work.
-- A file is approved only when its Status line says so. Change it only after I
-  say yes.
+- Only its Status line makes a file approved. Change that only after I say yes.
 - Changing an approved spec, plan or task list, other than recording progress,
   sets it and every later file in its folder back to draft.
 
 ## Tests
 - Write tests from the acceptance criteria, show them failing for the expected
-  reason, and stop for my review.
-- Once I approve them, commit them, then implement until they pass.
+  reason, and stop. Once I approve, commit them, then implement until they pass.
 - Never edit, skip or delete an approved test or its configuration to get a
   pass. If a test seems wrong, stop and ask.
 - Don't write code that only handles the test's inputs.
@@ -43,10 +41,12 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Only when needed: SPEC.md (purpose, scope), docs/workflow.md (full process),
   docs/lessons-learned.md (before planning), docs/decisions/ (before changing
   a design choice), docs/permissions.md (before changing permission rules).
+- Before reviewing code, read REVIEW.md.
 - Don't open, search or diff `ideas/`: those features aren't ready yet.
 
 ## Rules
 - Note other ideas under "Later" in tasks.md; don't build them.
+- Fix a bug everywhere it occurs, not only where it was found.
 - Never read or print secrets.
 - Write docs, specs, commits and PRs in this style: {{WRITING_STYLE}}
 

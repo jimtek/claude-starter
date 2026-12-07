@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.." || exit 1
 
 MAX_CLAUDE_LINES=59
 MAX_HANDOFF_LINES=40
+MAX_REVIEW_LINES=40
 failures=0
 fail() {
   echo "FAIL $1"
@@ -13,7 +14,7 @@ fail() {
 
 # 1. Required files exist, and the check script and the Git hook can be run.
 for f in \
-  README.md CLAUDE.md SPEC.md .gitignore \
+  README.md CLAUDE.md SPEC.md REVIEW.md .gitignore \
   specs/_template/spec.md specs/_template/plan.md specs/_template/tasks.md \
   docs/workflow.md docs/permissions.md docs/lessons-learned.md \
   docs/decisions/0000-template.md docs/handoff.md docs/interviews.md \
@@ -166,7 +167,16 @@ if [ -f docs/handoff.md ]; then
     fail "line limit: docs/handoff.md has $lines lines (max $MAX_HANDOFF_LINES)"
 fi
 
-# 7. In each feature folder, approvals come in order: spec, plan, tasks. Once
+# 7. The reviewer reads the review guide, which stays short.
+grep -q 'REVIEW\.md' .claude/skills/spec-review/SKILL.md 2>/dev/null ||
+  fail "review guide: /spec-review doesn't read REVIEW.md"
+if [ -f REVIEW.md ]; then
+  lines=$(awk 'END { print NR }' REVIEW.md)
+  [ "$lines" -le "$MAX_REVIEW_LINES" ] ||
+    fail "line limit: REVIEW.md has $lines lines (max $MAX_REVIEW_LINES)"
+fi
+
+# 8. In each feature folder, approvals come in order: spec, plan, tasks. Once
 # the tasks are approved, every criterion has a task, and every criterion a
 # task lists is in the spec.
 status() {

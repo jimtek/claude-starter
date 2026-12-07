@@ -48,7 +48,7 @@ Spec, then plan, then tasks, then code. I approve each before the next starts.
 - Note other ideas under "Later" in tasks.md; don't build them.
 - Fix a bug everywhere it occurs, not only where it was found.
 - Never read or print secrets.
-- Write docs, specs, commits and PRs in this style: {{WRITING_STYLE}}
+- Write docs, specs, commits and PRs in this style: Plain English based on ASD-STE100 principles: short sentences, active voice, one instruction per sentence, and one term for each thing. Keep a condition or reason with the statement it applies to. Project technical terms are allowed.
 
 ## Commits
 - Never commit to `main` or merge a PR: I merge on GitHub. Then branch from `main`.

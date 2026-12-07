@@ -23,7 +23,7 @@ Read `docs/interviews.md` and follow it. The parts are:
 |---|---|---|
 | 1 | Project | project name, purpose, users |
 | 2 | Scope | scope, out of scope |
-| 3 | Goal and limits | current goal (a deadline as a date), constraints, stack, success criteria, writing style for docs |
+| 3 | Goal and limits | current goal (a deadline as a date), constraints, stack, success criteria |
 | 4 | Checks | test, lint and build commands; where tests and test config live; whether GitHub runs the checks on each pull request (recommend yes) |
 | 5 | Protections and review | steps 2 to 9; no new interview topics |
 

@@ -18,8 +18,8 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
    [docs/permissions.md](docs/permissions.md).
 
 ## Workflow
-`/spec` → `/feature-plan` → `/test-first` (once per task) → `/spec-review` →
-`/retro`
+`/spec` → `/feature-plan` → `/test-first` (once per task) → `/spec-review` (every
+5 tasks, and at the end) → `/retro`
 
 You type each command, and approve each stage before the next begins. The
 "Next:" line in CLAUDE.md names the command to run next, so you can pick up in

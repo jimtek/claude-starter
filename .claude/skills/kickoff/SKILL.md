@@ -39,7 +39,9 @@ Read `docs/interviews.md` and follow it. The parts are:
    left to be decided, and ask what's wrong or missing. If I name something, go
    back to its part.
 2. Finish SPEC.md (one page) and every placeholder in CLAUDE.md. Remove the
-   line in CLAUDE.md that asks for /kickoff.
+   line in CLAUDE.md that asks for /kickoff. Fill in REVIEW.md from SPEC.md: the
+   worst failures for these users, and the code that will be high risk, such as
+   saved data, security, deletion and permissions. I check it in step 8.
 3. Read `.claude/settings.json` and tell me in plain words which paths Claude
    can't read or change, which it can read but not change, and which it must
    ask about before changing. Suggest additions for this stack, such as

@@ -33,10 +33,19 @@ Feature: $ARGUMENTS
    open questions remain, stop and say the spec can't be approved yet. After
    part 4, summarize what you have and ask what's wrong or missing. If I name
    something, go back to its part.
+
+   In part 3, first list every action that saves, loads or deletes data, from
+   part 2. Ask for one rule that covers them all in the cases under "When things
+   go wrong" in `spec.md`, then ask only about actions that need a different one.
+
+   If Claude will write content for the feature, such as questions, sample data
+   or help text, also ask in part 3 what makes it good and not only well formed,
+   who checks that, and what happens to saved data when the content changes.
 6. Finish `spec.md`, leaving `plan.md` and `tasks.md` alone. Give each behavior
    one criterion that a test can pass or fail, and list its examples under it
-   rather than as more criteria. Cover failure cases. No implementation detail,
-   and no words like "fast" or "easy" without a measure.
+   rather than as more criteria. Give every action from part 3 its failure
+   examples, not only the main one. Give content a quality criterion. No
+   implementation detail, and no words like "fast" or "easy" without a measure.
 7. Show me the spec and stop. Don't plan or code.
 8. After I approve, set `Status: approved` and commit. Tell me the next step is
    `/feature-plan`.

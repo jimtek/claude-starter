@@ -1,6 +1,6 @@
 ---
 name: spec-review
-description: In a fresh context, check the work against the spec, including missing tests and code written only to satisfy tests.
+description: In a fresh context, check the work against the spec and look for bugs the spec doesn't mention, missing tests and code written only to satisfy tests.
 argument-hint: "[spec folder]"
 disable-model-invocation: true
 context: fork
@@ -8,30 +8,78 @@ background: false
 allowed-tools: Bash(scripts/run-checks.sh)
 ---
 
-Review finished work against its spec. You have no chat history. Report only:
-don't edit or commit anything.
+Review finished work. You have no chat history. Report only: don't edit or
+commit anything.
 
 Spec folder: $ARGUMENTS (if blank, use "Spec:" in CLAUDE.md).
 
-Read its `spec.md`, `plan.md` and `tasks.md`, then the code and tests for tasks
-marked done. Check:
+Read `REVIEW.md`, then the folder's `spec.md`, `plan.md` and `tasks.md`.
 
+## What to cover
+Use the lines under "Reviews" in `tasks.md`:
+- **New tasks are done:** review the tasks done since the last line, as round 1.
+  Once every task is done, review the whole feature instead, as "all tasks".
+- **The same tasks again, after fixes:** add 1 to the round. In round 2, review
+  them again in full. From round 3, review only what changed since the commit on
+  the last line, plus the code that calls it or that it calls.
+- **Anything else changed since the last line:** review that change the same way,
+  even if no task lists it. Report a change to behavior, tests or configuration
+  that has no task as a finding.
+
+Don't repeat a finding that was already reported and decided.
+
+## What to check
 1. **Criteria:** for each, which code meets it and which test proves it.
-2. **Missing tests:** criteria, examples, failure cases or edge cases with no
+2. **Bugs the spec doesn't mention:** follow each action from the user to the
+   saved data and back, with the cases in `REVIEW.md`. The spec can have gaps,
+   so code that matches it can still be wrong.
+3. **Missing tests:** criteria, examples, failure cases or edge cases with no
    test.
-3. **Code written for the tests:** hard-coded expected values, branches on test
+4. **Code written for the tests:** hard-coded expected values, branches on test
    inputs or test environment, mocks of the thing under test. Look for inputs
    the tests don't use that would break the code.
-4. **Changed tests:** for each test commit in `tasks.md`, note the tests it
+5. **Content Claude wrote,** such as questions, sample data or help text: is it
+   right, and not only in the right form? Check it against the spec's quality
+   criterion and say how much of it you checked.
+6. **Changed tests:** for each test commit in `tasks.md`, note the tests it
    added. For later changes to them or to test configuration, check `git status`
    and `git log -p <hash>..HEAD -- <paths>`, with the Test paths from CLAUDE.md.
    New tests are fine. Changing or removing an existing test is a finding
    unless its commit is listed under "Test fixes".
-5. **Scope:** behavior the spec doesn't ask for, or lists as out of scope.
-6. **Checks:** run `scripts/run-checks.sh` exactly as written and report its
+7. **Finished tasks:** for each done task, setup tasks included, compare every
+   part of its text and of its part of `plan.md` with the code and configuration.
+   List each part that's missing or different. "Done: yes" isn't proof.
+8. **Scope:** behavior the spec doesn't ask for, or lists as out of scope.
+9. **Checks:** run `scripts/run-checks.sh` exactly as written and report its
    real result.
 
-List findings from most to least serious, each with file and line. Mark a
-suspected bug you couldn't confirm as "unconfirmed", with a test that would
-show it. Then say what you could not check, and name the next step:
-`/feature-plan <finding>` for a finding to fix, or `/retro`.
+## Before reporting
+- Try to prove each finding wrong: read the callers, the tests and the code that
+  might already handle it. Drop it if you succeed. Mark a suspected bug you
+  couldn't confirm as "unconfirmed", with a test that would show it.
+- Look for the same problem everywhere else, such as in every similar action.
+  Report it once, listing every place.
+
+## Report
+Start with the number of findings of each kind, or say there's nothing to fix.
+List them from most to least serious, each with file, line and an example of
+what goes wrong:
+- **Important:** a wrong result, lost data, a security hole, a crash, a failure
+  the user isn't told about, a user who gets stuck, an unmet criterion, a missing
+  part of a done task, or a changed test that isn't listed. Being unlikely
+  doesn't make one of these a nit.
+- **Pre-existing:** an important problem that was there before this work.
+- **Nit:** anything else. List at most 5, and say how many you left out.
+
+Name the commit you reviewed and any uncommitted changes. Then say what you could
+not check. If this is round 3 or later and there are
+still Important findings, say what they have in common and suggest a change of
+approach, not more separate fixes.
+
+End with the line to add under "Reviews" in `tasks.md`, using today's date and
+the current commit:
+
+    - YYYY-MM-DD, T1-T5, round 1, at <hash>: 2 important, 1 nit
+
+Name the next step: `/feature-plan <finding>` for a finding to fix,
+`/test-first` if tasks remain, or `/retro`.

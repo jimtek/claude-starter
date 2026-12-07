@@ -21,7 +21,7 @@ fi
 
 fresh() {
   rm -rf "$copy" && mkdir -p "$copy/.claude" "$copy/tests" || return 1
-  for p in README.md CLAUDE.md SPEC.md .gitignore docs specs scripts \
+  for p in README.md CLAUDE.md SPEC.md REVIEW.md .gitignore docs specs scripts \
     tests/README.md .claude/settings.json .claude/skills .githooks; do
     if [ -e "$p" ]; then cp -Rp "$p" "$copy/$p" || return 1; fi
   done
@@ -239,7 +239,7 @@ run_case "run-checks.sh is not executable" \
 section "Finished setup"
 # filled_in STATUS: fills in every placeholder and sets SPEC.md's status.
 filled_in() {
-  for f in CLAUDE.md SPEC.md scripts/run-checks.sh; do
+  for f in CLAUDE.md SPEC.md REVIEW.md scripts/run-checks.sh; do
     sed 's/{{[A-Z_]*}}/filled in/g' "$f" > "$f.new" && cat "$f.new" > "$f" &&
       rm "$f.new" || return 1
   done
@@ -247,7 +247,7 @@ filled_in() {
 }
 run_case "an approved project with everything filled in" pass \
   'filled_in approved'
-for f in CLAUDE.md SPEC.md scripts/run-checks.sh; do
+for f in CLAUDE.md SPEC.md REVIEW.md scripts/run-checks.sh; do
   run_case "an approved project with a placeholder in $f" \
     "placeholder: $f" "filled_in approved && echo '# {{LEFT_OVER}}' >> $f"
 done
@@ -280,6 +280,15 @@ run_case "the reviewer may run more than the checks" \
   'skill_field spec-review allowed-tools "Bash(*)"'
 run_case "the reviewer may run the checks" pass \
   'skill_field spec-review allowed-tools "Bash(scripts/run-checks.sh)"'
+
+section "Review guide"
+run_case "the review guide is missing" "missing file: REVIEW.md" \
+  'rm -f REVIEW.md'
+run_case "the review guide is too long" "line limit: REVIEW.md" \
+  'yes "" | head -n 41 >> REVIEW.md'
+run_case "the reviewer doesn't read the guide" \
+  "review guide: /spec-review doesn't read REVIEW.md" \
+  'edit .claude/skills/spec-review/SKILL.md "/REVIEW.md/d"'
 
 section "Running one feature's tests"
 run_case "the test-feature command is missing" \

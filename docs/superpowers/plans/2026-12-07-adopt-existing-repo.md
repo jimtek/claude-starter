@@ -194,3 +194,43 @@ Nothing from this task is committed, except fixes. Use the session's scratchpad 
 - [ ] **Step 6: Check protections in a new companion session.** Claude knows the codeword, can't read the team's `.env`, and must ask before it edits a test or runs `git -C <path> push`.
 - [ ] **Step 7: Fix what failed.** For a checker problem, add a failing case first and show it to the user.
 - [ ] **Step 8: Delete `docs/superpowers/`,** since the template copies every file to new projects. Commit: `Remove the design and plan for /adopt`. Ask the user before pushing and opening a PR. CI also runs `shellcheck`, which isn't installed on this computer.
+
+Step 8 waits until Tasks 5 and 6 are done.
+
+### Task 5: The checker finds two silent failures
+
+Requested directly on 2026-12-07.
+
+**Files:** `scripts/test-check-starter.sh`, `scripts/check-starter.sh`
+
+- [ ] **Step 1: Add the cases.** 4 fail before the change: a test path from before a move, one with a single slash, one in a folder whose name only starts the same, and `$0` in a workflow skill. The approved case "a full test path" used `//work/team`, which isn't the repo in the test. It changes to the repo's real path.
+- [ ] **Step 2: Stop for the user's approval.** Then commit: `Expect the checker to find paths and text that silently fail`.
+- [ ] **Step 3: Change `scripts/check-starter.sh`.**
+  - In a companion whose "Code repo:" is valid, each test path that starts with `/` must start with `/`, the repo's `--show-toplevel` path and `/`. Otherwise fail with `stale path: <path>`, the reason and `run /adopt again`. Compare the path as plain text, not as a pattern.
+  - In each workflow skill, fail on `$` and a digit: `skill argument: <file>`, with the reason. A project's own skills may use them.
+- [ ] **Step 4: Run both scripts.** Expected: `All 91 cases passed` and `All checks passed`. Commit: `Find paths and text that silently fail`.
+
+### Task 6: Three lessons from the trial
+
+Requested directly on 2026-12-07. These also change new projects. This replaces "Don't change the existing skills" and the spec's line about `/kickoff`.
+
+**Files:** `docs/interviews.md`, `docs/workflow.md`, `.gitignore`, `CLAUDE.md`, and the `kickoff`, `spec`, `feature-plan`, `test-first` and `adopt` skills
+
+- [ ] **Step 1: Ask in the question dialog.** In `docs/interviews.md`, replace "The answer table" with this section:
+
+```markdown
+## Asking
+Ask with AskUserQuestion, one part at a time and at most 4 questions per call. I
+type my answer under "Other". Offer only options that don't suggest an answer,
+such as "Can't answer yet", "Choose for me" on a technical question, or "ok" for
+a fact found in the repo. If a part needs a long answer, ask for it in the chat.
+If the dialog isn't available, ask in the chat.
+```
+
+  Remove every other mention of `answers.md`, the table and its cells, also from `.gitignore`, `docs/workflow.md`, `/kickoff` and `/adopt`. Keep the rules on gaps, on recording each answer right away and on what counts as an answer. A dismissed dialog isn't an answer: stop, and say which command resumes. In `/adopt`, Claude shows the facts it found, with their sources, in the chat before it asks. The user picks "ok" or types a correction. Commit: `Ask interview questions in the question dialog`.
+- [ ] **Step 2: Ask for a missing approval.** If a command stops only because the file before it isn't approved, and that file is complete, it shows the file and asks for approval. After a yes, it does the approval step of the command that wrote the file, then continues. If the file has gaps, placeholders or open questions, it stops and names the command that finishes it.
+  - `/spec`, for `SPEC.md`: name `/adopt` if `docs/adopted-repo.md` exists, otherwise `/kickoff`. After `/kickoff`'s approval step, don't continue: its pull request must be merged first.
+  - `/feature-plan`, for `spec.md`. `/test-first`, for `tasks.md`, if `spec.md` and `plan.md` are approved.
+  - Commit: `Ask for a missing approval instead of stopping`.
+- [ ] **Step 3: Don't list the checks.** In `CLAUDE.md` and `docs/workflow.md`, `scripts/run-checks.sh` "runs every check", without "test, lint and build". Commit: `Don't list the checks, since a project may delete one`.
+- [ ] **Step 4: Verify.** `grep -rn 'answers\.md' . --exclude-dir=.git --exclude-dir=superpowers --exclude-dir=.superpowers` prints nothing. CLAUDE.md has 59 lines. All skill frontmatter parses as YAML. `scripts/check-starter.sh` passes.

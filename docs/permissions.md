@@ -25,9 +25,22 @@ Claude can't read or change:
 
 Claude asks you before changing:
 - the tests and test config on the "Test paths:" line in CLAUDE.md
-- `.claude/settings.json` and the scripts in `scripts/`
+- `.claude/settings.json`, the scripts in `scripts/`, the Git hooks in
+  `.githooks/` and GitHub workflows
 
-Claude also asks before running `git push`.
+Claude also asks before running `git push`, or a commit that skips the Git hooks
+(`--no-verify`, `-n` or `-an`).
+
+## Commits to main
+
+`.githooks/pre-commit` blocks commits on `main`, whoever makes them. `/kickoff`
+turns it on. In every other clone, run this once:
+
+    git config core.hooksPath .githooks
+
+`scripts/check-starter.sh` fails while it's off. It doesn't block a local
+`git merge` on `main`. If your GitHub plan has branch protection, turn that on
+too.
 
 ## Writing a path
 
@@ -66,8 +79,8 @@ You can also add or remove rules from the `/permissions` screen. Save a rule
 everyone should share in the project settings.
 
 The checker requires some rules: the `.env` and `ideas/` read denies, the
-`git push` ask, and the ask rules for the settings file, the scripts and the
-test paths. To remove one of those, change `scripts/check-starter.sh` and its
+`git push` and `--no-verify` asks, and the ask rules for the settings file, the
+Git hooks, the scripts and the test paths. To remove one of those, change `scripts/check-starter.sh` and its
 tests in `scripts/test-check-starter.sh` as well.
 
 ## Rules just for you
@@ -84,6 +97,8 @@ These rules reduce mistakes, but they aren't a security boundary:
 - An edit prompt doesn't stop a shell command from changing a test. The diff in
   `/spec-review` is the backstop.
 - A push written another way, such as inside `sh -c`, can get past the prompt.
+  So can a commit that skips the hooks with other joined options, such as
+  `git commit -sn`.
 - Tests inside source files, as in Rust, can't be protected by path.
 - In `auto` mode, project file edits and commands judged safe run without
   asking. In `dontAsk` mode, anything that would prompt is denied.

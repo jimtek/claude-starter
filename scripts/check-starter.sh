@@ -11,22 +11,27 @@ fail() {
   failures=$((failures + 1))
 }
 
-# 1. Required files exist, and the check script can be run.
+# 1. Required files exist, and the check script and the Git hook can be run.
 for f in \
   README.md CLAUDE.md SPEC.md .gitignore \
   specs/_template/spec.md specs/_template/plan.md specs/_template/tasks.md \
   docs/workflow.md docs/permissions.md docs/lessons-learned.md \
-  docs/decisions/0000-template.md docs/handoff.md \
-  tests/README.md .claude/settings.json scripts/run-checks.sh \
+  docs/decisions/0000-template.md docs/handoff.md docs/interviews.md \
+  .githooks/pre-commit tests/README.md .claude/settings.json scripts/run-checks.sh \
   .claude/skills/kickoff/SKILL.md .claude/skills/spec/SKILL.md \
   .claude/skills/feature-plan/SKILL.md .claude/skills/test-first/SKILL.md \
   .claude/skills/spec-review/SKILL.md .claude/skills/retro/SKILL.md \
-  .claude/skills/handoff/SKILL.md
+  .claude/skills/handoff/SKILL.md .claude/skills/test-feature/SKILL.md
 do
   [ -f "$f" ] || fail "missing file: $f"
 done
-if [ -f scripts/run-checks.sh ] && [ ! -x scripts/run-checks.sh ]; then
-  fail "not executable: scripts/run-checks.sh"
+for f in scripts/run-checks.sh .githooks/pre-commit; do
+  if [ -f "$f" ] && [ ! -x "$f" ]; then fail "not executable: $f"; fi
+done
+# Git doesn't copy this setting to a new clone.
+if git rev-parse --git-dir >/dev/null 2>&1 &&
+  [ "$(git config core.hooksPath)" != .githooks ]; then
+  fail "git hook: off in this clone; run: git config core.hooksPath .githooks"
 fi
 
 # 2. settings.json is a single JSON object.
@@ -66,7 +71,7 @@ for f in .claude/skills/*/SKILL.md; do
       fail "skill frontmatter: $f has no $key"
   done
   case $f in
-    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/*)
+    */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/* | */test-feature/*)
       printf '%s\n' "$fields" | grep -q '^disable-model-invocation:[[:space:]]*true[[:space:]]*$' ||
         fail "skill lock: $f lacks disable-model-invocation: true"
       if printf '%s\n' "$fields" | grep -q '^allowed-tools:'; then
@@ -117,7 +122,8 @@ listed_test_paths() {
 if ! found=$(rules) || [ ! -f "$settings" ]; then
   fail "permission rules: cannot read $settings"
 else
-  for rule in 'deny Read(.env)' 'deny Read(/ideas/**)' 'ask Bash(git push *)'; do
+  for rule in 'deny Read(.env)' 'deny Read(/ideas/**)' 'ask Bash(git push *)' \
+    'ask Bash(git *--no-verify*)'; do
     printf '%s\n' "$found" | grep -Fqx "$rule" || fail "permission rules: missing $rule"
   done
   if printf '%s\n' "$found" | grep -q '^allow '; then
@@ -134,6 +140,7 @@ else
       fail "protected path: Edit($path) has no ask or deny rule"
   done <<EOF
 /.claude/settings.json
+/.githooks/**
 /scripts/check-starter.sh
 /scripts/run-checks.sh
 /scripts/test-check-starter.sh

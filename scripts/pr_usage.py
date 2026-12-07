@@ -33,7 +33,7 @@ Estimates from this machine's logs, saved by `scripts/pr_usage.py`.
 
 
 def find_pr(number):
-    command = ["gh", "pr", "view", *([str(number)] if number else []),
+    command = ["gh", "pr", "view", *([] if number is None else [str(number)]),
                "--json", "number,headRefName,url"]
     try:
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
@@ -53,12 +53,13 @@ def read_sessions():
     for path in sorted(logs.rglob("*.jsonl")):
         # A session is ID.jsonl, and its subagents are in ID/subagents/.
         session = path.relative_to(logs).parts[0].removesuffix(".jsonl")
-        with path.open(encoding="utf-8") as lines:
+        # A line can be cut inside a character, so bad bytes must not stop the script.
+        with path.open(encoding="utf-8", errors="replace") as lines:
             for line in lines:
                 try:
                     entry = json.loads(line)
                 except json.JSONDecodeError:
-                    continue  # Claude Code may still be writing this line.
+                    continue  # Claude Code is still writing this line, or crashed.
                 sessions.setdefault(session, []).append(entry)
     if not sessions:
         raise FileNotFoundError(f"none in {logs}")
@@ -75,7 +76,7 @@ def count_usage(sessions, pr):
         for entry in entries:
             if entry["type"] != "assistant" or entry["message"]["model"] == "<synthetic>":
                 continue
-            # Read before filtering, so a changed format is never missed.
+            # Read before filtering, so a missing field stops the script on any branch.
             branch, message = entry["gitBranch"], entry["message"]
             counts = [message["usage"][name] for name in COUNTS]
             if branch in branches:
@@ -91,22 +92,42 @@ def shorten(tokens):
     return f"{tokens / 1_000_000:.1f}M"
 
 
+def saved_responses(row, name):
+    # The branch can contain "|", so match the whole row.
+    match = re.fullmatch(
+        r"\| #\d+ \| .+ \| \d{4}-\d\d-\d\d \| ([\d,]+) \|( [\d.,]+[KM]? \|){4}", row)
+    if not match:
+        sys.exit(f"Can't read the row for {name} in {SAVED.name}. Correct or delete it:\n{row}")
+    return int(match[1].replace(",", ""))
+
+
+def save(text):
+    """Replaces the file in one step, so a failed save can't lose other rows."""
+    temporary = SAVED.with_name(SAVED.name + ".tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, SAVED)
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        sys.exit(f"Can't save {SAVED.name}: {error}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Save a PR's Claude Code token usage.")
     parser.add_argument("number", nargs="?", type=int, help="default: the current branch's PR")
     pr = find_pr(parser.parse_args().number)
     try:
         usage = count_usage(read_sessions(), pr)
-    except (OSError, UnicodeError, KeyError, TypeError) as error:
+    except (OSError, KeyError, TypeError) as error:
         sys.exit(f"Can't read the Claude Code logs: {error!r}")
 
     name = f"PR #{pr['number']}"
     start = f"| #{pr['number']} |"
-    lines = (SAVED.read_text(encoding="utf-8") if SAVED.exists() else HEADER).splitlines()
+    text = SAVED.read_text(encoding="utf-8") if SAVED.exists() else ""
+    lines = (text or HEADER).splitlines()
     old = next((i for i, line in enumerate(lines) if line.startswith(start)), None)
     if old is not None:
-        # Counted from the right, since a branch name can contain "|".
-        saved = int(lines[old].split("|")[-6].replace(",", ""))
+        saved = saved_responses(lines[old], name)
         if usage[0] < saved:
             print(f"Kept the saved row for {name}: it has {saved:,} responses, "
                   f"but the logs now have {usage[0]:,}.")
@@ -122,7 +143,7 @@ def main():
         lines.append(row)
     else:
         lines[old] = row
-    SAVED.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    save("\n".join(lines) + "\n")
     print(f"Saved {name} in {SAVED.name}:\n{row}")
 
 

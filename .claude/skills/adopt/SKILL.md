@@ -34,7 +34,7 @@ If SPEC.md says `Status: approved`, don't assume the setup works: run
 If an earlier run stopped partway, SPEC.md is still a draft: check which steps
 below are done and continue from the first that isn't. Step 9 isn't done until I
 approve: run it again and show me the result. If a new session doesn't have my
-part 4 answers, ask for them again before step 7.
+answers to parts 3 and 4, ask for them again before step 5.
 
 1. Check that the path is a Git repo and isn't the companion.
    - Look at every remote in `git remote -v`. If `starter` exists, don't rename
@@ -65,7 +65,8 @@ part 4 answers, ask for them again before step 7.
    test file" command must run from the companion, such as `cd ../acme-api &&
    npx jest <file>`, with quotes if the path has a space. Otherwise
    `/test-feature` looks for tests in the companion. In REVIEW.md, write the
-   worst failures for this repo's users, and the code that is high risk. Steps 5 to 8 use the answers from parts 3 and 4.
+   worst failures for this repo's users, and the code that is high risk. Steps 5
+   to 8 use the answers from parts 3 and 4.
 5. Copy `.claude/skills/adopt/adopted-repo.md` to `docs/adopted-repo.md` and fill
    it in from the answers. Use one line per answer and per known failure, because
    the file has a 40-line limit. In "Code repo:", write only the path, relative to
@@ -92,7 +93,9 @@ part 4 answers, ask for them again before step 7.
    - Deny rules for the merge commands of the team's Git host. The starter
      already denies `gh pr merge`.
 8. In `scripts/run-checks.sh`, change only the `cd` line and the three commands.
-   The `cd` line becomes `cd "$(dirname "$0")/../<Code repo path>" || exit 2`.
+   In the `cd` line, replace only the `/..` after the closing parenthesis with
+   `/../<Code repo path>`, and leave the rest of the line as it is. For
+   `../acme-api`, that part becomes `/../../acme-api`.
    Use the commands I approved in part 4. Delete the line of a check that CI
    doesn't have. Ask me before you install anything I didn't approve. Run the
    script, then `git -C <path> status --short`, and tell me if the run left new
@@ -132,3 +135,6 @@ part 4 answers, ask for them again before step 7.
   only after I say yes. Never run a CI command that deploys, publishes, releases,
   or changes a database or service outside this computer. If a test needs such a
   service, tell me and ask. If I say no, part 4 says the commands haven't been run.
+- Before you propose to skip a failing test, try a few other inputs on that code,
+  without changing the team's repo. Record the worst wrong result under "Known
+  failures", because a test name can hide a worse problem.

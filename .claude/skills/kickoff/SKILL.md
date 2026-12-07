@@ -24,7 +24,7 @@ Read `docs/interviews.md` and follow it. The parts are:
 | 1 | Project | project name, purpose, users |
 | 2 | Scope | scope, out of scope |
 | 3 | Goal and limits | current goal (a deadline as a date), constraints, stack, success criteria, writing style for docs |
-| 4 | Checks | test, lint and build commands; where tests and test config live |
+| 4 | Checks | test, lint and build commands; where tests and test config live; whether GitHub runs the checks on each pull request (recommend yes) |
 | 5 | Protections and review | steps 2 to 9; no new interview topics |
 
 - In parts 1 to 3, if I say "later" to anything but the stack, write
@@ -75,9 +75,13 @@ Read `docs/interviews.md` and follow it. The parts are:
    during the first feature.
    Keep throwaway scripts, screenshots and test databases outside the repo. If a
    tool can only write inside it, give it a folder that Git and the linter skip.
-   If the project is on GitHub, offer `.github/workflows/checks.yml`: on each
-   pull request, with `permissions: contents: read`, check out the code, install
-   the stack's version and locked dependencies, and run `scripts/run-checks.sh`.
+   Delete `.github/workflows/starter-checks.yml`, which only tests the template.
+   Keep `.github/pull_request_template.md`.
+   Unless I said no in part 4 or the project won't be on GitHub, write
+   `.github/workflows/checks.yml`: on each pull request, with
+   `permissions: contents: read`, check out the code, install the stack's version
+   and locked dependencies, and run `scripts/run-checks.sh`. Don't repeat its
+   commands in the workflow, so that GitHub and this computer run the same checks.
    Use Linux unless the project needs another system. Tell me a failed check
    only blocks merging if branch protection requires it, which private repos on
    GitHub's free plan don't have.
@@ -88,5 +92,8 @@ Read `docs/interviews.md` and follow it. The parts are:
    scripts, and stop.
 9. After I approve, set `Status: approved` in SPEC.md, set "Next:" in CLAUDE.md
    to `/spec <first feature>`, run `scripts/check-starter.sh` again and commit
-   once it passes. Offer to push and open a PR. Tell me the
-   next step is to merge it, then run `/spec` on a new branch from `main`.
+   once it passes. Offer to push and open a PR. If there's a `checks.yml`, wait
+   for its run on the PR to finish; "no checks reported" isn't a pass. If it
+   fails, show me why and fix the setup. Once it passes, give me the link and tell
+   me the next step is to merge the PR on GitHub, then run `/spec` on a new branch
+   from `main`.

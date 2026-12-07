@@ -24,6 +24,11 @@ then `/test-first`. If the finding is new behavior, revise the spec first.
 Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
 it, so it won't act on them early. When one is ready, describe it in `/spec`.
 
+## Interviews
+`/kickoff` and `/spec` each have up to 5 parts, and every question says which one
+you're in. When a part has several questions, you type your answers into a table
+in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
+
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed
   attempts and open questions to it as you work.
@@ -59,6 +64,10 @@ it, so it won't act on them early. When one is ready, describe it in `/spec`.
   unpiped, since a pipe can hide the exit code; its last line is the result.
 
 ## Commits
+Nothing is committed to `main` directly: work happens on a branch and reaches
+`main` by merging a pull request. After a merge, the next work starts on a new
+branch from the updated `main`.
+
 Claude commits at each approval and when a task passes, for example:
 
     001: approve spec

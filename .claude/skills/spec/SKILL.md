@@ -7,8 +7,13 @@ disable-model-invocation: true
 
 Feature: $ARGUMENTS
 
-1. Read SPEC.md. If its Status isn't `approved`, stop and tell me to finish
-   /kickoff.
+1. Read SPEC.md. If its Status isn't `approved`:
+   - If it has gaps or open questions ("To be decided" isn't a gap), or CLAUDE.md
+     still has double-brace placeholders, stop. Name the command that finishes
+     it: `/adopt` if `docs/adopted-repo.md` exists, otherwise `/kickoff`.
+   - Otherwise show me SPEC.md and ask me to approve it. After I say yes, read
+     that command's `SKILL.md` and do its approval step. After `/kickoff`'s,
+     stop: its pull request must be merged first. After `/adopt`'s, go on.
 2. If the argument names a folder in `specs/`, continue that spec. If its
    `spec.md` is approved, first set it, `plan.md` and `tasks.md` back to
    `draft`. Show me what's there and go to step 4. Otherwise list the folder

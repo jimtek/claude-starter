@@ -8,10 +8,13 @@ disable-model-invocation: true
 Finding: $ARGUMENTS (blank unless I'm adding a task for a review finding)
 
 1. Read the current `spec.md` (see "Spec:" in CLAUDE.md). If its Status is not
-   `approved`, stop and say so. If the finding is behavior the spec doesn't
-   cover, stop and suggest revising it with `/spec <folder>`. The rule under
-   "When things go wrong" covers every action, even one without an example. If `plan.md` and
-   `tasks.md` are both approved and there's no finding, say so and stop.
+   `approved`: if it has gaps or open questions, stop and name `/spec <folder>`.
+   Otherwise show it and ask me to approve it. After I say yes, read the
+   `SKILL.md` of `/spec`, do its approval step and go on.
+   If the finding is behavior the spec doesn't cover, stop and suggest revising
+   it with `/spec <folder>`. The rule under "When things go wrong" covers every
+   action, even one without an example. If `plan.md` and `tasks.md` are both
+   approved and there's no finding, say so and stop.
    For a finding, also:
    - Add the review's line under "Reviews" in `tasks.md` if it isn't there.
    - Search for every other place with the same problem, such as each similar

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Blocks commits on main, which changes only by merging a PR. Each clone must
+# turn it on: git config core.hooksPath .githooks
+# It doesn't block `git commit --no-verify` (Claude must ask before using that)
+# or a local `git merge` on main.
+[ "$(git symbolic-ref --short -q HEAD)" != main ] && exit 0
+echo "Blocked: never commit to main. Create a branch first (git switch -c <branch>), then commit there." >&2
+exit 1

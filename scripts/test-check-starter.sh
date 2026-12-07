@@ -22,7 +22,7 @@ fi
 fresh() {
   rm -rf "$copy" && mkdir -p "$copy/.claude" "$copy/tests" || return 1
   for p in README.md CLAUDE.md SPEC.md .gitignore docs specs scripts \
-    tests/README.md .claude/settings.json .claude/skills; do
+    tests/README.md .claude/settings.json .claude/skills .githooks; do
     if [ -e "$p" ]; then cp -Rp "$p" "$copy/$p" || return 1; fi
   done
 }
@@ -184,12 +184,75 @@ run_case "pushing doesn't ask" "missing ask Bash(git push *)" \
 run_case "CLAUDE.md is too long" "line limit:" \
   'yes "" | head -n 60 >> CLAUDE.md'
 
+run_case "the interview guide is missing" "missing file: docs/interviews.md" \
+  'rm -f docs/interviews.md'
+
+section "Git hook"
+run_case "the hook is missing" "missing file: .githooks/pre-commit" \
+  'rm -rf .githooks'
+run_case "the hook is not executable" "not executable: .githooks/pre-commit" \
+  'mkdir -p .githooks && printf "#!/bin/sh\n" > .githooks/pre-commit && chmod -x .githooks/pre-commit'
+run_case "the hook is off in this clone" "git hook: off" \
+  'git init -q . && git config core.hooksPath other'
+run_case "the hook is on in this clone" pass \
+  'git init -q . && git config core.hooksPath .githooks'
+run_case "skipping the hook doesn't ask" "missing ask Bash(git *--no-verify*)" \
+  'settings drop "Bash(git *--no-verify*)"'
+run_case "nothing protects the hook" "Edit(/.githooks/**) has no ask or deny rule" \
+  'settings drop "Edit(/.githooks/**)"'
+
+# hook_case NAME EXPECTED BRANCH: commits on BRANCH in a new repo with the hook
+# on. EXPECTED is "allowed" or "blocked".
+hook_case() {
+  fresh || { echo "ERROR cannot copy the starter"; exit 2; }
+  if ! (cd "$copy" && git init -q . && git symbolic-ref HEAD "refs/heads/$3" &&
+    git config core.hooksPath .githooks && git config user.name Test &&
+    git config user.email test@example.com && git config commit.gpgsign false &&
+    git add README.md) > "$tmp/change.out" 2>&1; then
+    fail_case "$1" "the test repo is set up" "it failed:" "$tmp/change.out"
+    return
+  fi
+  if (cd "$copy" && git commit -qm test) > "$tmp/check.out" 2>&1; then
+    actual=allowed
+  elif grep -q '^Blocked:' "$tmp/check.out"; then
+    actual=blocked
+  else
+    actual="failed for another reason:"
+  fi
+  if [ "$actual" = "$2" ]; then
+    pass_case "$1"
+  else
+    fail_case "$1" "$2" "$actual" "$tmp/check.out"
+  fi
+}
+hook_case "a commit on main" blocked main
+hook_case "a commit on a branch" allowed feature
+hook_case "a commit on a branch that only starts with main" allowed main-menu
+
 section "Check script"
 run_case "run-checks.sh is missing" "missing file: scripts/run-checks.sh" \
   'rm -f scripts/run-checks.sh'
 run_case "run-checks.sh is not executable" \
   "not executable: scripts/run-checks.sh" \
   'printf "#!/bin/sh\n" > scripts/run-checks.sh && chmod -x scripts/run-checks.sh'
+
+section "Finished setup"
+# filled_in STATUS: fills in every placeholder and sets SPEC.md's status.
+filled_in() {
+  for f in CLAUDE.md SPEC.md scripts/run-checks.sh; do
+    sed 's/{{[A-Z_]*}}/filled in/g' "$f" > "$f.new" && cat "$f.new" > "$f" &&
+      rm "$f.new" || return 1
+  done
+  edit SPEC.md "s/^Status:.*/Status: $1/"
+}
+run_case "an approved project with everything filled in" pass \
+  'filled_in approved'
+for f in CLAUDE.md SPEC.md scripts/run-checks.sh; do
+  run_case "an approved project with a placeholder in $f" \
+    "placeholder: $f" "filled_in approved && echo '# {{LEFT_OVER}}' >> $f"
+done
+run_case "a draft project with a placeholder" pass \
+  'filled_in draft && echo "# {{LEFT_OVER}}" >> SPEC.md'
 
 section "Protected paths"
 for path in /.claude/settings.json /scripts/check-starter.sh \
@@ -217,6 +280,14 @@ run_case "the reviewer may run more than the checks" \
   'skill_field spec-review allowed-tools "Bash(*)"'
 run_case "the reviewer may run the checks" pass \
   'skill_field spec-review allowed-tools "Bash(scripts/run-checks.sh)"'
+
+section "Running one feature's tests"
+run_case "the test-feature command is missing" \
+  "missing file: .claude/skills/test-feature/SKILL.md" \
+  'rm -rf .claude/skills/test-feature'
+run_case "Claude can start the test-feature command" \
+  "test-feature/SKILL.md lacks disable-model-invocation" \
+  'edit .claude/skills/test-feature/SKILL.md "/^disable-model-invocation:/d"'
 
 section "Feature approvals"
 run_case "a fully approved feature" pass \

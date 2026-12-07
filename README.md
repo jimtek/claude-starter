@@ -25,6 +25,8 @@ You type each command, and approve each stage before the next begins. The
 "Next:" line in CLAUDE.md names the command to run next, so you can pick up in
 a new session. Details: [docs/workflow.md](docs/workflow.md).
 
+Type `/test-feature T2` to run only one task's tests.
+
 Type `/handoff` before stopping partway, so the next session can pick up.
 
 ## Personal settings
@@ -36,6 +38,13 @@ Keep these out of the repo:
   Auto from the mode indicator.
 - `.claude/settings.local.json` (ignored by git): your own rules for one project,
   such as allowing a command you run often.
+
+In a second clone of a project, turn on the hook that blocks commits on `main`:
+
+    git config core.hooksPath .githooks
+
+The template turns off the lines that credit Claude in commits and PRs. To keep
+them, remove `attribution` from `.claude/settings.json`.
 
 ## Improve the template
 Apply the `starter` lessons from `/retro` here. To change

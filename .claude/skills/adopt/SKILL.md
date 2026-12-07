@@ -16,9 +16,11 @@ own checks write and what an install I approved writes. Run Git there with
 
 If SPEC.md says `Status: approved`, don't assume the setup works: run
 `scripts/check-starter.sh` and `scripts/run-checks.sh` and tell me what fails.
-- If the path names another folder than "Code repo:", or a folder that one of
-  these names is gone, the folder moved. Update all seven: "Code repo:", the `cd`
-  line in `scripts/run-checks.sh`, "Test paths:", the Edit and Read rules and
+- Resolve the path I gave and "Code repo:" to full paths, because one can be
+  relative. If they name different folders, or a folder that one of these names
+  is gone, the folder moved. If I gave no path and the folder is gone, ask me for
+  the new one. Update all seven: "Code repo:", the `cd` line in
+  `scripts/run-checks.sh`, "Test paths:", the Edit and Read rules and
   `additionalDirectories` in `.claude/settings.json`, and the team's import in
   CLAUDE.md. Show me each change and ask first. Run both scripts again. Once they
   pass, commit the repair in the companion and don't push. Ask me to start a new
@@ -79,8 +81,9 @@ below are done and continue from the first that isn't.
 8. In `scripts/run-checks.sh`, change only the `cd` line and the three commands.
    The `cd` line becomes `cd "$(dirname "$0")/../<Code repo path>" || exit 2`.
    Use the commands I approved in part 4. Delete the line of a check that CI
-   doesn't have. Run the script, then `git -C <path> status --short`, and tell me
-   if the run left new files. If something new fails, propose a narrower command
+   doesn't have. Ask me before you install anything I didn't approve. Run the
+   script, then `git -C <path> status --short`, and tell me if the run left new
+   files. If something new fails, propose a narrower command
    that uses the tool's own options. Write what any narrower command leaves out
    under "Known failures" in `docs/adopted-repo.md`, or "None". Don't add
    deliberate mistakes to the team's repo, as `/kickoff` does.
@@ -99,7 +102,7 @@ below are done and continue from the first that isn't.
 | 1 | Project | a draft of the purpose, users, stack and scope, with the source of each fact | what is wrong or missing |
 | 2 | Your work | nothing | current goal (a deadline as a date), areas to avoid, the worst things to break |
 | 3 | Team rules | the branch, commit, test and pull request rules you found | unwritten rules, and any policy on AI use or credit |
-| 4 | Checks and protections | the commands from CI, a narrower command for each check that fails, the files to protect | yes or no to each proposal |
+| 4 | Checks and protections | the commands from CI, a narrower command for each check that fails, the files to protect, and the merge commands to deny | yes or no to each proposal |
 
 - These parts replace the parts of `/kickoff`. Show "Part 1 of 4" and so on.
 - This overrides one rule in `docs/interviews.md`. You may draft facts that you
@@ -109,6 +112,8 @@ below are done and continue from the first that isn't.
   haven't confirmed it. Never draft my goals or the team's unwritten rules.
 - In parts 1 to 3, if I say "later", write "To be decided" and don't ask again
   in this run.
-- Before part 4, ask me whether to install the team's dependencies. Then run each
-  command that CI runs, once, in the team's repo. Part 4 proposes from the results.
-  My yes or no there is the approval that steps 7 and 8 use.
+- Before part 4, pick only the test, lint and build commands from CI. Show me
+  those exact commands and the install they need, in one question. Run them once,
+  only after I say yes. Never run a CI command that deploys, publishes, releases,
+  or changes a database or service outside this computer. If a test needs such a
+  service, tell me and ask. If I say no, part 4 says the commands haven't been run.

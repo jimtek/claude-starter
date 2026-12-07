@@ -127,7 +127,13 @@ class PrUsageTest(unittest.TestCase):
         self.log("a", response("m1", "feature"), response("m2", "feature", 2, 20, 200, 2000))
         self.log("b", response("m3", "feature"))
         self.succeed()
-        self.assertEqual(self.row(6), ("feature", ["3", "4", "40", "400", "4,000"]))
+        self.assertEqual(self.row(6), ("feature", ["3", "4", "40", "400", "4.0K"]))
+
+    def test_shortens_token_counts_but_not_responses(self):
+        self.log("a", response("m1", "feature", 999, 53_842, 999_960, 11_673_471),
+                 *(response(f"n{n}", "feature", 0, 0, 0, 0) for n in range(1200)))
+        self.succeed()
+        self.assertEqual(self.row(6)[1], ["1,201", "999", "53.8K", "1.0M", "11.7M"])
 
     def test_counts_head_and_main_only_in_linked_sessions(self):
         self.log("linked", response("m1", "HEAD"), response("m2", "main"), link(6))
@@ -172,7 +178,7 @@ class PrUsageTest(unittest.TestCase):
         self.log("a", response("m1", "feature"), response("m1", "feature"))
         self.log("b", response("m1", "feature"))
         self.succeed()
-        self.assertEqual(self.row(6)[1], ["1", "1", "10", "100", "1,000"])
+        self.assertEqual(self.row(6)[1], ["1", "1", "10", "100", "1.0K"])
 
     # 3. Rerunning
 

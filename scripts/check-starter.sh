@@ -93,6 +93,10 @@ for f in .claude/skills/*/SKILL.md; do
     */kickoff/* | */spec/* | */feature-plan/* | */test-first/* | */spec-review/* | */retro/* | */handoff/* | */test-feature/* | */create-release/* | */adopt/*)
       printf '%s\n' "$fields" | grep -q '^disable-model-invocation:[[:space:]]*true[[:space:]]*$' ||
         fail "skill lock: $f lacks disable-model-invocation: true"
+      # Claude Code replaces $ and a digit with an argument, so the text changes.
+      if grep -q '\$[0-9]' "$f"; then
+        fail "skill argument: $f has a dollar sign and a digit, which Claude Code replaces; write the text another way"
+      fi
       if printf '%s\n' "$fields" | grep -q '^allowed-tools:'; then
         grant=$(printf '%s\n' "$fields" |
           awk '/^allowed-tools:/ { sub(/^allowed-tools:[ \t]*/, ""); sub(/[ \t]+$/, ""); print }')
@@ -275,6 +279,19 @@ if [ -f "$adopted" ]; then
     fail "adopted repo: $path is not a Git repo"
   elif [ "$repo_top" = "$(git rev-parse --show-toplevel 2>/dev/null)" ]; then
     fail "adopted repo: $path is the companion itself"
+  else
+    # A full test path starts with two slashes and the repo's path. Compare it
+    # as plain text, not as a pattern.
+    while IFS= read -r tp; do
+      case $tp in
+        /*) case $tp in
+              "/$repo_top"/*) ;;
+              *) fail "stale path: $tp is not inside $repo_top; run /adopt again" ;;
+            esac ;;
+      esac
+    done <<EOF
+$paths
+EOF
   fi
   # No starter remote is fine.
   if urls=$(git remote get-url --push --all starter 2>/dev/null) &&

@@ -64,6 +64,9 @@ in `answers.md`, save and reply "done". Details: `docs/interviews.md`.
   starts.
 
 ## Tests
+- `/kickoff` proves that each check fails on a deliberate mistake, and that the
+  database works if there is one. Do the same for any check you add later.
+- Keep scratch files outside the repo, where the linter can't read them.
 - To run only one task's or criterion's tests, type `/test-feature T2` or
   `/test-feature 001-AC5`.
 - A setup task has no failing test. It's proved by a check you approve first,

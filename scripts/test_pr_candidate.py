@@ -61,6 +61,31 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc
 
+    def configure_smoke(self, command):
+        runner = SCRIPT.with_name("run-checks.sh").read_text()
+        self.check.write_text(runner.replace("{{TEST_COMMAND}}", "python3 -B -m unittest")
+                              .replace("{{LINT_COMMAND}}", ":").replace("{{BUILD_COMMAND}}", ":")
+                              .replace("{{SMOKE_COMMAND}}", command))
+        (self.repo / "labels.py").write_text('def label(): return "ready"\n')
+        (self.repo / "test_labels.py").write_text(
+            'import unittest\nfrom labels import label\n'
+            'class Labels(unittest.TestCase):\n'
+            '    def test_label(self): self.assertEqual(label(), "ready")\n')
+        self.base = commit(self.repo)
+        self.record()
+
+    def test_broken_cli_blocks_candidate_despite_passing_unit_tests(self):
+        (self.repo / "cli.py").write_text("from labels import missing_entry_point\n")
+        self.configure_smoke("python3 -B cli.py")
+        result = self.verify(False)
+        self.assertIn("test exit code: 0", result.stdout)
+        self.assertIn("smoke exit code: 1", result.stdout)
+
+    def test_library_consumer_passes_candidate_smoke(self):
+        (self.repo / "consumer.py").write_text('from labels import label\nassert label() == "ready"\n')
+        self.configure_smoke("python3 -B consumer.py")
+        self.assertIn("smoke exit code: 0", self.verify(True).stdout)
+
     def test_review_line_and_pointer_allowed_and_repeatable(self):
         self.record()
         p = self.repo / "CLAUDE.md"

@@ -81,6 +81,17 @@ class CandidateTests(unittest.TestCase):
         self.assertIn("test exit code: 0", result.stdout)
         self.assertIn("smoke exit code: 1", result.stdout)
 
+    def test_misquoted_smoke_command_cannot_pass_by_running_only_its_first_word(self):
+        runner = SCRIPT.with_name("run-checks.sh").read_text()
+        runner = runner.replace("'{{SMOKE_COMMAND}}'", "true missing-consumer-script")
+        for placeholder in ("{{TEST_COMMAND}}", "{{LINT_COMMAND}}", "{{BUILD_COMMAND}}"):
+            runner = runner.replace(placeholder, ":")
+        self.check.write_text(runner)
+        self.base = commit(self.repo)
+        self.record()
+        result = self.verify(False)
+        self.assertIn("smoke needs one quoted command", result.stderr)
+
     def test_library_consumer_passes_candidate_smoke(self):
         (self.repo / "consumer.py").write_text('from labels import label\nassert label() == "ready"\n')
         self.configure_smoke("python3 -B consumer.py")

@@ -141,3 +141,7 @@ answers to parts 3 and 4, ask for them again before step 5.
   publish, release or change a database or service outside this computer, and ask
   if a test needs one. This applies to these runs, and to step 8 when it finds a
   new failure. Keep scratch files outside the team's repo.
+
+At setup handoff, explain the project’s workflow approval settings, medium-risk
+evidence and high-risk stops. Name any host or team permissions that can still
+prompt for a test edit, Git command or check. Keep those permissions in force.

@@ -19,16 +19,16 @@ If this file still has double-brace placeholders, ask me to run `/anchor setup`.
 - Test paths: `tests/**`
 
 ## Workflow
-Spec, then plan, then tasks, then code. I approve each before the next starts.
+Spec, then plan, then tasks, then code. Use “Workflow approvals” in docs/workflow.md.
 - `/anchor` steps: brief, chart, build (one task), review, retro. `/anchor help`.
-- I run these. When one stops, name the next step and write it in "Next:".
-- Only its Status line makes a file approved. Change that only after I say yes.
+- Start with my request. Continue approved local stages within its scope.
+- Record each approval source and set Status to approved only with that evidence.
 - Changing an approved spec, plan or task list, other than recording progress or
   a task's sequence, sets it and every later file in its folder to draft.
 
 ## Tests
 - Write tests from the acceptance criteria, show them failing for the expected
-  reason, and stop. Once I approve, commit them, then implement until they pass.
+  reason. Apply the workflow approval decision, commit the tests, then implement.
 - Never edit, skip or delete an approved test or its configuration to get a
   pass. If a test seems wrong, stop and ask.
 - Don't write code that only handles the test's inputs.

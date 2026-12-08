@@ -89,7 +89,8 @@ start `spec-review`.
 `/anchor brief` → `/anchor chart` → `/anchor build` (once per task) →
 `/anchor review` (every 5 tasks, and at the end) → `/anchor retro`
 
-You type each command, and approve each stage before the next begins. The
+Local stages follow the project’s risk policy. Eligible low- and medium-risk
+work can advance automatically. High-risk work waits for your approval. The
 "Next:" line in CLAUDE.md names the command to run next, so you can pick up in
 a new session. Details: [docs/workflow.md](docs/workflow.md).
 

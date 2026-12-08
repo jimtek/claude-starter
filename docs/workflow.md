@@ -1,7 +1,8 @@
 # Workflow
 
 ## Stages
-You start each stage by typing its command at the start of a message.
+Start with an Anchor command. The decision under “Workflow approvals” governs
+local feature-stage handoffs. Setup, publication and release retain their own approvals.
 `/anchor help` lists every action and its second name.
 
 | Command | Produces | You approve |
@@ -41,8 +42,8 @@ it, so it won't act on them early. When one is ready, describe it in `/anchor br
 
 If you ask Claude directly for a fix or change, it first adds a task to
 `tasks.md` with the criteria it affects and "Requested directly" with the date.
-Your request approves that task, so the list stays approved, but not its tests:
-they're still written first and shown to you. If the change isn't covered by the
+Apply the scoped decision to the task and its tests. Write and show the failing
+tests first for a behavior change. If the change isn't covered by the
 spec, the spec is revised first. The task is done when the checks pass, like any
 other.
 
@@ -72,7 +73,7 @@ as text, and GitHub draws it. In a terminal, Claude shows it as plain text.
 - `plan.md`, under "Task sequences": one per task, under the task's ID and title.
 
 `/anchor build T2` saves the diagram as "Proposed behavior" and shows it with the
-failing tests. You approve both at once. After the code passes, Claude compares the
+failing tests. Apply the scoped decision to both. After the code passes, Claude compares the
 diagram with the code, corrects it and changes the label to "Implemented
 behavior". If the code conflicts with the approved spec, Claude stops and asks you.
 To update a diagram later, run `/anchor build T2` again: each task keeps one.
@@ -223,21 +224,51 @@ rules override the other files. What each command writes:
 What Claude can't read or change, what it must ask about first, how to change
 those rules and where they fall short: see `docs/permissions.md`.
 
-## Risk reports
+## Workflow approvals
 
-Anchor reports risk while a project tries its policy. Each approval still comes
-from the user. At the start of a task, record its starting commit and the policy
-pin with the task notes. In a companion record both starting commits. Reuse them
+Use this procedure for local brief, chart and build work. It governs the stops
+for stage approval in all three actions. Always stop on an unresolved product
+decision, a failed verification or a change to an approved test. Continue local
+stages only within the user's request. Stop at the end of the selected task.
+
+With `workflowApprovals: true`, a low-risk correction can proceed through local
+verification. Medium risk needs an existing approved criterion, the affected
+consumers and a named focused test. Confirm the test proves the criterion.
+A high-risk or uncertain operation pauses before implementation. Show the user
+the behavior, affected paths, risk and verification plan. A user's decision
+covers the unchanged scope, including its failing tests by default. If the
+pinned policy sets `requireHighRiskTestApproval: true`, ask again after showing
+the expected failing tests. A new operation, changed effect, expanded scope or
+new risk requires a fresh decision before the edit. Keep explicit user requests
+to pause or review. Always ask before push, PR publication or release.
+
+For a draft being approved, replace `Approval: pending` under Status with
+`Approval: user` or `Approval: rule <names>, policy <full pin>`. Record the
+scope, initial commits, paths, effects, criterion and focused test or proof
+in the approval commit message. For an existing approved task, preserve its
+approval fields. Keep the new receipt in the session until the first allowed
+commit, then put it in that commit message. Put the completed proof in the
+implementation commit message. In an approved task list update only the
+existing task's progress fields. A session interrupted before the receipt is
+committed must reassess. Otherwise verify the committed scope, pin and evidence
+before resuming. Legacy approvals cover the existing work. Passing checks
+remain mandatory.
+
+### Running the pinned evaluator
+
+A missing policy, disabled workflow approvals, an older reporter without an
+approval field, or a failed invocation uses manual approvals. At the start of a task, record its starting commit and the policy
+pin in the receipt described above. In a companion record both starting commits. Reuse them
 when resuming. Use the merge base of the feature branch and its default branch
 as the policy pin. In a companion use the companion's task-start commit.
 
-At each approval, report the affected paths, matched rules, intended operation,
+At each decision, report the affected paths, matched rules, intended operation,
 observable effect, evidence and final tier. Before editing, supply the planned
 repo-relative paths. Before committing, check the actual change since task start.
 For existing data, assess compatibility. For a medium-risk implementation, name
 the approved criterion, affected consumers and focused test. For bookkeeping,
 identify the precise field changed and what evidence supports it. Record any
-conservative classification during the trial. Treat edits to approved criteria,
+reason for a manual decision. Treat edits to approved criteria,
 prior approvals or review evidence as high risk.
 
 Use the reporter and policy from the same pinned commit. Substitute the recorded
@@ -255,13 +286,29 @@ In a companion run twice from its root, using the same companion policy and pin.
 Use `--repo . --role companion` with the companion starting commit, then
 `--repo ../team-repo --role team` with the team's starting commit.
 
+Pass one `--effect` for each applicable key in the pinned effects map. Give a
+medium task `--criterion 001-AC1 --focused-test test_sort_by_name`. For actual
+workflow records pass `--feature specs/001-feature --task T1`. Preview the
+product and test paths before starting, then verify predicted bookkeeping against
+the actual diff before each commit. For a review appended under Reviews, pass
+`--review-line` with the exact line from the independent report. If its source
+cannot be verified, ask. Keep unrelated changes outside the task.
+
+The output includes `risk` for paths, `effective_risk`, and `approval`. Require
+`automatic` plus a complete, current assessment to advance automatically.
+A manual result pauses for the scoped decision described above. For companion
+mode require both repos to qualify. A clean counterpart can be verified with
+Git status and a diff against its start; an entirely empty task has no approval.
+After passing local checks, stop and name the next command (review when due).
+To use report-only mode, set `workflowApprovals` to false.
+
 The JSON report gives the path tier, matches per path, and the pinned effect
 definitions. Assess the actual effect separately. Report the highest tier from
 the path and effect assessments across both repos. A missing assessment, unknown
 effect, unavailable pin, reporter error or empty scope requires manual review at
 high risk. Exit zero means the report ran, including when it reports high risk.
 
-Edit `.anchor/risk-policy.json` to tune the trial. A rule names its tier, Git glob
+Edit `.anchor/risk-policy.json` to tune workflow approvals. A rule names its tier, Git glob
 patterns, and a repo role (project, companion, team, or all). An unmatched path
 is high risk. The strongest match wins. The effects map describes operations for
 Claude to assess. Inspect both the rule and the change before approving an edit

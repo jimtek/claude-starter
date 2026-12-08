@@ -1,6 +1,7 @@
 # NNN: plan
 
 Status: draft
+Approval: pending
 
 ## Approach
 

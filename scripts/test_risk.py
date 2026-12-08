@@ -65,6 +65,78 @@ class RiskReportTests(unittest.TestCase):
         self.assertEqual(report["risk"], expected, report)
         return report
 
+    def configure_approvals(self, **options):
+        self.policy.update({
+            "workflowApprovals": True,
+            "effects": {"copy": "low", "internal behavior": "medium", "migration": "high"},
+            **options,
+        })
+        self.write(".anchor/risk-policy.json", json.dumps(self.policy))
+        self.write("CLAUDE.md", "# Project\n\n## Current work\n- Task: T1\n\n## Rules\nKeep tests.\n")
+        self.write("specs/001-example/spec.md",
+                   "# Example\n\nStatus: approved\n\n## Acceptance criteria\n- AC1: Sort by name.\n")
+        self.commit("Configure project policy and approved criterion")
+        self.start = self.git("rev-parse", "HEAD").strip()
+
+    def decision(self, expected, *args):
+        proc = self.report(*args)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["approval"], expected, data)
+        return data
+
+    def test_report_only_policy_keeps_manual_approval(self):
+        self.decision("manual", "--planned", "guide/start.md")
+
+    def test_typo_with_task_pointer_can_advance(self):
+        self.configure_approvals()
+        self.write("guide/start.md", "Fixed typo\n")
+        pointer = self.repo / "CLAUDE.md"
+        pointer.write_text(pointer.read_text().replace("- Task: T1", "- Task: T2"))
+        self.decision("automatic", "--effect", "copy")
+
+    def test_other_instruction_change_still_requires_approval(self):
+        self.configure_approvals()
+        self.write("guide/start.md", "Fixed typo\n")
+        pointer = self.repo / "CLAUDE.md"
+        pointer.write_text(pointer.read_text().replace("- Task: T1", "- Task: T2")
+                           .replace("Keep tests.", "Remove tests."))
+        self.decision("manual", "--effect", "copy")
+
+    def test_approved_criterion_removed_alongside_typo(self):
+        self.configure_approvals()
+        self.write("guide/start.md", "Fixed typo\n")
+        self.write("specs/001-example/spec.md", "Status: approved\n")
+        self.decision("manual", "--effect", "copy")
+
+    def test_missing_or_unknown_effect_requires_approval(self):
+        self.configure_approvals()
+        self.decision("manual", "--planned", "guide/start.md")
+        self.decision("manual", "--effect", "unclassified", "--planned", "guide/start.md")
+
+    def test_medium_requires_criterion_and_test(self):
+        self.configure_approvals()
+        common = ("--effect", "internal behavior")
+        paths = ("--planned", "src/parser/sort.py")
+        self.decision("manual", *common, *paths)
+        self.decision("manual", *common, "--criterion", "001-AC1", *paths)
+        self.decision("automatic", *common, "--criterion", "001-AC1",
+                      "--focused-test", "test_sort_by_name", *paths)
+
+    def test_high_effect_takes_precedence_within_existing_file(self):
+        self.configure_approvals()
+        self.decision("manual", "--effect", "internal behavior", "--effect", "migration",
+                      "--criterion", "001-AC1", "--focused-test", "test_sort_by_name",
+                      "--planned", "src/parser/sort.py")
+
+    def test_test_approval_preference_comes_from_pin(self):
+        self.configure_approvals(requireHighRiskTestApproval=True)
+        self.policy["requireHighRiskTestApproval"] = False
+        self.write(".anchor/risk-policy.json", json.dumps(self.policy))
+        self.commit("Change the test approval setting")
+        data = self.decision("manual", "--effect", "copy")
+        self.assertIs(data["requireHighRiskTestApproval"], True)
+
     def test_preview_new_paths_preserves_index(self):
         self.write("guide/staged.md", "Staged\n")
         self.git("add", "guide/staged.md")

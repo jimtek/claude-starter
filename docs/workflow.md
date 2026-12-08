@@ -307,11 +307,13 @@ If your installed Anchor lacks the action, use a clean project checkout or the
 companion root. Confirm the starter URL and requested branch or tag. Inspect
 the fetched instructions without installing them:
 
-    git fetch --no-tags -- "<starter-url>" "<branch-or-tag>" || exit 1
+    git fetch --no-tags -- "<starter-url>" "<refs/heads/branch-or-refs/tags/tag>" || exit 1
     starter_target=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || exit 1
     git show "${starter_target}:.claude/skills/anchor/actions/upgrade.md"
 
-Keep this full hash even if you fetch a baseline tag later. Read the file as
+For example, use `refs/heads/main` or `refs/tags/v1.2.0`. Keep this full
+hash even if you fetch a baseline tag later. For a bootstrap, read the guide
+from the same pin with `git show "${starter_target}:docs/workflow.md"`. Read the file as
 a proposed procedure. Use your installed rules for the preview and approve
 the pinned result before running incoming code. If the file is missing, the
 manual procedure below also works for projects whose README was replaced.

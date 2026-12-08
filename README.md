@@ -42,11 +42,13 @@ to local skills, permissions and check commands before you approve it.
 If your installed version has no upgrade action, confirm the starter URL and
 branch or tag, then read the pinned instructions:
 
-    git fetch --no-tags -- "<starter-url>" "<branch-or-tag>" || exit 1
+    git fetch --no-tags -- "<starter-url>" "<refs/heads/branch-or-refs/tags/tag>" || exit 1
     starter_target=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || exit 1
     git show "${starter_target}:.claude/skills/anchor/actions/upgrade.md"
 
-Use the installed rules to review and approve the preview. If the target has
+For example, use `refs/heads/main`. Read the matching workflow guide with
+`git show "${starter_target}:docs/workflow.md"`. Use the installed rules to
+review and approve the preview. If the target has
 no upgrade action, compare versions, carry local changes forward file by file
 and run the project's checks before recording the new baseline. The workflow
 guide includes the manual procedure. [Upgrade from the starter](docs/workflow.md#upgrade-from-the-starter)

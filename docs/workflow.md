@@ -365,6 +365,9 @@ the full upstream commit together in `.anchor/starter.json`, for example:
    rules before executing incoming files. Keep this identity across retries.
 5. Run the starter checker and the project's configured checks on that tree.
    For a companion run team checks in a separate copy of the team checkout.
+   If absolute paths are recorded, mount copies at those paths in isolation,
+   or verify the starter checker separately with read-only team access in
+   the original layout. Keep the project runner away from the live team repo.
    Inspect `/anchor help` in a fresh session. On success, commit that exact
    tree and record together. Retain the target as the second parent for a
    companion. Recheck the original tip and clean state before transferring

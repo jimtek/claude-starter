@@ -47,7 +47,11 @@ rules throughout, including when reading instructions from the incoming version.
    `scripts/check-starter.sh` and the project's configured
    `scripts/run-checks.sh` unpiped. In a companion, reproduce the recorded
    relative layout with an independent copy of the team revision. Check
-   that scripts and imports resolve there. Stop on a live team path. Inspect
+   that scripts and imports resolve there. For absolute team permissions or
+   test paths, use an isolated environment that maps copies to the recorded
+   paths. Alternatively validate the inspected starter checker against the
+   original layout with read-only team access, then run project checks and
+   help in isolation. Stop if live team access cannot be confined. Inspect
    `/anchor help` in a fresh session at the candidate. A failed or pending
    check leaves the installed baseline at its previous value. Verify the
    tested tree still matches the approved tree, with no unapproved edits.

@@ -43,6 +43,7 @@ Usage: /anchor <action> [arguments]
 
   Set up and plan
     setup           / kickoff         Set up the project and its checks.
+    upgrade         / upgrade-starter Preview and apply an approved starter update.
     spec-feature    / brief           Write, continue, or revise a feature spec.
     plan-feature    / chart           Turn an approved spec into a plan and tasks.
 

@@ -19,6 +19,17 @@ Examples:
     /anchor setup
     /anchor setup ../acme-api
 
+## upgrade / upgrade-starter
+Preview starter updates while preserving this project's settings and checks.
+
+    /anchor upgrade [branch or tag]
+    /anchor upgrade-starter v1.2.0
+
+The default target is the starter's main. Confirm the upstream on first use.
+An unknown baseline or unresolved conflict needs your decision. Approve the
+pinned preview before it is applied. After a verified project upgrade, open
+a PR for its upgrade branch. A companion keeps its upgrade on its own main.
+
 ## spec-feature / brief
 Write, continue or revise a feature spec. When the same situation could have
 two outcomes under the draft, Claude asks which you expect. It then applies the project’s

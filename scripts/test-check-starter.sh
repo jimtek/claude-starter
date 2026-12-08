@@ -355,14 +355,14 @@ fi
 for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build \
   test-feature/test spec-review/review security-review/security \
   diagnose/investigate feedback/triage-feedback explain/explain-me lesson-learned/log retro/debrief handoff/relay \
-  open-pr/pr create-release/release help/-h; do
+  open-pr/pr create-release/release upgrade/upgrade-starter help/-h; do
   action=${pair%/*} alias=${pair#*/}
   run_case "$pair isn't in the menu" "anchor menu: no line for $action / $alias" \
     "edit .claude/skills/anchor/SKILL.md '/^    $action  *\/ /d'"
   run_case "$pair has no detailed help" "anchor help: no section for $action / $alias" \
     "edit .claude/skills/anchor/help.md '/^## $action \/ /d'"
 done
-for handler in setup brief chart build test review security diagnose feedback explain log retro handoff pr release; do
+for handler in setup brief chart build test review security diagnose feedback explain log retro handoff pr release upgrade; do
   run_case "$handler has no instructions" "anchor action: no instructions" \
     "rm -f .claude/skills/anchor/actions/$handler.md"
 done

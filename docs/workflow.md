@@ -20,6 +20,7 @@ Use these at any time. They aren't stages:
 
 | Command | Does |
 |---|---|
+| `/anchor upgrade [branch or tag]` | previews a starter update and applies the version you approve |
 | `/anchor diagnose [symptom or feature]` | investigates without editing and gives evidence or the next experiment |
 | `/anchor feedback <comments or PR>` | checks each review claim and reports a verdict, evidence and next step |
 | `/anchor explain <target or question>` | draws a diagram and explains how something works; changes nothing |
@@ -292,6 +293,89 @@ rules override the other files. What each command writes:
   updates the paths that it wrote, and shows each change first. Then start a new
   session. Until you do, the rules for the team's tests and secret files protect
   nothing.
+
+## Upgrade from the starter
+
+Run `/anchor upgrade` for the starter's main, or select a branch or tag with
+`/anchor upgrade v1.2.0`. The action previews a high-risk change under your
+installed rules. You see the pinned commit, conflict resolutions and every
+protected-file change before approving application.
+
+### Start from an older installation
+
+If your installed Anchor lacks the action, use a clean project checkout or the
+companion root. Confirm the starter URL and requested branch or tag. Inspect
+the fetched instructions without installing them:
+
+    git fetch --no-tags -- "<starter-url>" "<refs/heads/branch-or-refs/tags/tag>" || exit 1
+    starter_target=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || exit 1
+    git show "${starter_target}:.claude/skills/anchor/actions/upgrade.md"
+
+For example, use `refs/heads/main` or `refs/tags/v1.2.0`. Keep this full
+hash even if you fetch a baseline tag later. For a bootstrap, read the guide
+from the same pin with `git show "${starter_target}:docs/workflow.md"`. Read the file as
+a proposed procedure. Use your installed rules for the preview and approve
+the pinned result before running incoming code. If the file is missing, the
+manual procedure below also works for projects whose README was replaced.
+
+### Recover the baseline
+
+Use the confirmed source throughout. A completed upgrade records its URL and
+the full upstream commit together in `.anchor/starter.json`, for example:
+
+    {"source":"https://github.com/OWNER/claude-starter.git","commit":"<full upstream commit>"}
+
+- In a companion, find the common ancestor of its starting commit and the
+  pinned target with `git merge-base --all`. Require one suitable ancestor.
+  Check any saved record agrees. A rewritten or shallow history, multiple
+  bases or a mismatch requires investigation before choosing.
+- In a project, read the record from the committed starting tree. Verify its
+  source and that its commit exists in the confirmed upstream history. For a
+  known release, fetch and peel its tag and verify the original import.
+- For a template copy or release archive without a record, compare the first
+  project commit's **tree** with upstream trees. Identify the import root with
+  `git rev-list --max-parents=0 HEAD`, then inspect `git rev-parse '<root>^{tree}'`.
+  Search `git log --format='%H %T' "$starter_target"` for that full tree ID.
+  Equivalent trees provide the same three-way base. If the import contains
+  project work, history is incomplete, or prior upgrades are uncertain,
+  show candidate releases and differences and ask the user to identify the
+  baseline. An unknown baseline requires an explicit manual comparison.
+
+### Manual comparison and application
+
+1. In a disposable clone, compare the baseline and pinned target with
+   `git diff --name-status --find-renames "$starter_old" "$starter_target"`.
+   Inspect how your starting tree differs from both. Without a reliable base,
+   review files individually with the user. Record what is being adopted
+   before claiming a target as installed.
+2. On Git versions supporting an explicit base, preview the project merge
+   with `git merge-tree --write-tree --merge-base="$starter_old" HEAD "$starter_target"`.
+   An exit code of 1 lists conflicts. For a companion, preview an ordinary
+   merge in a disposable companion clone. On older Git, select upstream-only
+   changes individually. For example, after comparing the checker **and** its
+   tests, copy those files from the pinned target into the preview if their
+   local behavior is preserved.
+3. Keep custom test paths, commands, permissions, CI choices and project
+   records. Apply spec-template changes under `specs/_template/`. Keep local
+   instructions from renamed or rewritten skills in their replacements and
+   update obsolete command references. Respect setup's deleted starter CI
+   and project README. Keep the team's repo separate from a companion.
+4. Stage the proposed result in scratch, including the baseline record.
+   Show the complete diff, including protected files and conflict decisions,
+   and identify the tree with `git write-tree`. Approve this tree, source,
+   target, original tip, branch and verification steps under the installed
+   rules before executing incoming files. Keep this identity across retries.
+5. Run the starter checker and the project's configured checks on that tree.
+   For a companion run team checks in a separate copy of the team checkout.
+   If absolute paths are recorded, mount copies at those paths in isolation,
+   or verify the starter checker separately with read-only team access in
+   the original layout. Keep the project runner away from the live team repo.
+   Inspect `/anchor help` in a fresh session. On success, commit that exact
+   tree and record together. Retain the target as the second parent for a
+   companion. Recheck the original tip and clean state before transferring
+   the verified commit. Use a project upgrade branch for a PR, or the
+   companion's own main. A failed check or an interrupted preview preserves
+   the previous installed baseline.
 
 ## Permissions
 What Claude can't read or change, what it must ask about first, how to change

@@ -88,7 +88,8 @@ answers to parts 3 and 4, ask for them again before step 5.
      protects nothing. Set "Test paths:" in CLAUDE.md to the same paths.
    - Deny rules for the team's secret files, such as `Read(//full/path/.env)`.
    - Deny rules for the merge commands of the team's Git host. The starter
-     already denies `gh pr merge`.
+     already denies `gh pr merge`. Add ask rules for creating a PR on the team’s
+     host, including its creation command with and without arguments.
 8. In `scripts/run-checks.sh`, change only the `cd` line and the three commands.
    In the `cd` line, replace only the `/..` after the closing parenthesis with
    `/../<Code repo path>`, and leave the rest of the line as it is. For

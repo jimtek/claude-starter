@@ -20,7 +20,7 @@ If this file still has double-brace placeholders, ask me to run `/anchor setup`.
 
 ## Workflow
 Spec, then plan, then tasks, then code. Use “Workflow approvals” in docs/workflow.md.
-- `/anchor` steps: brief, chart, build (one task), review, retro. `/anchor help`.
+- `/anchor` steps: brief, chart, build (one task), review, pr, merge, retro. `/anchor help`.
 - Start with my request. Continue approved local stages within its scope.
 - Record each approval source and set Status to approved only with that evidence.
 - Changing an approved spec, plan or task list, other than recording progress or

@@ -13,7 +13,8 @@ local feature-stage handoffs. Setup, publication and release retain their own ap
 | `/anchor chart` | `plan.md`, then `tasks.md` | each in turn |
 | `/anchor build T1` (per task) | a diagram and failing tests, then code | the diagram and the tests |
 | `/anchor review` | findings from a fresh context | what to fix |
-| `/anchor retro` | `docs/lessons-learned.md` | each lesson |
+| `/anchor pr` | verified commit, PR and CI result | publication |
+| `/anchor retro` (after merge) | `docs/lessons-learned.md` | each lesson |
 
 Use these at any time. They aren't stages:
 
@@ -50,20 +51,34 @@ other.
 ## Reviews
 - What was reviewed must be what gets merged. If behavior, tests or configuration
   changed after the commit on the last "Reviews" line, run `/anchor review` again
-  before merging. It covers that change only, from round 3.
+  before publishing the new revision. A clean final review covers the whole feature.
 - Run `/anchor review` after every 5 tasks and again when all are done, so a
   mistake is found before later tasks copy it. It looks for bugs the spec doesn't
   mention as well as unmet criteria.
 - `REVIEW.md` says what matters in this project. `/code-review` doesn't load it by
   itself, so CLAUDE.md points to it.
 - A fix covers every place with the same problem, not only the one reported.
-- Each review adds a line under "Reviews" in `tasks.md`. From round 3, a review
+- Each review adds a line under "Reviews" in `tasks.md`. From round 3, an interim review
   covers only what changed since the last one. If round 3 still has important
   findings, stop fixing them one by one and look for their common cause.
 - A review also compares the diagrams with the spec and the code.
 - `/anchor security` is a separate review. Use it when a change touches logins,
   permissions, private data or input from outside.
 - Nits are optional. Fixing them all leads to more commits and more rounds.
+
+## Feature pull requests
+
+When every task is done, run `/anchor review`. The outer action saves the
+reviewer's result for the next session. A clean final review covers the
+committed feature. Run `/anchor pr` to verify the candidate and see exactly
+what will be published. Push and PR creation require approval. You merge.
+Run `/anchor retro` after the merge. The initial setup PR uses its own process.
+
+A local lesson or unrelated team edit can stay in its original checkout.
+Review and publication checks run in clean snapshots. Any change to the
+reviewed code, requirements, tests or configuration requires another final
+review. A repeat publication targets the same open PR. Record local checks
+and CI separately and match both to the candidate commit.
 
 ## Diagrams
 A saved diagram is a Mermaid `sequenceDiagram` in a feature file. You can edit it
@@ -198,7 +213,8 @@ rules override the other files. What each command writes:
 | `/anchor brief` | `specs/NNN-name/spec.md`, and "Current work" in CLAUDE.md | nothing |
 | `/anchor chart` | `plan.md`, `tasks.md`, and "Current work" in CLAUDE.md | nothing |
 | `/anchor build` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, in a commit after the code | the tests and the code, in separate commits, and a stub if the tests need one; the checks can write build output |
-| `/anchor review` | nothing: `/anchor build`, `/anchor chart` or you add its result line to `tasks.md` later | nothing, but the checks it runs can write build output |
+| `/anchor review` | append the reviewer’s line to `tasks.md` | read committed code in a clean checkout for a final review |
+| `/anchor pr` | approved review bookkeeping | publish the verified feature branch after approval |
 | `/anchor handoff` | `docs/handoff.md` | nothing |
 | `/anchor log` | `docs/lessons-learned.md` | nothing |
 | `/anchor explain`, `/anchor security` | nothing | nothing |
@@ -210,7 +226,7 @@ rules override the other files. What each command writes:
   rules and template.
 - The team's rules win for code, branches, commits and pull requests. The
   starter's rules win for the workflow.
-- `/anchor review`, `/anchor handoff` and `/anchor retro` check both repos.
+- `/anchor review`, `/anchor pr`, `/anchor handoff` and `/anchor retro` check both repos.
 - In a companion, `/anchor setup` always means the team's repo. `/anchor release`
   doesn't apply.
 - Don't put spec IDs or links to the companion in the team's repo.

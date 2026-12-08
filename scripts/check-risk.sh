@@ -130,7 +130,7 @@ def current_work(text):
     section = re.sub(r"(?m)^- Task: (?:none|T[1-9][0-9]*)$", "- Task: POINTER", section)
     section = re.sub(r"(?m)^- Spec: (?:none|specs/\d{3}-[a-z0-9-]+/?)$",
                      "- Spec: POINTER", section)
-    section = re.sub(r"(?m)^- Next: /anchor (?:brief specs/\d{3}-[a-z0-9-]+|chart|build T[1-9][0-9]*|review)$",
+    section = re.sub(r"(?m)^- Next: /anchor (?:brief specs/\d{3}-[a-z0-9-]+|chart|build T[1-9][0-9]*|review|pr|retro)$",
                      "- Next: POINTER", section)
     return sections[0] + "## Current work\n" + section + heading + rest
 
@@ -242,7 +242,7 @@ def main():
     parser.add_argument("--review-line", help="exact result returned by the independent reviewer")
     args = parser.parse_args()
     if args.review_line and not re.fullmatch(
-            r"- \d{4}-\d{2}-\d{2}, (?:T\d+(?:-T\d+)?|all tasks), round \d+, at [a-f0-9]{7,64}: [^\r\n]+",
+            r"- \d{4}-\d{2}-\d{2}, (?:T\d+(?:-T\d+)?|all tasks), round \d+, at [a-f0-9]{7,64}(?:, companion [a-f0-9]{40,64})?(?:, clean)?: [^\r\n]+",
             args.review_line):
         parser.error("invalid review line")
     if args.feature and not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", args.feature):

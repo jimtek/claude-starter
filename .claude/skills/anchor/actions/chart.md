@@ -29,7 +29,9 @@ this action asks for approval or directs a stop for review of a draft or tests.
    - If the review that produced this finding says round 3 or later and has
      important findings, don't add more separate fixes. Tell me what the findings so far have in common,
      propose one change of approach and stop. Once I agree to it, plan that
-     change as the finding.
+     change as the finding. Also offer to accept the findings as known limits.
+     If I accept, record the decision under the review's line in tasks.md and
+     stop.
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the
    code involved.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the
@@ -64,7 +66,9 @@ this action asks for approval or directs a stop for review of a draft or tests.
    or changed criteria and for the finding, setting `tasks.md` back to `draft`.
    Split by behavior, not by example, so that no task's tests already pass when
    it starts. Size each so its implementation is one small commit that can be
-   reviewed and reverted on its own. Show the tasks and apply the current decision.
+   reviewed and reverted on its own. If a task changes approved tests, first try
+   the change in a scratch copy outside the repo and run all tests there. List
+   every approved test that conflicts. Show the tasks and apply the current decision.
 6. After approval, set `Status: approved`, set "Task:" in CLAUDE.md to the
    first task that isn't done and commit. Tell me the next step is `/anchor build`
    with that task, such as `/anchor build T1`.

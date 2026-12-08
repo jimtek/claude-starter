@@ -51,6 +51,10 @@ this action asks for approval or directs a stop for review of a draft or tests.
    part 2. Ask for one rule that covers them all in the cases under "When things
    go wrong" in `spec.md`, then ask only about actions that need a different one.
 
+   For each action that saves data, ask what the user sees when the save is
+   confirmed, when it is refused and when its result is unknown, such as after a
+   lost reply.
+
    If Claude will write content for the feature, such as questions, sample data
    or help text, also ask in part 3 what makes it good and not only well formed,
    who checks that, and what happens to saved data when the content changes.

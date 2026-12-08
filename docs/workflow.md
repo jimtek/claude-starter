@@ -222,3 +222,47 @@ rules override the other files. What each command writes:
 ## Permissions
 What Claude can't read or change, what it must ask about first, how to change
 those rules and where they fall short: see `docs/permissions.md`.
+
+## Risk reports
+
+Anchor reports risk while a project tries its policy. Each approval still comes
+from the user. At the start of a task, record its starting commit and the policy
+pin with the task notes. In a companion record both starting commits. Reuse them
+when resuming. Use the merge base of the feature branch and its default branch
+as the policy pin. In a companion use the companion's task-start commit.
+
+At each approval, report the affected paths, matched rules, intended operation,
+observable effect, evidence and final tier. Before editing, supply the planned
+repo-relative paths. Before committing, check the actual change since task start.
+For existing data, assess compatibility. For a medium-risk implementation, name
+the approved criterion, affected consumers and focused test. For bookkeeping,
+identify the precise field changed and what evidence supports it. Record any
+conservative classification during the trial. Treat edits to approved criteria,
+prior approvals or review evidence as high risk.
+
+Use the reporter and policy from the same pinned commit. Substitute the recorded
+full hashes for PIN and START. From the project root:
+
+    evaluator=$(mktemp) || exit 1
+    git show "PIN:scripts/check-risk.sh" > "$evaluator" &&
+      sh "$evaluator" --policy-repo . --pin PIN --repo . --role project --start START
+    result=$?
+    rm -f "$evaluator"
+    exit "$result"
+
+For a preview, append `--planned` and the file names to the shell invocation.
+In a companion run twice from its root, using the same companion policy and pin.
+Use `--repo . --role companion` with the companion starting commit, then
+`--repo ../team-repo --role team` with the team's starting commit.
+
+The JSON report gives the path tier, matches per path, and the pinned effect
+definitions. Assess the actual effect separately. Report the highest tier from
+the path and effect assessments across both repos. A missing assessment, unknown
+effect, unavailable pin, reporter error or empty scope requires manual review at
+high risk. Exit zero means the report ran, including when it reports high risk.
+
+Edit `.anchor/risk-policy.json` to tune the trial. A rule names its tier, Git glob
+patterns, and a repo role (project, companion, team, or all). An unmatched path
+is high risk. The strongest match wins. The effects map describes operations for
+Claude to assess. Inspect both the rule and the change before approving an edit
+to the policy. The starter checker can validate a local policy before commit.

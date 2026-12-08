@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "rules": [
+    {"name": "user-guide", "repo": "all", "paths": ["docs/user-guide/**/*.md"], "risk": "low"},
+    {"name": "application-code", "repo": "all", "paths": ["src/**"], "risk": "medium"},
+    {"name": "project-controls", "repo": "all", "paths": [".anchor/**", ".claude/**", ".agents/**", ".githooks/**", ".github/**", "scripts/**", "specs/**", "**/CLAUDE.md", "**/AGENTS.md", "REVIEW.md"], "risk": "high"}
+  ],
+  "effects": {
+    "prose correction": "low",
+    "contained implementation with approved criterion and focused test": "medium",
+    "authorization, private data or persisted data": "high",
+    "public contract, dependency or CI change": "high",
+    "weakened test, changed requirement or approval evidence": "high",
+    "push, PR publication or release": "high"
+  }
+}

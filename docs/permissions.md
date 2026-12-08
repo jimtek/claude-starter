@@ -145,3 +145,6 @@ run with `claude -p` can run the checks. If it can't, pass
 
 For protection enforced by the operating system, look into Claude Code
 sandboxing.
+
+The report-only classifier reads its policy and evaluator from a trusted commit.
+Changes to `.anchor/`, `scripts/check-risk.sh` and its tests require permission.

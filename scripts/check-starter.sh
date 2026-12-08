@@ -225,6 +225,12 @@ EOF
   elif [ -z "$paths" ]; then
     fail "protected path: CLAUDE.md's Test paths line is empty"
   fi
+  risk_paths=
+  if [ -f scripts/check-risk.sh ] || [ -f .anchor/risk-policy.json ]; then
+    risk_paths="/.anchor/**
+/scripts/check-risk.sh
+/scripts/test_risk.py"
+  fi
   while IFS= read -r path; do
     [ -n "$path" ] || continue
     printf '%s\n' "$found" | grep -Fqx -e "ask Edit($path)" -e "deny Edit($path)" ||
@@ -235,8 +241,14 @@ EOF
 /scripts/check-starter.sh
 /scripts/run-checks.sh
 /scripts/test-check-starter.sh
+$risk_paths
 $paths
 EOF
+fi
+
+if [ -f .anchor/risk-policy.json ]; then
+  sh scripts/check-risk.sh --validate .anchor/risk-policy.json ||
+    fail "risk policy: validation failed"
 fi
 
 # 5. CLAUDE.md stays short.

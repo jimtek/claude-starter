@@ -23,6 +23,8 @@ jobs:
           scripts/check-starter.sh
       - name: Test the checker
         run: scripts/test-check-starter.sh
+      - name: Test the risk reporter
+        run: python3 scripts/test_risk.py
       - name: Test the token usage script
         run: python3 scripts/test_pr_usage.py
       - name: Lint the shell scripts

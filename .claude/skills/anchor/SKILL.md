@@ -65,6 +65,9 @@ For details on one action, add its name: /anchor help build
 ```
 
 ## While an action runs
+- For a proposed change, read the "Risk reports" section of docs/workflow.md.
+  Include its report at each existing approval stop and check the actual paths
+  before each commit. Keep the same approvals for all three risk levels.
 - "The arguments" in an action file are the ones above. "Blank" means there are
   none.
 - If the chat was compacted, read the action's file again before you go on.

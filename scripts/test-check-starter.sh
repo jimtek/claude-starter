@@ -24,7 +24,7 @@ fi
 fresh() {
   rm -rf "$copy" && mkdir -p "$copy/.claude" "$copy/tests" || return 1
   for p in README.md CLAUDE.md SPEC.md REVIEW.md .gitignore docs specs scripts \
-    tests/README.md .claude/settings.json .claude/skills .githooks; do
+    tests/README.md .anchor .claude/settings.json .claude/skills .githooks; do
     if [ -e "$p" ]; then cp -Rp "$p" "$copy/$p" || return 1; fi
   done
 }
@@ -193,6 +193,15 @@ run_case "CLAUDE.md is too long" "line limit:" \
 
 run_case "the interview guide is missing" "missing file: docs/interviews.md" \
   'rm -f docs/interviews.md'
+
+section "Risk policy"
+run_case "an older project without risk policy" pass 'rm -rf .anchor'
+run_case "invalid risk policy" "risk policy:" \
+  'mkdir -p .anchor && echo "{}" > .anchor/risk-policy.json'
+run_case "risk policy edits need permission" "Edit(/.anchor/**)" \
+  'mkdir -p .anchor && settings drop "Edit(/.anchor/**)"'
+run_case "risk reporter edits need permission" "Edit(/scripts/check-risk.sh)" \
+  'settings drop "Edit(/scripts/check-risk.sh)"'
 
 section "Git hook"
 run_case "the hook is missing" "missing file: .githooks/pre-commit" \

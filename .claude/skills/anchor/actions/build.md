@@ -51,7 +51,12 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
    "Test commit" in `tasks.md`. If that commit changes older tests, also list it
    under "Test fixes" with the reason. Leave `plan.md` and `tasks.md` for the
    commit in step 11.
-8. Implement until the tests pass. Don't edit the tests or test configuration.
+8. Implement until the tests pass. Follow a fitting project pattern. Before
+   adding an abstraction, dependency or option, name the current requirement
+   it serves. For a shared bug, trace each affected caller and verify the fix
+   through each affected path. Run the compatibility example from the plan
+   when one applies. Remove code this task made unused.
+   Don't edit the tests or test configuration.
    If a test seems wrong, stop and ask. If I agree, fix it, show it failing,
    commit it alone and list that commit under "Test fixes" with the reason.
 9. If a new test uses random data, timers or concurrency, run it 20 times: one

@@ -9,16 +9,20 @@ Approval: pending
 
 ## Test strategy
 The test level for each criterion, and anything that can't be tested
-automatically.
+automatically. Include the existing caller example below and its expected result
+when a public interface changes.
 
-## Saved data
-What happens to data that an older version saved, how a database change recovers
-if it stops partway, and the test for each. "None" if nothing saved changes.
+## Saved data and public interfaces
+Describe how older data is read, how an interrupted migration recovers and how
+to test both. For a changed CLI, API or config key, name affected callers and
+give an example of their current input and result. State what remains compatible
+or cite the criterion for migration. Write "None" when neither is affected.
 
 ## Risks
 
 ## Decisions
-Links to records in `docs/decisions/`.
+For a consequential choice, give the alternatives, reason and consequences.
+Link the accepted record in `docs/decisions/` after approval.
 
 ## Task sequences
 One Mermaid `sequenceDiagram` per task, under a heading such as

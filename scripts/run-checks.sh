@@ -7,6 +7,10 @@ cd "$(dirname "$0")/.." || exit 2
 
 failures=0
 check() {
+  if [ "$#" -ne 2 ] || [ -z "$2" ]; then
+    echo "$1 needs one quoted command" >&2
+    exit 2
+  fi
   echo "== $1: $2"
   sh -c "$2"
   code=$?
@@ -17,6 +21,7 @@ check() {
 check test '{{TEST_COMMAND}}'
 check lint '{{LINT_COMMAND}}'
 check build '{{BUILD_COMMAND}}'
+check smoke '{{SMOKE_COMMAND}}'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"

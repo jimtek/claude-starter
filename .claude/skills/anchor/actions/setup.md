@@ -26,7 +26,7 @@ Read `docs/interviews.md` and follow it. The parts are:
 | 1 | Project | project name, purpose, users |
 | 2 | Scope | scope, out of scope |
 | 3 | Goal and limits | current goal (a deadline as a date), constraints, stack, success criteria |
-| 4 | Checks | test, lint and build commands; where tests and test config live; whether GitHub runs the checks on each pull request (recommend yes) |
+| 4 | Checks | test, lint, build and entry-point smoke commands; where tests and test config live; whether GitHub runs the checks on each pull request (recommend yes) |
 | 5 | Protections and review | steps 2 to 9; no new interview topics |
 
 - In parts 1 to 3, if I say "later" to anything but the stack, write
@@ -56,6 +56,9 @@ Read `docs/interviews.md` and follow it. The parts are:
    at session start costs context in each session. For those I agree to, set
    `"enabledPlugins": {"name@marketplace": false}` in `.claude/settings.json`,
    which overrides my own settings for this project only. Never turn one on.
+   Suggest a stack-specific skill only when it serves a concrete task in the
+   planned work. Explain which task it helps and leave the choice to me. Skip
+   general workflow, test-first and review packs that duplicate Anchor.
 4. Set "Test paths:" in CLAUDE.md to the paths of the tests and test config,
    separated by commas, and propose matching `Edit(...)` ask rules. Change
    `.claude/settings.json` only after I agree to each change.
@@ -65,10 +68,22 @@ Read `docs/interviews.md` and follow it. The parts are:
    add one test that only proves it runs. Fill in `scripts/run-checks.sh`,
    deleting the line of any check that doesn't apply, and run it. Fix the setup
    until it passes.
+   Replace `{{SMOKE_COMMAND}}` with one quoted command on the existing line,
+   for example `check smoke 'python3 scripts/smoke.py'` for a Python project.
+   Exercise the real entry point as a user or consumer would. Check
+   an observable result, such as a CLI's output for a small fixture, an import
+   through a library's public API, or a response from a local service. A
+   multi-step check belongs in a project script called by that line. Create its
+   own starting state, return nonzero on failure, and clean up files and
+   processes even on failure. If nothing runs yet, delete the smoke line. The
+   first feature that introduces an entry point adds it as a task. If a check
+   needs a person or special hardware, put it in the feature's test strategy.
    Then prove that each check can fail. One at a time, add a temporary file with
    a mistake the check must catch, run `scripts/run-checks.sh`, see that check
    fail and delete the file: a failing test, a lint error and a build or type
-   error. If code runs in more than one place, such as a browser and a server,
+   error. For smoke, try a broken entry point or wrong result in a disposable
+   copy, then verify the working version passes. If code runs in more than one
+   place, such as a browser and a server,
    also use a name in each that exists only in the other. Fix any check that
    accepts a mistake, and show me a table of the results.
    If the stack saves data, prove that too, with the exact libraries and versions

@@ -80,7 +80,9 @@ answers to parts 3 and 4, ask for them again before step 5.
    If the team wants AI credit, remove `attribution` from `.claude/settings.json`,
    after I agree.
 6. List the Claude skills, hooks and permission rules in the team's repo. They
-   don't load from a second folder. Copy only what I choose, into the companion.
+   don't load from a second folder. Suggest a stack-specific skill only for a
+   concrete planned task. Skip skills that duplicate Anchor. Copy only what I
+   choose, into the companion.
 7. Make the changes to `.claude/settings.json` that I approved in part 4. Don't
    ask again.
    - Ask rules for the team's tests and test config. Write each as
@@ -90,13 +92,15 @@ answers to parts 3 and 4, ask for them again before step 5.
    - Deny rules for the merge commands of the team's Git host. The starter
      already denies `gh pr merge`. Add ask rules for creating a PR on the team’s
      host, including its creation command with and without arguments.
-8. In `scripts/run-checks.sh`, change only the `cd` line and the three commands.
+8. In `scripts/run-checks.sh`, change only the `cd` line and the applicable check commands.
    In the `cd` line, replace only the `/..` after the closing parenthesis with
    `/../<Code repo path>`, and leave the rest of the line as it is. For
    `../acme-api`, that part becomes `/../../acme-api`.
-   Use the commands I approved in part 4. Delete the line of a check that CI
-   doesn't have. Ask me before you install anything I didn't approve. Run the
-   script, then `git -C <path> status --short`, and tell me if the run left new
+   Use the commands I approved in part 4. Drop test, lint or build lines
+   without a matching CI command. For smoke, use an existing team command
+   that exercises the entry point locally and checks its result. Drop the
+   smoke line if the team has no such command. Ask me before installing
+   anything I didn't approve. Run the script, then `git -C <path> status --short`, and tell me if the run left new
    files. If something new fails, propose a narrower command
    that uses the tool's own options. Write what any narrower command leaves out
    under "Known failures" in `docs/adopted-repo.md`, or "None". Don't add
@@ -131,7 +135,8 @@ answers to parts 3 and 4, ask for them again before step 5.
   writing each answer at once: keep them in the chat.
 - In parts 1 to 3, if I say "later", write "To be decided" and don't ask again
   in this run.
-- Before part 4, pick only the test, lint and build commands from CI. Show me
+- Before part 4, pick the test, lint and build commands from CI and look for an
+  existing local smoke command in the team's scripts or CI. Show me
   those exact commands and the install they need, in one question. Run them once,
   only after I say yes. Never run a CI command that deploys, publishes, releases,
   or changes a database or service outside this computer. If a test needs such a

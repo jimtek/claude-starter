@@ -90,6 +90,14 @@ not check. If this is round 3 or later and there are
 still Important findings, say what they have in common and suggest a change of
 approach, not more separate fixes.
 
+Compare the actual diff with the high-risk areas in REVIEW.md and the rules or
+effects in the task's approval record, if available. When the change affects
+authentication, permissions, private data or handling of untrusted input,
+recommend `/anchor security-review <target>` with the actual file or component
+and the reason. Keep the findings, review line and normal next step. A high
+risk rating alone or a copy edit in a sensitive file does not warrant this
+recommendation. Leave starting the security review to the user.
+
 End with the line to add under "Reviews" in `tasks.md`, using today's date and
 the current commit:
 

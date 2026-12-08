@@ -24,6 +24,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the
    draft to match the spec. Leave "Task sequences" as it is: `/anchor build` fills
    it in.
+   - If this feature creates the project's first runnable entry point and the
+     runner lacks a smoke check, plan a task to exercise it in the runner. In
+     a companion, use an existing team smoke command when available. For checks
+     that need a person or special hardware, record the steps and expected
+     observation under "Test strategy".
    - Check saved data and public interfaces the change affects. For each changed
      interface, identify its callers and give an example of an existing call and
      result. Say what stays compatible or which approved criterion authorizes

@@ -28,19 +28,23 @@ do
   [ -f "$f" ] || fail "missing file: $f"
 done
 # Each /anchor action has instructions, a line in the menu and detailed help.
-for pair in setup/kickoff brief/spec chart/feature-plan build/test-first \
-  test/test-feature review/spec-review security/security-review \
-  explain/explain-me log/lesson-learned retro/debrief handoff/relay \
-  pr/open-pr release/create-release help/-h
+for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build \
+  test-feature/test spec-review/review security-review/security \
+  explain/explain-me lesson-learned/log retro/debrief handoff/relay \
+  open-pr/pr create-release/release help/-h
 do
   action=${pair%/*} alias=${pair#*/}
   grep -q "^    $action  *\/ $alias " .claude/skills/anchor/SKILL.md 2>/dev/null ||
     fail "anchor menu: no line for $action / $alias"
-  [ "$action" != help ] || continue
-  f=.claude/skills/anchor/actions/$action.md
-  [ -f "$f" ] || fail "missing file: $f"
   grep -qx "## $action / $alias" .claude/skills/anchor/help.md 2>/dev/null ||
     fail "anchor help: no section for $action / $alias"
+  [ "$action" != help ] || continue
+  dir=.claude/skills/anchor/actions
+  if [ -f "$dir/$action.md" ] && [ -f "$dir/$alias.md" ]; then
+    fail "anchor action: ambiguous instructions for $action / $alias"
+  elif [ ! -f "$dir/$action.md" ] && [ ! -f "$dir/$alias.md" ]; then
+    fail "anchor action: no instructions for $action / $alias"
+  fi
 done
 for f in scripts/run-checks.sh .githooks/pre-commit; do
   if [ -f "$f" ] && [ ! -x "$f" ]; then fail "not executable: $f"; fi

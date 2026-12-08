@@ -352,21 +352,22 @@ if [ "$typed" = anchor ]; then
 else
   fail_case "/anchor is the only command a user can type" anchor "$(echo "$typed" | tr '\n' ' ')"
 fi
-for pair in setup/kickoff brief/spec chart/feature-plan build/test-first \
-  test/test-feature review/spec-review security/security-review \
-  explain/explain-me log/lesson-learned retro/debrief handoff/relay \
-  pr/open-pr release/create-release; do
-  action=${pair%/*}
-  run_case "$action has no instructions" \
-    "missing file: .claude/skills/anchor/actions/$action.md" \
-    "rm -f .claude/skills/anchor/actions/$action.md"
-  run_case "$pair isn't in the menu" "anchor menu: no line for $action / ${pair#*/}" \
+for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build \
+  test-feature/test spec-review/review security-review/security \
+  explain/explain-me lesson-learned/log retro/debrief handoff/relay \
+  open-pr/pr create-release/release help/-h; do
+  action=${pair%/*} alias=${pair#*/}
+  run_case "$pair isn't in the menu" "anchor menu: no line for $action / $alias" \
     "edit .claude/skills/anchor/SKILL.md '/^    $action  *\/ /d'"
-  run_case "$pair has no detailed help" "anchor help: no section for $action / ${pair#*/}" \
+  run_case "$pair has no detailed help" "anchor help: no section for $action / $alias" \
     "edit .claude/skills/anchor/help.md '/^## $action \/ /d'"
 done
-run_case "the menu doesn't list help" "anchor menu: no line for help / -h" \
-  'edit .claude/skills/anchor/SKILL.md "/^    help  *\/ /d"'
+for handler in setup brief chart build test review security explain log retro handoff pr release; do
+  run_case "$handler has no instructions" "anchor action: no instructions" \
+    "rm -f .claude/skills/anchor/actions/$handler.md"
+done
+run_case "two files could handle open-pr" "anchor action: ambiguous instructions for open-pr / pr" \
+  'touch .claude/skills/anchor/actions/open-pr.md'
 run_case "the detailed help is missing" "missing file: .claude/skills/anchor/help.md" \
   'rm -f .claude/skills/anchor/help.md'
 run_case "the diagram rules are missing" "missing file: .claude/skills/anchor/diagrams.md" \

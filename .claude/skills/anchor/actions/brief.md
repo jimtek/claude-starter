@@ -14,7 +14,10 @@ this action asks for approval or directs a stop for review of a draft or tests.
      step and ask me to approve. After I say yes, do its approval step. After
      the one in `setup.md`, stop: its pull request must be merged first. After
      the one in `adopt.md`, go on.
-2. If the argument names a folder in `specs/`, continue that spec. If its
+2. If the argument names an existing feature in `specs/`, continue it.
+   For a named merged feature absent locally, check the default branch first. For a
+   different existing feature, follow “Switching features for a fix” in
+   docs/workflow.md before editing files. Work in the selected checkout. If its
    `spec.md` is approved, first set it, `plan.md` and `tasks.md` back to
    `draft`. Show me what's there and go to step 4. Otherwise list the folder
    names in `specs/` to pick the next number, but don't open other features'

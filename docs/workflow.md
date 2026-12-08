@@ -20,6 +20,7 @@ Use these at any time. They aren't stages:
 
 | Command | Does |
 |---|---|
+| `/anchor diagnose [symptom or feature]` | investigates without editing and gives evidence or the next experiment |
 | `/anchor explain <target or question>` | draws a diagram and explains how something works; changes nothing |
 | `/anchor test-feature T2` | runs one task's, criterion's or spec's tests; changes nothing |
 | `/anchor security-review [target]` | reviews code or a proposed change for security risks; changes nothing |
@@ -47,6 +48,46 @@ Apply the scoped decision to the task and its tests. Write and show the failing
 tests first for a behavior change. If the change isn't covered by the
 spec, the spec is revised first. The task is done when the checks pass, like any
 other.
+
+## Switching features for a fix
+
+Diagnosis ends with a report. When the user next runs a planning command for a
+different existing feature, confirm its folder and whether the affected code
+has merged. Use the project's or team's actual default branch. Before changing
+anything, apply the workflow approval policy to the intended files and
+operations. Inspect branch, index, tracked and untracked changes in each
+involved checkout. If dirty, detached, or the branch or base is uncertain,
+stop and ask how to proceed. Preserve local work.
+
+- **Project.** For a merged feature, create a separate worktree on a new fix
+  branch from the updated default branch. Confirm the target spec exists
+  there. Keep the active checkout on its original branch with its own Current
+  work. Name both checkout paths. Work only in the fix checkout and set its
+  Spec, Task and Next to the target's actual state. For an unmerged feature,
+  use its identified feature checkout. On retry, reuse the verified fix
+  checkout. After the fix PR, resume in the original checkout at its saved
+  task. In a fresh session, use the worktree list and saved pointers to identify
+  the original checkout; ask if more than one fits. Keep the fix checkout
+  available for PR follow-up.
+- **Companion.** Keep the companion on its own main. For a merged feature,
+  choose a new team fix branch from the team's updated default branch using
+  team naming rules. For unmerged work, identify the existing team branch.
+  Before switching, save the paused Spec, Task and Next verbatim, the paused
+  team branch, target folder and target team branch under “Where things stand”
+  in the companion's handoff. Commit just that note in the companion. Preserve
+  other handoff content and its line limit. Keep this entry across handoffs
+  until restoration. Switch the team checkout, then set
+  and commit the target pointers in the companion. Keep all spec identifiers
+  and handoff details out of the team's commits and PR.
+- **Resume or restore.** Read the handoff, actual branches, pointers and
+  status of both repos before continuing an interrupted companion switch.
+  Complete only the missing steps for this same pair. An unrelated pause
+  record, unexpected branch or conflicting pointers needs a user decision.
+  Once the matching fix PR exists, offer to return. After the user agrees,
+  with clean checkouts, switch the team back to the saved branch and restore
+  the three saved pointers. Remove only this pause entry and commit the
+  companion changes together. Verify the branch and task before reporting
+  the next command. A retry after restoration has nothing to switch.
 
 ## Reviews
 - What was reviewed must be what gets merged. If behavior, tests or configuration
@@ -218,14 +259,14 @@ rules override the other files. What each command writes:
 | Command | In the companion | In the team's repo |
 |---|---|---|
 | `/anchor setup <path>` | `SPEC.md`, `REVIEW.md`, CLAUDE.md, `docs/adopted-repo.md`, `scripts/run-checks.sh`, `.claude/settings.json` (permission rules) | nothing, except what its own checks write and what an install you approved writes |
-| `/anchor spec-feature` | `specs/NNN-name/spec.md`, and "Current work" in CLAUDE.md | nothing |
-| `/anchor plan-feature` | `plan.md`, `tasks.md`, and "Current work" in CLAUDE.md | nothing |
+| `/anchor spec-feature` | spec and current pointers; pause note when switching features | fix branch when switching features |
+| `/anchor plan-feature` | plan, tasks and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, in a commit after the code | the tests and the code, in separate commits, and a stub if the tests need one; the checks can write build output |
 | `/anchor spec-review` | append the reviewer’s line to `tasks.md` | read committed code in a clean checkout for a final review |
-| `/anchor open-pr` | approved review bookkeeping | publish the verified feature branch after approval |
+| `/anchor open-pr` | approved review bookkeeping and, on return, the saved pointers and handoff | publish the verified feature branch; return to the paused branch after consent |
 | `/anchor handoff` | `docs/handoff.md` | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |
-| `/anchor explain`, `/anchor security-review` | nothing | nothing |
+| `/anchor diagnose`, `/anchor explain`, `/anchor security-review` | nothing | nothing |
 | `/anchor retro` | `docs/lessons-learned.md`, `REVIEW.md` and CLAUDE.md, after you agree | nothing |
 
 - Commit specs and progress to the companion's `main`. The companion has no pull

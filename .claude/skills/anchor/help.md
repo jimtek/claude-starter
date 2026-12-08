@@ -40,9 +40,10 @@ Examples:
 Turn the current approved spec into `plan.md` and `tasks.md`, or add a task for a
 review finding. The project policy determines which approvals need you.
 
-    /anchor plan-feature [review finding]
+    /anchor plan-feature [existing spec folder] [finding]
 
-- `review finding` (optional): the problem to fix, in your own words or copied
+- `existing spec folder` (optional): select this feature. Defaults to the current one.
+- `finding` (optional): the problem to fix, in your own words or copied
   from the review. Needs no quotes.
   If omitted: plans the current spec, or continues its plan.
 
@@ -50,6 +51,7 @@ Examples:
 
     /anchor plan-feature
     /anchor plan-feature export drops the last row when a name has a comma
+    /anchor plan-feature 001-export-invoices AC2: one empty row produces two records
 
 ## build-feature / build
 Build one task. Claude draws the task's sequence, writes failing tests, and shows
@@ -65,6 +67,21 @@ the diagram against the code.
 Example:
 
     /anchor build-feature T2
+
+## diagnose / investigate
+Investigate a symptom or failed command and report the cause or next experiment.
+Uses the current feature unless you name another. With no known symptom, it asks
+what failed. It leaves the project and any companion or team checkout untouched.
+
+    /anchor diagnose [symptom, failed command or feature]
+
+Example:
+
+    /anchor investigate 001-export-invoices drops the last record for an empty field
+
+A confirmed criterion failure points to an existing task or a targeted
+`/anchor plan-feature` command. An unclear requirement points to
+`/anchor spec-feature`. Diagnosis stops after the report.
 
 ## test-feature / test
 Run only the tests of one task, criterion or spec, and show the result. Changes

@@ -1,8 +1,17 @@
-Finding: the arguments (blank unless I'm adding a task for a review finding).
+Accept an existing `NNN-name` feature folder as the first word, with or
+without the `specs/` prefix. Match a direct child of `specs/` containing
+`spec.md`. For merged work, also check the default branch if the folder is
+absent from this checkout. Use the remaining text verbatim as the finding.
+Otherwise use the current feature and the whole argument as the finding.
+Stop on an invalid explicit `specs/` path.
+For a different target or an interrupted switch, follow “Switching features
+for a fix” in docs/workflow.md before editing pointers or feature files. Use
+that checkout and folder throughout. If an unfinished task already covers the
+finding, select it, give its build command and stop.
 
 For local feature stages, apply “Workflow approvals” in docs/workflow.md wherever
 this action asks for approval or directs a stop for review of a draft or tests.
-1. Read the current `spec.md` (see "Spec:" in CLAUDE.md). If its Status is not
+1. Read the selected feature’s `spec.md`. If its Status is not
    `approved`: if it has gaps or open questions, stop and name
    `/anchor brief <folder>`. Otherwise show it and ask me to approve it. After I
    say yes, read `.claude/skills/anchor/actions/brief.md`, do its approval step and
@@ -12,11 +21,12 @@ this action asks for approval or directs a stop for review of a draft or tests.
    every action, even one without an example. If `plan.md` and `tasks.md` are both
    approved and there's no finding, say so and stop.
    For a finding, also:
-   - Add the review's line under "Reviews" in `tasks.md` if it isn't there.
+   - For a review finding, add the actual review line under "Reviews" if missing.
+     A diagnosis supplies reproduction evidence. Keep it with the task.
    - Search for every other place with the same problem, such as each similar
      action, and list them. One task fixes and tests them all.
-   - If that line says round 3 or later and has important findings, don't add
-     more separate fixes. Tell me what the findings so far have in common,
+   - If the review that produced this finding says round 3 or later and has
+     important findings, don't add more separate fixes. Tell me what the findings so far have in common,
      propose one change of approach and stop. Once I agree to it, plan that
      change as the finding.
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the

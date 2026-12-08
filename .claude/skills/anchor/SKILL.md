@@ -48,6 +48,7 @@ Usage: /anchor <action> [arguments]
 
   Build and verify
     build-feature   / build       Write failing tests, pause for review, then implement.
+    diagnose        / investigate Trace a symptom to its cause or the next experiment.
     test-feature    / test        Run tests for a task, criterion, or spec.
     spec-review     / review      Check work against the spec for bugs and gaps.
     security-review / security    Review code or changes for security risks.

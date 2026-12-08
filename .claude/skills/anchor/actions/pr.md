@@ -61,5 +61,8 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    pending, expected checks not reported, or passed. When CI was deliberately
    disabled, report “CI not configured” and the local result separately. On
    another host use its equivalent evidence, or report what is unavailable.
-   Give the PR link. After the user merges, the next step is `/anchor retro`
+   Give the PR link. For a fix that paused another feature, follow “Switching
+   features for a fix” in docs/workflow.md to offer a return to the saved
+   work. Keep the PR result and any outstanding CI visible. After the user
+   merges, the fix's next step is `/anchor retro`
    on a new branch from the updated default branch.

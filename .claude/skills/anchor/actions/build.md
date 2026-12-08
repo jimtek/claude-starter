@@ -6,7 +6,9 @@ Read `.claude/skills/anchor/diagrams.md` before you draw, save or check the task
 sequence.
 
 Run `scripts/run-checks.sh` exactly as written, never piped or redirected, and
-judge it by its exit code.
+judge it by its exit code. When a failed check has no known cause, report the
+failure and offer `/anchor diagnose <failed check and symptom>` with the real
+command and observation.
 
 ## Start
 1. If `tasks.md` isn't `approved`: if `spec.md` or `plan.md` isn't approved, or

@@ -34,8 +34,8 @@ Start with my request. Continue approved local stages under “Workflow approval
 - A task is done only when `scripts/run-checks.sh` exits 0.
 
 ## What to read
-- For feature work, read only the current spec folder and work only on the
-  current task. Don't open other features' specs.
+- For feature work, read the current spec folder or the one I explicitly target.
+  Work only on the selected task.
 - Only when needed: SPEC.md (purpose, scope), docs/workflow.md (full process),
   docs/lessons-learned.md (before planning), docs/decisions/ (before changing
   a design choice), docs/permissions.md (before changing permission rules).

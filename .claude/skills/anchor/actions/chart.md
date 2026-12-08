@@ -28,8 +28,10 @@ this action asks for approval or directs a stop for review of a draft or tests.
      interface, identify its callers and give an example of an existing call and
      result. Say what stays compatible or which approved criterion authorizes
      migration. If the spec leaves the outcome open, return to brief. Carry the
-     example and expected result into the test strategy, with a manual check
-     when automation is impractical.
+     example and expected result into the test strategy. Reuse a regression
+     check when one exists. If a new test covers behavior that already works,
+     plan it as tests-only under build's existing rules. Keep a failing test
+     for the changed behavior. Use a manual check when automation is impractical.
    - For a choice that constrains other callers or would be costly to reverse,
      show the alternatives, chosen approach, reason and consequences under
      "Decisions". Link an accepted record if it already covers the choice.

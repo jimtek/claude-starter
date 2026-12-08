@@ -14,14 +14,13 @@ this action asks for approval or directs a stop for review of a draft or tests.
      step and ask me to approve. After I say yes, do its approval step. After
      the one in `setup.md`, stop: its pull request must be merged first. After
      the one in `adopt.md`, go on.
-2. If the argument names an existing feature in `specs/`, continue it.
-   For a named merged feature absent locally, check the default branch first. For a
-   different existing feature, follow “Switching features for a fix” in
-   docs/workflow.md before editing files. Work in the selected checkout. If its
-   `spec.md` is approved, first set it, `plan.md` and `tasks.md` back to
-   `draft`. Show me what's there and go to step 4. Otherwise list the folder
-   names in `specs/` to pick the next number, but don't open other features'
-   specs.
+2. If the argument identifies an existing feature folder, continue that spec.
+   A named merged feature may exist only on the default branch. For a
+   different target, follow “Switching features for a fix” in docs/workflow.md
+   before editing. In the selected checkout, return an approved spec and its
+   plan and tasks to draft. Show the existing spec and go to step 4.
+   For a new feature, list the folder names in `specs/` to pick the next
+   number without opening other features' specs.
 3. Copy `specs/_template/` to `specs/NNN-short-name/`.
 4. Set "Spec:" under "Current work" in CLAUDE.md to that folder, and "Task:" to
    none.

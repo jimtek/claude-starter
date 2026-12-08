@@ -6,8 +6,7 @@ Otherwise use the current feature and the whole argument as the finding.
 Stop on an invalid explicit `specs/` path.
 For a different target or an interrupted switch, follow “Switching features
 for a fix” in docs/workflow.md before editing pointers or feature files. Use
-that checkout and folder throughout. If an unfinished task already covers the
-finding, select it, give its build command and stop.
+that checkout and folder throughout.
 
 For local feature stages, apply “Workflow approvals” in docs/workflow.md wherever
 this action asks for approval or directs a stop for review of a draft or tests.
@@ -20,6 +19,8 @@ this action asks for approval or directs a stop for review of a draft or tests.
    it with `/anchor brief <folder>`. The rule under "When things go wrong" covers
    every action, even one without an example. If `plan.md` and `tasks.md` are both
    approved and there's no finding, say so and stop.
+   If the plan and tasks are approved and an unfinished task already covers
+   this finding, name its exact build command and stop. Otherwise continue.
    For a finding, also:
    - For a review finding, add the actual review line under "Reviews" if missing.
      A diagnosis supplies reproduction evidence. Keep it with the task.

@@ -115,6 +115,15 @@ def check_delta(repo, reviewed, feature=None, additions=None):
             prefix, prior, tail = split_reviews(old)
             if split_reviews(new) != (prefix, prior + additions, tail):
                 raise ValueError("task or prior review evidence changed since review")
+            # The final diff alone cannot distinguish an appended result from
+            # a result that was committed and later rewritten.
+            commits = git(repo, "rev-list", "--ancestry-path", "--full-history",
+                          reviewed + "..HEAD", "--", path).decode().splitlines()
+            final_lines = prior + additions
+            for commit in commits:
+                _, saved, _ = split_reviews(git(repo, "show", commit + ":" + path).decode())
+                if saved[:len(prior)] != prior or saved != final_lines[:len(saved)]:
+                    raise ValueError("committed review evidence changed since review")
 
 
 def clean(repo):

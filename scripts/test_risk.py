@@ -137,6 +137,53 @@ class RiskReportTests(unittest.TestCase):
         data = self.decision("manual", "--effect", "copy")
         self.assertIs(data["requireHighRiskTestApproval"], True)
 
+    def test_explicit_high_rule_protects_pointer(self):
+        self.policy["rules"].append({"name": "always-ask", "repo": "project",
+                                     "risk": "high", "paths": ["CLAUDE.md"]})
+        self.configure_approvals()
+        pointer = self.repo / "CLAUDE.md"
+        pointer.write_text(pointer.read_text().replace("Task: T1", "Task: T2"))
+        self.decision("manual", "--effect", "copy")
+
+    def test_medium_requires_real_approved_criterion(self):
+        self.configure_approvals()
+        self.decision("manual", "--effect", "internal behavior", "--criterion", "001-AC10",
+                      "--focused-test", "test_sort", "--planned", "src/parser/sort.py")
+
+    def test_rewriting_existing_test_hash_requires_approval(self):
+        self.configure_approvals()
+        tasks = "specs/001-example/tasks.md"
+        original = "Status: approved\n\n## T1: Sort\n- Test commit: 1234567\n- Done: no\n"
+        self.write(tasks, original)
+        self.commit("Record a test commit")
+        self.start = self.git("rev-parse", "HEAD").strip()
+        self.write(tasks, original.replace("1234567", "7654321"))
+        self.decision("manual", "--feature", "specs/001-example", "--task", "T1",
+                      "--effect", "copy")
+
+    def test_missing_workflow_setting_preserves_manual_stages(self):
+        self.policy["effects"] = {"copy": "low"}
+        self.write(".anchor/risk-policy.json", json.dumps(self.policy))
+        self.commit("Legacy policy")
+        self.start = self.git("rev-parse", "HEAD").strip()
+        self.decision("manual", "--planned", "guide/start.md", "--effect", "copy")
+
+    def test_only_exact_review_append_can_advance(self):
+        self.configure_approvals()
+        path = "specs/001-example/tasks.md"
+        prior = "- 2026-01-01, T1, round 1, at 1234567: 1 important"
+        line = "- 2026-01-02, T1, round 2, at abcdef0: nothing to fix"
+        previous = "# Tasks\nStatus: approved\n\n## Reviews\n" + prior + "\n\n## Later\n"
+        self.write(path, previous)
+        self.commit("Save previous review")
+        self.start = self.git("rev-parse", "HEAD").strip()
+        args = ("--effect", "copy", "--feature", "specs/001-example", "--review-line", line)
+        updated = previous.replace(prior, prior + "\n" + line)
+        self.write(path, updated)
+        self.decision("automatic", *args)
+        self.write(path, updated.replace("1 important", "nothing to fix"))
+        self.decision("manual", *args)
+
     def test_preview_new_paths_preserves_index(self):
         self.write("guide/staged.md", "Staged\n")
         self.git("add", "guide/staged.md")

@@ -17,6 +17,7 @@ check() {
 check test '{{TEST_COMMAND}}'
 check lint '{{LINT_COMMAND}}'
 check build '{{BUILD_COMMAND}}'
+check smoke '{{SMOKE_COMMAND}}'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"

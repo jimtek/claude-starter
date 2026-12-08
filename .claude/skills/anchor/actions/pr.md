@@ -22,7 +22,9 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    `- Accepted <code hash> round <round> I1: <finding and user's reason>`.
    Never interpret approval to publish as acceptance of a finding.
 3. Draft the PR from the actual changes. Include reading order, local test
-   evidence, manual checks and omissions, risk and rollback limits. In a
+   evidence, risk and rollback limits. In Testing, list each manual check
+   from the plan's Test strategy. Give its observed result for this candidate,
+   or mark it pending and say what remains to be checked. In a
    companion keep private paths, spec IDs and companion review history out of
    the team PR. Show the destination, base, source branch, body, and the exact
    bookkeeping diff to commit. Ask once for approval to commit that diff,

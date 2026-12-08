@@ -62,8 +62,9 @@ other.
   covers only what changed since the last one. If round 3 still has important
   findings, stop fixing them one by one and look for their common cause.
 - A review also compares the diagrams with the spec and the code.
-- `/anchor security-review` is a separate review. Use it when a change touches logins,
-  permissions, private data or input from outside.
+- For changes to logins, permissions, private data or untrusted input, the
+  reviewer recommends `/anchor security-review` with the affected target.
+  The user starts it. The ordinary review still reports its findings and next step.
 - Nits are optional. Fixing them all leads to more commits and more rounds.
 
 ## Feature pull requests
@@ -145,6 +146,13 @@ or type your answer under "Other". Details: `docs/interviews.md`.
 - `scripts/run-checks.sh` runs every check. A task starts only from passing
   checks and is done only when the script exits 0. Run it unpiped, since a pipe
   can hide the exit code; its last line is the result.
+- Setup adds a smoke check for the real entry point when one exists. Otherwise
+  the first feature that adds an entry point plans the check. A companion
+  uses an existing team smoke command when available. A failing smoke check
+  fails the runner even when unit tests pass.
+- Record checks that need a person or special hardware under "Test strategy"
+  in the feature plan. The PR's Testing section gives their observed results
+  for the candidate or marks them pending.
 
 ## Commits
 Nothing is committed to `main` directly: work happens on a branch and reaches

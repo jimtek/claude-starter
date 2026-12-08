@@ -1,6 +1,7 @@
 # NNN: {{FEATURE_NAME}}
 
 Status: draft
+Approval: pending
 
 ## Problem
 Who needs what, and why. Two or three lines.

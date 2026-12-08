@@ -1,9 +1,12 @@
 {
   "version": 1,
+  "workflowApprovals": true,
+  "requireHighRiskTestApproval": false,
   "rules": [
     {"name": "user-guide", "repo": "all", "paths": ["docs/user-guide/**/*.md"], "risk": "low"},
     {"name": "application-code", "repo": "all", "paths": ["src/**"], "risk": "medium"},
-    {"name": "project-controls", "repo": "all", "paths": [".anchor/**", ".claude/**", ".agents/**", ".githooks/**", ".github/**", "scripts/**", "specs/**", "**/CLAUDE.md", "**/AGENTS.md", "REVIEW.md"], "risk": "high"}
+    {"name": "feature-tests", "repo": "all", "paths": ["tests/**/test_*.py", "tests/**/*.test.*", "tests/**/*_test.go"], "risk": "medium"},
+    {"name": "project-controls", "repo": "all", "paths": [".anchor/**", ".claude/**", ".agents/**", ".githooks/**", ".github/**", "scripts/**", "specs/_template/**", "*/**/CLAUDE.md", "**/AGENTS.md", "REVIEW.md"], "risk": "high"}
   ],
   "effects": {
     "prose correction": "low",

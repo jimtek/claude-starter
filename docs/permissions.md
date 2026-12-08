@@ -146,5 +146,7 @@ run with `claude -p` can run the checks. If it can't, pass
 For protection enforced by the operating system, look into Claude Code
 sandboxing.
 
-The report-only classifier reads its policy and evaluator from a trusted commit.
+Workflow approval uses the policy and evaluator from a trusted commit. A workflow
+approval can authorize a local stage. Claude Code can still prompt for a test edit
+or shell command according to the permissions of the session.
 Changes to `.anchor/`, `scripts/check-risk.sh` and its tests require permission.

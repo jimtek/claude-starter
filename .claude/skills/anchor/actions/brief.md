@@ -1,5 +1,7 @@
 Feature: the arguments.
 
+For local feature stages, apply “Workflow approvals” in docs/workflow.md wherever
+this action asks for approval or directs a stop for review of a draft or tests.
 1. Read SPEC.md. If its Status isn't `approved`, read a file in
    `.claude/skills/anchor/actions/`: `adopt.md` if `docs/adopted-repo.md` exists or
    "Next:" in CLAUDE.md is `/anchor setup` with a path, otherwise `setup.md`. Check
@@ -65,7 +67,6 @@ Feature: the arguments.
    Read `.claude/skills/anchor/diagrams.md`. If a sequence helps explain the
    behavior, draw it under "Sequence", otherwise write "None". When you revise a
    spec, correct its sequence to match the criteria.
-7. Show me the spec, with its sequence as `diagrams.md` says, and stop. Don't
-   plan or code.
-8. After I approve, set `Status: approved` and commit. Tell me the next step is
+7. Show the spec and its sequence. Resolve outstanding questions before approval.
+8. With a valid decision for this scope, set `Status: approved` and commit. Tell me the next step is
    `/anchor chart`.

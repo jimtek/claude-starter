@@ -1,6 +1,7 @@
 # NNN: tasks
 
 Status: draft
+Approval: pending
 
 Each task's implementation is one small commit that can be reverted on its own.
 

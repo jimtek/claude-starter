@@ -100,3 +100,7 @@ Read `docs/interviews.md` and follow it. The parts are:
    fails, show me why and fix the setup. Once it passes, give me the link and tell
    me the next step is to merge the PR on GitHub, then run
    `/anchor brief <first feature>` on a new branch from `main`.
+
+At setup handoff, explain the project’s workflow approval settings, medium-risk
+evidence and high-risk stops. Name any host or team permissions that can still
+prompt for a test edit, Git command or check. Keep those permissions in force.

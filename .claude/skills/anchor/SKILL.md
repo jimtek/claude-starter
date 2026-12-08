@@ -65,12 +65,11 @@ For details on one action, add its name: /anchor help build
 ```
 
 ## While an action runs
-- For a proposed change, read the "Risk reports" section of docs/workflow.md.
-  Include its report at each existing approval stop and check the actual paths
-  before each commit. Keep the same approvals for all three risk levels.
+- For a proposed change, read “Workflow approvals” in docs/workflow.md.
+  Apply it before acting, at each local approval step and before committing.
 - "The arguments" in an action file are the ones above. "Blank" means there are
   none.
 - If the chat was compacted, read the action's file again before you go on.
 - When you name a next step, write the exact command, such as `/anchor build T2`.
-  Use the real task, folder or finding if you know it. Never start the next
-  action yourself.
+  Use the real task, folder or finding if you know it.
+  Continue brief, chart and one build task within the authorized scope by reading the next action file. Stop at review or a decision that needs me.

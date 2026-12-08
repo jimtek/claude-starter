@@ -1,5 +1,7 @@
 Task: the arguments (if blank, use "Task:" in CLAUDE.md). Do one task only.
 
+For local feature stages, apply “Workflow approvals” in docs/workflow.md wherever
+this action asks for approval or directs a stop for review of a draft or tests.
 Read `.claude/skills/anchor/diagrams.md` before you draw, save or check the task's
 sequence.
 
@@ -20,6 +22,12 @@ judge it by its exit code.
 3. Run `scripts/run-checks.sh`. If it fails, stop: a task starts from passing
    checks.
 
+For a documentation-only correction, record the old text and location, apply the
+approval decision, edit it and verify the result in context. Inspect the diff,
+run all checks and complete the task under step 11. In approved tasks.md change
+only the existing Done field for this correction. Record proof in the commit message;
+a documentation-only task needs no failing test or sequence.
+
 If the task has no criteria (setup) or only adds tests for code that already
 works, there's nothing to fail first. Follow "Tasks without a failing test".
 
@@ -34,10 +42,10 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
    return a value. If a test already passes, say so and ask.
 6. Save the task's sequence in `plan.md`, labeled "Proposed behavior". Draw it
    from the criteria and the plan. If the task already has one there, update it.
-   Then show me the failing tests, any stub and the sequence together, and stop for
-   one review of them all. Don't implement.
+   Then show the failing tests, any stub and the sequence together. Apply the
+   scoped decision and the policy’s high-risk test approval setting before step 7.
 
-## Green, after I approve
+## Green, after approval
 7. Commit any stub alone (`NNN T1: add stub for ...`), then the tests alone
    (`NNN T1: add failing tests for ...`). Record the tests' commit hash under
    "Test commit" in `tasks.md`. If that commit changes older tests, also list it
@@ -69,7 +77,7 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
     `/anchor build` with the next task, such as `/anchor build T2`.
 
 ## Tasks without a failing test
-Both kinds stop for my approval once. Save the sequence as in step 6 and show it
+Apply the scoped decision to the proof. Save the sequence as in step 6 and show it
 then. For a setup task, draw what happens when the proof runs.
 - **Setup:** before changing anything else, tell me what you'll run to prove it works
   and what it shows now. For a new check, that's an example of bad code it must

@@ -21,8 +21,8 @@ Examples:
 
 ## brief / spec
 Write, continue or revise a feature spec. When the same situation could have
-two outcomes under the draft, Claude asks which you expect. It then shows
-the spec for approval.
+two outcomes under the draft, Claude asks which you expect. It then applies the project’s
+workflow approval policy to the spec.
 
     /anchor brief [feature or spec folder]
 
@@ -38,7 +38,7 @@ Examples:
 
 ## chart / feature-plan
 Turn the current approved spec into `plan.md` and `tasks.md`, or add a task for a
-review finding. Claude waits for your approval of each file.
+review finding. The project policy determines which approvals need you.
 
     /anchor chart [review finding]
 
@@ -52,8 +52,8 @@ Examples:
     /anchor chart export drops the last row when a name has a comma
 
 ## build / test-first
-Build one task. Claude draws the task's sequence, writes failing tests, and stops
-for your review of both. After you approve, it implements the task, then checks
+Build one task. Claude draws the task's sequence, writes failing tests, and shows
+the evidence. After workflow approval, it implements the task, then checks
 the diagram against the code.
 
     /anchor build [task]

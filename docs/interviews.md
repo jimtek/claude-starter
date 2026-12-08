@@ -44,6 +44,8 @@ If the dialog isn't available, ask in the chat.
 Ask a follow-up only if the answer would change what you write.
 
 ## What counts as an answer
+- For an eligible feature request, use facts I already supplied in the request,
+  approved criteria or earlier answers. Ask only about unresolved outcomes.
 - Record only what I type or pick. If an answer is empty or doesn't answer the
   question, ask again. Never fill it in yourself.
 - Offer no examples, suggestions, defaults or choices unless I ask. The options

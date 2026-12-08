@@ -89,6 +89,13 @@ class CandidateTests(unittest.TestCase):
         commit(self.repo)
         self.verify(False)
 
+    def test_rewriting_committed_final_result_requires_another_review(self):
+        self.record(summary="1 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit")
+        self.tasks.write_text(self.tasks.read_text().replace(
+            "1 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit", "nothing to fix"))
+        commit(self.repo)
+        self.assertIn("review evidence changed", self.verify(False).stderr)
+
     def test_unmet_criterion_blocks(self):
         self.record(summary="1 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit")
         self.verify(False)

@@ -37,6 +37,12 @@ Feature: the arguments.
    part 4, summarize what you have and ask what's wrong or missing. If I name
    something, go back to its part.
 
+   In part 2, check what each project term means. Reuse the project glossary
+   if it defines the term. If two meanings would change what someone can do,
+   ask about one case where they differ. For example, if the payer and the
+   workspace administrator are different people, who counts as the “owner”?
+   Record the agreed meaning under “Behavior”. Use it in each affected criterion.
+
    In part 3, first list every action that saves, loads or deletes data, from
    part 2. Ask for one rule that covers them all in the cases under "When things
    go wrong" in `spec.md`, then ask only about actions that need a different one.
@@ -49,6 +55,13 @@ Feature: the arguments.
    rather than as more criteria. Give every action from part 3 its failure
    examples, not only the main one. Give content a quality criterion. No
    implementation detail, and no words like "fast" or "easy" without a measure.
+   Before showing the draft, start with “When things go wrong” and check the
+   criteria for a case where the same input permits two observable results.
+   Use the whole draft and my earlier answers to rule out either result.
+   If both still fit, reopen the relevant interview part. Name the criterion,
+   describe the case and both results, and ask which behavior I expect.
+   Record my answer in the affected criteria and examples. If I defer, use
+   “Open questions” as in step 5. When the expected result is clear, carry on.
    Read `.claude/skills/anchor/diagrams.md`. If a sequence helps explain the
    behavior, draw it under "Sequence", otherwise write "None". When you revise a
    spec, correct its sequence to match the criteria.

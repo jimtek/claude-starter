@@ -21,6 +21,7 @@ Use these at any time. They aren't stages:
 | Command | Does |
 |---|---|
 | `/anchor diagnose [symptom or feature]` | investigates without editing and gives evidence or the next experiment |
+| `/anchor feedback <comments or PR>` | checks each review claim and reports a verdict, evidence and next step |
 | `/anchor explain <target or question>` | draws a diagram and explains how something works; changes nothing |
 | `/anchor test-feature T2` | runs one task's, criterion's or spec's tests; changes nothing |
 | `/anchor security-review [target]` | reviews code or a proposed change for security risks; changes nothing |
@@ -107,6 +108,13 @@ stop and ask how to proceed. Preserve local work.
   reviewer recommends `/anchor security-review` with the affected target.
   The user starts it. The ordinary review still reports its findings and next step.
 - Nits are optional. Fixing them all leads to more commits and more rounds.
+
+For reviewer feedback, paste the comments after `/anchor feedback` or name a
+PR, for example `/anchor feedback #42`. The report checks the relevant commit
+and distinguishes confirmed findings, concerns already addressed, proposed
+behavior changes and claims that need more evidence. Use the suggested
+`/anchor diagnose` command to investigate an uncertain claim. Triage leaves
+the repositories and the review threads unchanged.
 
 ## Feature pull requests
 
@@ -266,7 +274,7 @@ rules override the other files. What each command writes:
 | `/anchor open-pr` | approved review bookkeeping and, on return, the saved pointers and handoff | publish the verified feature branch; return to the paused branch after consent |
 | `/anchor handoff` | `docs/handoff.md` | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |
-| `/anchor diagnose`, `/anchor explain`, `/anchor security-review` | nothing | nothing |
+| `/anchor diagnose`, `/anchor feedback`, `/anchor explain`, `/anchor security-review` | nothing | nothing |
 | `/anchor retro` | `docs/lessons-learned.md`, `REVIEW.md` and CLAUDE.md, after you agree | nothing |
 
 - Commit specs and progress to the companion's `main`. The companion has no pull

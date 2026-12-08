@@ -30,7 +30,7 @@ done
 # Each /anchor action has instructions, a line in the menu and detailed help.
 for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build \
   test-feature/test spec-review/review security-review/security \
-  diagnose/investigate explain/explain-me lesson-learned/log retro/debrief handoff/relay \
+  diagnose/investigate feedback/triage-feedback explain/explain-me lesson-learned/log retro/debrief handoff/relay \
   open-pr/pr create-release/release help/-h
 do
   action=${pair%/*} alias=${pair#*/}

@@ -42,29 +42,30 @@ below, complete and unchanged, in a code block.
 Usage: /anchor <action> [arguments]
 
   Set up and plan
-    setup           / kickoff     Set up the project and its checks.
-    spec-feature    / brief       Write, continue, or revise a feature spec.
-    plan-feature    / chart       Turn an approved spec into a plan and tasks.
+    setup           / kickoff         Set up the project and its checks.
+    spec-feature    / brief           Write, continue, or revise a feature spec.
+    plan-feature    / chart           Turn an approved spec into a plan and tasks.
 
   Build and verify
-    build-feature   / build       Write failing tests, pause for review, then implement.
-    diagnose        / investigate Trace a symptom to its cause or the next experiment.
-    test-feature    / test        Run tests for a task, criterion, or spec.
-    spec-review     / review      Check work against the spec for bugs and gaps.
-    security-review / security    Review code or changes for security risks.
+    build-feature   / build           Write failing tests, pause for review, then implement.
+    diagnose        / investigate     Trace a symptom to its cause or the next experiment.
+    test-feature    / test            Run tests for a task, criterion, or spec.
+    spec-review     / review          Check work against the spec for bugs and gaps.
+    security-review / security        Review code or changes for security risks.
 
   Understand and share
-    explain         / explain-me  Draw a diagram and explain how something works.
-    lesson-learned  / log         Record a lesson while it is fresh.
-    retro           / debrief     Reflect on recent work and capture lessons.
-    handoff         / relay       Save progress and next steps for another session.
+    feedback        / triage-feedback Check review comments against the code, spec and tests.
+    explain         / explain-me      Draw a diagram and explain how something works.
+    lesson-learned  / log             Record a lesson while it is fresh.
+    retro           / debrief         Reflect on recent work and capture lessons.
+    handoff         / relay           Save progress and next steps for another session.
 
   Ship
-    open-pr         / pr          Verify the reviewed commit and open or update its PR.
-    create-release  / release     Prepare a release and publish after approval.
+    open-pr         / pr              Verify the reviewed commit and open or update its PR.
+    create-release  / release         Prepare a release and publish after approval.
 
   Get help
-    help            / -h          List all actions or show help for one action.
+    help            / -h              List all actions or show help for one action.
 
 Run `/anchor help <action>` (or `-h`) for details on a specific action.
 ```

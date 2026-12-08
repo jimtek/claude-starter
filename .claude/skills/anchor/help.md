@@ -127,6 +127,22 @@ Examples:
     /anchor security-review src/auth/login.ts
     /anchor security-review let users reset a password with a link sent by email
 
+## feedback / triage-feedback
+Check each distinct review claim against the relevant revision, criteria and
+tests. Paste the comments or name a PR. With no input, Anchor asks which
+feedback to check. In a companion a PR number refers to the team's repo.
+
+    /anchor feedback <comments, PR number or PR URL>
+
+Examples:
+
+    /anchor feedback #42
+    /anchor triage-feedback The invoice total skips its last item.
+
+The local report gives a verdict, evidence and a next step for each claim.
+Uncertain claims point to `/anchor diagnose`. The action stops at the report.
+It leaves files, replies and thread status unchanged.
+
 ## explain / explain-me
 Draw a diagram and explain how something works now. Changes nothing.
 

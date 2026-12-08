@@ -79,7 +79,10 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
     set "Task:" in CLAUDE.md to the first task that isn't done, or none, and
     commit: `NNN T1: implement ...`, or `NNN T1: update sequence` if only the
     diagram changed. Show me the sequence if it changed since I approved it, and
-    say what changed. Stop. Name the next step: `/anchor review` when every task is
+    say what changed. If this was the last task and the feature has a user
+    interface, check its main flows in the running app with temporary data. If
+    you can't, give me the steps to check by hand. Tell me the results.
+    Stop. Name the next step: `/anchor review` when every task is
     done or 5 tasks are done since the last line under "Reviews", otherwise
     `/anchor build` with the next task, such as `/anchor build T2`.
 

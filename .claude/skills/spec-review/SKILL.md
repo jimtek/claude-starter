@@ -90,6 +90,10 @@ not check. If this is round 3 or later and there are
 still Important findings, say what they have in common and suggest a change of
 approach, not more separate fixes.
 
+For each Important finding, say how likely it is, whether it loses data and how
+the user recovers. Then give the owner three choices: fix it, change the approach
+or accept it as a known limit. Recommend one.
+
 Compare the actual diff with the high-risk areas in REVIEW.md and the rules or
 effects in the task's approval record, if available. When the change affects
 authentication, permissions, private data or handling of untrusted input,

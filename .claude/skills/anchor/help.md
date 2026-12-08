@@ -20,8 +20,9 @@ Examples:
     /anchor setup ../acme-api
 
 ## brief / spec
-Write, continue or revise a feature spec. Claude interviews you, then waits for
-your approval.
+Write, continue or revise a feature spec. When the same situation could have
+two outcomes under the draft, Claude asks which you expect. It then shows
+the spec for approval.
 
     /anchor brief [feature or spec folder]
 

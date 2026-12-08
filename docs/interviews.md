@@ -48,7 +48,10 @@ Ask a follow-up only if the answer would change what you write.
   question, ask again. Never fill it in yourself.
 - Offer no examples, suggestions, defaults or choices unless I ask. The options
   under "Asking" are the exception, and so are the options of setup questions,
-  which may suggest answers. If I ask, give a few and let me answer.
+  which may suggest answers. During `/anchor brief`, you may describe one
+  concrete case and two outcomes my words allow. Explain both neutrally in
+  the question and let me supply the answer. Skip it if I already settled it.
+  If I ask for examples or suggestions, give a few and let me answer.
 - On technical questions, such as the stack, a command, a limit, a format or an
   error response, I may answer "choose for me". Propose one answer with a
   one-line reason, and record it only after I say yes.

@@ -1,3 +1,0 @@
-# Starter upgrade design
-
-Approved for delivery 9. Add the user-invoked upgrade action and alias, a bootstrap for older installations and a manual fallback. Recover the common baseline from history or a recorded source and commit. Pin the incoming commit. Keep the installed approval policy in control of the entire preview, including cleanly merged protected paths. Projects apply a verified tree on an upgrade branch. Companions follow their own commit rules and retain upstream ancestry in a merge commit. Preserve local settings, skills, checks and project records. Record the new baseline in the same commit as the verified upgrade.

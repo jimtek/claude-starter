@@ -79,15 +79,15 @@ ln -s ../../.claude/skills/anchor .agents/skills/anchor
 ln -s ../../.claude/skills/spec-review .agents/skills/spec-review
 ```
 
-The `review` action currently uses Claude Code's `Skill` tool to
+The `spec-review` action currently uses Claude Code's `Skill` tool to
 start `spec-review`.
 
 ## Workflow
 `/anchor` is the only command to learn. Type `/anchor help` to see every action, or
-`/anchor help build` for one action's details and examples.
+`/anchor help build-feature` for one action's details and examples.
 
-`/anchor brief` → `/anchor chart` → `/anchor build` (once per task) →
-`/anchor review` (every 5 tasks, and at the end) → `/anchor pr` → merge → `/anchor retro`
+`/anchor spec-feature` → `/anchor plan-feature` → `/anchor build-feature` (once per task) →
+`/anchor spec-review` (every 5 tasks, and at the end) → `/anchor open-pr` → merge → `/anchor retro`
 
 Local stages follow the project’s risk policy. Eligible low- and medium-risk
 work can advance automatically. High-risk work waits for your approval. The
@@ -96,21 +96,22 @@ a new session. Details: [docs/workflow.md](docs/workflow.md).
 
 Use these at any time:
 - `/anchor explain how the pre-commit checks work` draws a diagram and explains it.
-- `/anchor test T2` runs only one task's tests.
-- `/anchor pr` verifies the reviewed commit and opens or updates its PR after approval.
-- `/anchor security` reviews your uncommitted changes for security risks.
-- `/anchor log <lesson>` records one lesson while it's fresh.
+- `/anchor test-feature T2` runs only one task's tests.
+- `/anchor open-pr` verifies the reviewed commit and opens or updates its PR after approval.
+- `/anchor security-review` reviews your uncommitted changes for security risks.
+- `/anchor lesson-learned <lesson>` records one lesson while it's fresh.
 - `/anchor handoff` saves where you are before you stop partway, so the next session
   can pick up.
-- `/anchor release v1.0.0`, on `main`, publishes a version on GitHub after you
+- `/anchor create-release v1.0.0`, on `main`, publishes a version on GitHub after you
   approve it.
 
-`/anchor build` also draws what each task does, as a Mermaid diagram in `plan.md`.
+`/anchor build-feature` also draws what each task does, as a Mermaid diagram in `plan.md`.
 You review it with the failing tests. See
 [docs/workflow.md](docs/workflow.md#diagrams).
 
-Each action has a second name, such as `test-first` for `build`. The names of the
-older commands, such as `/test-first`, work only after `/anchor`.
+Either name on a menu line works. Older names such as `/anchor spec`,
+`/anchor feature-plan`, `/anchor test-first` and `/anchor adopt` still work,
+including with `/anchor help <action>`.
 
 Run `python3 scripts/pr_usage.py` to estimate the Claude Code tokens used for the
 current branch's PR. It saves the result in `pr-usage.md`, which Git ignores.

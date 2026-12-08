@@ -1,7 +1,7 @@
 ---
 name: anchor
 description: Run this project's workflow, from setup to release. Type /anchor help to see every action.
-argument-hint: "<action> [arguments] | help [action]"
+argument-hint: "<action> [arguments] | help [action] | <action> -h"
 disable-model-invocation: true
 allowed-tools: Skill(spec-review)
 ---
@@ -14,18 +14,25 @@ The first word of the input is the action. Everything after it is the action's
 arguments. Keep them exactly as I typed them: they can be several words without
 quotes.
 
+Match the action by its whole name. Either name on a menu line selects that
+action. Older names still work for execution and help: `spec` selects
+`spec-feature`, `feature-plan` selects `plan-feature`, `test-first` selects
+`build-feature`, and `adopt` selects `setup`. Keep the original spelling
+`adopt` when passing that request to setup so it uses the companion workflow.
+
 Use the first rule that matches:
 
 1. **The input is empty, `help` or `-h`:** show the menu.
-2. **The first word is `help` or `-h`, and an action follows; or the input is an
-   action and then only `-h`:** show that action's section of
-   `.claude/skills/anchor/help.md`, complete and unchanged.
-3. **The first word is an action:** find its line in the menu. Read
-   `.claude/skills/anchor/actions/<first name on that line>.md` and follow it.
-   Both names on a line are the same action. `adopt`, an older name, is `setup`
-   for a team's existing repo: read `setup.md`.
-4. **Anything else,** including an unknown action after `help`: say "Unknown
-   action:" and the name, then show the menu. Don't guess which action I meant.
+2. **The input is `help <action>`, `-h <action>` or `<action> -h`:** resolve
+   the name as above. Show its section in `.claude/skills/anchor/help.md`,
+   including its heading and ending before the next heading, complete and unchanged.
+   If the action is unknown, use rule 4.
+3. **The first word is an action:** in `.claude/skills/anchor/actions/`, read
+   the one Markdown file named after either name on that menu line. Follow
+   that file with the original arguments. For example, both `open-pr` and
+   `pr` use `pr.md`. Both `spec-review` and `review` use `review.md`.
+4. **Anything else:** say "Unknown action:" and the unknown name, then show
+   the menu. Don't guess which action I meant.
 
 For rules 1, 2 and 4, only show the text. Read nothing except `help.md`, change
 nothing, start no action and add no advice. To show the menu, copy the block
@@ -35,34 +42,30 @@ below, complete and unchanged, in a code block.
 Usage: /anchor <action> [arguments]
 
   Set up and plan
-    setup    / kickoff          Set up the project and its checks.
-    brief    / spec             Write, continue, or revise a feature spec.
-    chart    / feature-plan     Turn an approved spec into a plan and tasks,
-                                or add a task for a review finding.
+    setup           / kickoff     Set up the project and its checks.
+    spec-feature    / brief       Write, continue, or revise a feature spec.
+    plan-feature    / chart       Turn an approved spec into a plan and tasks.
 
   Build and verify
-    build    / test-first       Draw the task sequence, write failing tests,
-                                pause for review, then implement.
-    test     / test-feature     Run tests for one task, criterion, or spec.
-    review   / spec-review      Check the work against the spec, look for
-                                bugs and missing tests, and flag stale diagrams.
-    security / security-review  Review code or a proposed change for security risks.
+    build-feature   / build       Write failing tests, pause for review, then implement.
+    test-feature    / test        Run tests for a task, criterion, or spec.
+    spec-review     / review      Check work against the spec for bugs and gaps.
+    security-review / security    Review code or changes for security risks.
 
   Understand and share
-    explain  / explain-me       Draw a diagram and explain how something works.
-    log      / lesson-learned   Record one lesson while it is fresh.
-    retro    / debrief          Reflect on recent work and identify lessons
-                                for the project or starter.
-    handoff  / relay            Save progress and next steps for another session.
+    explain         / explain-me  Draw a diagram and explain how something works.
+    lesson-learned  / log         Record a lesson while it is fresh.
+    retro           / debrief     Reflect on recent work and capture lessons.
+    handoff         / relay       Save progress and next steps for another session.
 
-  Publish
-    pr       / open-pr          Verify the reviewed commit and open or update its PR.
-    release  / create-release   Prepare a release and publish after approval.
+  Ship
+    open-pr         / pr          Verify the reviewed commit and open or update its PR.
+    create-release  / release     Prepare a release and publish after approval.
 
   Get help
-    help     / -h               List all actions or show help for one action.
+    help            / -h          List all actions or show help for one action.
 
-For details on one action, add its name: /anchor help build
+Run `/anchor help <action>` (or `-h`) for details on a specific action.
 ```
 
 ## While an action runs

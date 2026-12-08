@@ -13,6 +13,12 @@ commit anything.
 
 Spec folder: $ARGUMENTS (if blank, use "Spec:" in CLAUDE.md).
 
+For a clean final review, the caller supplies temporary project and code roots
+and full commit hashes. Use only those roots, including for Git, imports and
+checks. Run the project root's scripts/run-checks.sh from that directory. A
+companion uses the supplied clean team checkout. Check both hashes. Review
+the whole feature on every clean final review, including rounds 3 and later.
+
 Read `REVIEW.md`, then the folder's `spec.md`, `plan.md` and `tasks.md`.
 
 ## What to cover
@@ -20,7 +26,7 @@ Use the lines under "Reviews" in `tasks.md`:
 - **New tasks are done:** review the tasks done since the last line, as round 1.
   Once every task is done, review the whole feature instead, as "all tasks".
 - **The same tasks again, after fixes:** add 1 to the round. In round 2, review
-  them again in full. From round 3, review only what changed since the commit on
+  them again in full. For interim reviews from round 3, review only what changed since the commit on
   the last line, plus the code that calls it or that it calls.
 - **Anything else changed since the last line:** review that change the same way,
   even if no task lists it. Report a change to behavior, tests or configuration
@@ -89,7 +95,19 @@ the current commit:
 
     - YYYY-MM-DD, T1-T5, round 1, at <hash>: 2 important, 1 diagram, 1 nit
 
+For a verified clean final review with passing checks, give this line instead:
+
+    - YYYY-MM-DD, all tasks, round 1, at <full code hash>, clean: nothing to fix
+
+In a companion insert `, companion <full companion hash>` immediately before
+`, clean`. If there are findings, replace “nothing to fix” with counts in
+this order: `0 unmet, 2 important, 0 pre-existing, 1 diagram, 1 nit`.
+Count unmet criteria separately as well as under Important. Number Important
+findings I1, I2 and so on in report order. Use the real round and counts.
+A partial review or one run against live uncommitted inputs uses the old
+format without the clean marker.
+
 Name the next step, as an exact command: `/anchor chart <finding>` for a finding to
 fix, `/anchor build <task>` for a stale diagram in `plan.md`,
 `/anchor brief <folder>` for one in `spec.md`, `/anchor build <next task>` if tasks
-remain, or `/anchor retro`.
+remain, or `/anchor pr` for a finished feature with a clean review.

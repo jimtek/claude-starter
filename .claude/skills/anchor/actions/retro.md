@@ -1,3 +1,6 @@
+After a feature PR merges, run the retro on a new branch from the updated
+default branch. Follow the companion’s commit rules in adopt mode.
+
 1. Look at this session, the current spec folder, the git log since the last
    retro, what reviews and PR comments found since then, and the lessons that
    `/anchor log` added since then. The last retro is the newest commit that

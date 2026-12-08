@@ -30,7 +30,7 @@ Claude asks you before changing:
 - `.claude/settings.json`, the check scripts and all tests in `scripts/`, the Git
   hooks in `.githooks/` and GitHub workflows
 
-Claude also asks before running `git push`, `gh release create`, or a commit that
+Claude also asks before running `git push`, `gh pr create`, `gh release create`, or a commit that
 skips the Git hooks (`--no-verify`, `-n` or `-an`).
 
 Claude can't merge a pull request with `gh pr merge` or `gh api`. You merge on
@@ -104,7 +104,7 @@ You can also add or remove rules from the `/permissions` screen. Save a rule
 everyone should share in the project settings.
 
 The checker requires some rules: the `.env` and `ideas/` read denies, the
-`git push`, `--no-verify` and `gh release create` asks, the denies for merging a
+`git push`, `--no-verify`, `gh pr create` and `gh release create` asks, the denies for merging a
 pull request, and the ask rules for the settings file, the Git hooks, the scripts
 and the test paths. To remove one of those, change `scripts/check-starter.sh` and
 its tests in `scripts/test-check-starter.sh` as well.

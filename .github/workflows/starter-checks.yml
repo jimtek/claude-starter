@@ -23,6 +23,8 @@ jobs:
           scripts/check-starter.sh
       - name: Test the checker
         run: scripts/test-check-starter.sh
+      - name: Test PR candidate verification
+        run: python3 scripts/test_pr_candidate.py
       - name: Test the risk reporter
         run: python3 scripts/test_risk.py
       - name: Test the token usage script

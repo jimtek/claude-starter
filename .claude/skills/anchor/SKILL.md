@@ -55,7 +55,8 @@ Usage: /anchor <action> [arguments]
                                 for the project or starter.
     handoff  / relay            Save progress and next steps for another session.
 
-  Release
+  Publish
+    pr       / open-pr          Verify the reviewed commit and open or update its PR.
     release  / create-release   Prepare a release and publish after approval.
 
   Get help

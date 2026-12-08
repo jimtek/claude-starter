@@ -8,8 +8,8 @@ The files to read first, and what to check in each. Name generated files to skip
 The commands run and their results, and what was checked by hand. Say what
 wasn't tested.
 
-Last `/anchor review`: round and commit. Changes since then: none, or docs only.
-Anything else needs another review before merging.
+Give the last final review round, reviewed commit, tested commit and local result.
+Identify any review bookkeeping since then. Report CI for the tested revision.
 
 ## Risk
 Low, medium or high, and what could go wrong. Saved data, security, deletion and

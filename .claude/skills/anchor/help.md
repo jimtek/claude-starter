@@ -83,7 +83,7 @@ Examples:
 
 ## review / spec-review
 Check finished work against its spec, in a fresh context. Looks for bugs, missing
-tests, code written only to satisfy tests, and stale diagrams. Only reports.
+tests, code written only to satisfy tests, and stale diagrams. Saves the returned review line in tasks.md.
 
     /anchor review [spec folder]
 
@@ -162,6 +162,19 @@ continue. Commits only that note.
 Example:
 
     /anchor handoff the export test is flaky, start there
+
+## pr / open-pr
+Verify the committed feature, show the proposed PR, then publish after approval.
+Run it again to update the same PR or check its current CI status.
+
+    /anchor pr [spec folder]
+
+The default is the current feature. A final review line from Claude Code also
+works in Codex. In a companion, the team receives only its own PR.
+
+Example:
+
+    /anchor pr specs/001-export-invoices
 
 ## release / create-release
 Prepare a release of this repo on GitHub: check the state, run the checks and

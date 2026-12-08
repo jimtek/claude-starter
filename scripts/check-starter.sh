@@ -31,7 +31,7 @@ done
 for pair in setup/kickoff brief/spec chart/feature-plan build/test-first \
   test/test-feature review/spec-review security/security-review \
   explain/explain-me log/lesson-learned retro/debrief handoff/relay \
-  release/create-release help/-h
+  pr/open-pr release/create-release help/-h
 do
   action=${pair%/*} alias=${pair#*/}
   grep -q "^    $action  *\/ $alias " .claude/skills/anchor/SKILL.md 2>/dev/null ||
@@ -203,7 +203,8 @@ if ! found=$(rules) || [ ! -f "$settings" ]; then
 else
   for rule in 'deny Read(.env)' 'deny Read(/ideas/**)' 'ask Bash(git push *)' \
     'ask Bash(git *--no-verify*)' 'deny Bash(gh pr merge *)' \
-    'deny Bash(gh api *pulls/*/merge*)' 'ask Bash(gh release create *)'; do
+    'deny Bash(gh api *pulls/*/merge*)' 'ask Bash(gh release create *)' \
+    'ask Bash(gh pr create)' 'ask Bash(gh pr create *)'; do
     printf '%s\n' "$found" | grep -Fqx "$rule" || fail "permission rules: missing $rule"
   done
   if printf '%s\n' "$found" | grep -q '^allow '; then

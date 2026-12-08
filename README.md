@@ -87,7 +87,7 @@ start `spec-review`.
 `/anchor help build` for one action's details and examples.
 
 `/anchor brief` → `/anchor chart` → `/anchor build` (once per task) →
-`/anchor review` (every 5 tasks, and at the end) → `/anchor retro`
+`/anchor review` (every 5 tasks, and at the end) → `/anchor pr` → merge → `/anchor retro`
 
 Local stages follow the project’s risk policy. Eligible low- and medium-risk
 work can advance automatically. High-risk work waits for your approval. The
@@ -97,6 +97,7 @@ a new session. Details: [docs/workflow.md](docs/workflow.md).
 Use these at any time:
 - `/anchor explain how the pre-commit checks work` draws a diagram and explains it.
 - `/anchor test T2` runs only one task's tests.
+- `/anchor pr` verifies the reviewed commit and opens or updates its PR after approval.
 - `/anchor security` reviews your uncommitted changes for security risks.
 - `/anchor log <lesson>` records one lesson while it's fresh.
 - `/anchor handoff` saves where you are before you stop partway, so the next session

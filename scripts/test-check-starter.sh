@@ -185,6 +185,9 @@ run_case "Claude can merge a pull request" "missing deny Bash(gh pr merge *)" \
 run_case "Claude can merge through the GitHub API" \
   "missing deny Bash(gh api *pulls/*/merge*)" \
   'settings drop "Bash(gh api *pulls/*/merge*)"'
+for rule in 'Bash(gh pr create)' 'Bash(gh pr create *)'; do
+  run_case "creating a PR asks ($rule)" "missing ask $rule" "settings drop '$rule'"
+done
 run_case "publishing a release doesn't ask" \
   "missing ask Bash(gh release create *)" \
   'settings drop "Bash(gh release create *)"'
@@ -352,7 +355,7 @@ fi
 for pair in setup/kickoff brief/spec chart/feature-plan build/test-first \
   test/test-feature review/spec-review security/security-review \
   explain/explain-me log/lesson-learned retro/debrief handoff/relay \
-  release/create-release; do
+  pr/open-pr release/create-release; do
   action=${pair%/*}
   run_case "$action has no instructions" \
     "missing file: .claude/skills/anchor/actions/$action.md" \

@@ -46,7 +46,10 @@ rules throughout, including when reading instructions from the incoming version.
    approval covering that specific preview. Stop before running incoming
    code, loading a skill from it, or applying the result. Keep unresolved
    choices visible and refresh the preview when they change.
-6. After approval, use the exact tree in an independent checkout. Run
+6. After approval, use the exact tree in an independent checkout. Verify
+   the destination’s hook setting and, in a companion, its disabled starter
+   push URL. Reproduce those effective controls in scratch. A passing check
+   with different Git settings cannot verify the destination. Run
    `scripts/check-starter.sh` and the project's configured
    `scripts/run-checks.sh` unpiped. In a companion, reproduce the recorded
    relative layout with an independent copy of the team revision. Check

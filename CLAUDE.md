@@ -19,12 +19,11 @@ If this file still has double-brace placeholders, ask me to run `/anchor setup`.
 - Test paths: `tests/**`
 
 ## Workflow
-Spec, then plan, then tasks, then code. Use “Workflow approvals” in docs/workflow.md.
+Start with my request. Continue approved local stages under “Workflow approvals” in docs/workflow.md.
 - `/anchor` steps: brief, chart, build (one task), review, pr, merge, retro. `/anchor help`.
-- Start with my request. Continue approved local stages within its scope.
 - Record each approval source and set Status to approved only with that evidence.
-- Changing an approved spec, plan or task list, other than recording progress or
-  a task's sequence, sets it and every later file in its folder to draft.
+- Draft the spec, plan and tasks in order, then code. Changes to approved files return them and later files
+  in the folder to draft, except when recording progress or a task's sequence.
 
 ## Tests
 - Write tests from the acceptance criteria, show them failing for the expected
@@ -45,7 +44,8 @@ Spec, then plan, then tasks, then code. Use “Workflow approvals” in docs/wor
 
 ## Rules
 - If I ask for a change that has no task, add one first (docs/workflow.md).
-- Note other ideas under "Later" in tasks.md; don't build them.
+- Use an existing pattern when it fits. State any assumption that changes what a user or caller observes.
+- Keep each edit tied to the task. Put unrelated ideas and cleanup under "Later" in tasks.md.
 - Fix a bug everywhere it occurs, not only where it was found.
 - Never read or print secrets.
 - Write docs, specs, commits and PRs in this style: Plain English based on ASD-STE100 principles: short sentences, active voice, one instruction per sentence, and one term for each thing. Keep a condition or reason with the statement it applies to. Project technical terms are allowed.

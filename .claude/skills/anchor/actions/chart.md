@@ -23,8 +23,24 @@ this action asks for approval or directs a stop for review of a draft or tests.
    code involved.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the
    draft to match the spec. Leave "Task sequences" as it is: `/anchor build` fills
-   it in. Show the plan and apply the current decision.
-4. After approval, set `Status: approved` and commit.
+   it in.
+   - Check saved data and public interfaces the change affects. For each changed
+     interface, identify its callers and give an example of an existing call and
+     result. Say what stays compatible or which approved criterion authorizes
+     migration. If the spec leaves the outcome open, return to brief. Carry the
+     example and expected result into the test strategy, with a manual check
+     when automation is impractical.
+   - For a choice that constrains other callers or would be costly to reverse,
+     show the alternatives, chosen approach, reason and consequences under
+     "Decisions". Link an accepted record if it already covers the choice.
+     A routine edit that follows an existing pattern needs no new record.
+   Show the plan and apply the current approval decision. Include any decision
+   record paths in the scope before approval.
+4. After plan approval, use `docs/decisions/0000-template.md` for each new
+   consequential choice. Mark the record accepted and link it from the plan.
+   If it replaces a decision, keep the old record and mark it replaced by the
+   new one. Commit the records and links with the approved plan
+   (`Status: approved`).
 5. Write or update `tasks.md`: ordered tasks, each listing its criteria, with
    every criterion covered. Keep finished tasks as they are. Add tasks for new
    or changed criteria and for the finding, setting `tasks.md` back to `draft`.

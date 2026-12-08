@@ -68,8 +68,9 @@ Read `docs/interviews.md` and follow it. The parts are:
    add one test that only proves it runs. Fill in `scripts/run-checks.sh`,
    deleting the line of any check that doesn't apply, and run it. Fix the setup
    until it passes.
-   Replace `{{SMOKE_COMMAND}}` on the existing `check smoke` line. Exercise
-   the real entry point as a user or consumer would. Check
+   Replace `{{SMOKE_COMMAND}}` with one quoted command on the existing line,
+   for example `check smoke 'python3 scripts/smoke.py'` for a Python project.
+   Exercise the real entry point as a user or consumer would. Check
    an observable result, such as a CLI's output for a small fixture, an import
    through a library's public API, or a response from a local service. A
    multi-step check belongs in a project script called by that line. Create its

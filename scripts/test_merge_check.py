@@ -94,7 +94,7 @@ class MergeCheckTests(unittest.TestCase):
         return (git(self.work, "rev-parse", "HEAD"), git(self.work, "branch", "--show-current"),
                 git(self.work, "status", "--porcelain"))
 
-    def test_001_AC1_base_did_not_move(self):
+    def test_base_did_not_move(self):
         self.feature({"src/feature": "x\n"})
         before = self.state()
         found = self.result()
@@ -102,7 +102,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(found["paths"], [])
         self.assertEqual(self.state(), before)
 
-    def test_001_AC1_base_moved_without_conflict(self):
+    def test_base_moved_without_conflict(self):
         self.feature({"src/feature": "x\n"})
         base = self.advance_base({"docs/other": "y\n"})
         before = self.state()
@@ -111,7 +111,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(found["base_sha"], base)
         self.assertEqual(self.state(), before)
 
-    def test_001_AC1_check_keeps_uncommitted_work(self):
+    def test_check_keeps_uncommitted_work(self):
         self.feature({"src/feature": "x\n"})
         write(self.work, "docs/lesson.md", "lesson\n")
         before = self.state()
@@ -119,7 +119,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(self.state(), before)
         self.assertEqual((self.work / "docs/lesson.md").read_text(), "lesson\n")
 
-    def test_001_AC1_fetch_fails(self):
+    def test_fetch_fails(self):
         self.feature({"src/feature": "x\n"})
         git(self.work, "remote", "set-url", "origin", str(self.remote) + "-missing")
         run = self.check()
@@ -127,7 +127,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertIn("fetch", run.stderr.lower())
         self.assertEqual(run.stdout, "")
 
-    def test_001_AC1_git_older_than_2_38(self):
+    def test_git_older_than_2_38(self):
         self.feature({"src/feature": "x\n"})
         run = self.check(env={"MERGE_CHECK_GIT_VERSION": "2.37.1"})
         self.assertNotEqual(run.returncode, 0)
@@ -135,7 +135,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertIn("2.37.1", run.stderr)
         self.assertEqual(run.stdout, "")
 
-    def test_001_AC2_half_done_merge_stops(self):
+    def test_half_done_merge_stops(self):
         self.feature({"src/app.py": "print('feature')\n"})
         self.advance_base({"src/app.py": "print('base')\n"})
         git(self.work, "fetch", "-q", "origin")
@@ -147,7 +147,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertIn("in progress", run.stderr)
         self.assertEqual(run.stdout, "")
 
-    def test_001_AC4_current_work_only(self):
+    def test_current_work_only(self):
         self.feature({"CLAUDE.md": CLAUDE.replace("- Task: T1", "- Task: T3")
                       .replace("build T1", "review")})
         self.advance_base({"CLAUDE.md": CLAUDE.replace("- Task: T1", "- Task: T2")})
@@ -157,7 +157,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(found["paths"], ["CLAUDE.md"])
         self.assertEqual(self.state(), before)
 
-    def test_001_AC4_handoff_conflicts(self):
+    def test_handoff_conflicts(self):
         self.feature({"docs/handoff.md": "feature\n"})
         self.advance_base({"docs/handoff.md": "base\n"})
         before = self.state()
@@ -166,14 +166,14 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(found["paths"], ["docs/handoff.md"])
         self.assertEqual(self.state(), before)
 
-    def test_001_AC4_claude_line_outside_current_work(self):
+    def test_claude_line_outside_current_work(self):
         self.feature({"CLAUDE.md": CLAUDE.replace("Keep it small.", "Keep it tidy.")})
         self.advance_base({"CLAUDE.md": CLAUDE.replace("Keep it small.", "Keep it fast.")})
         found = self.result("--current-work")
         self.assertEqual(found["status"], "other")
         self.assertEqual(found["paths"], ["CLAUDE.md"])
 
-    def test_001_AC4_current_work_and_another_file(self):
+    def test_current_work_and_another_file(self):
         self.feature({"CLAUDE.md": CLAUDE.replace("- Task: T1", "- Task: T3"),
                      "docs/handoff.md": "feature\n"})
         self.advance_base({"CLAUDE.md": CLAUDE.replace("- Task: T1", "- Task: T2"),
@@ -182,7 +182,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(found["status"], "other")
         self.assertEqual(found["paths"], ["CLAUDE.md", "docs/handoff.md"])
 
-    def test_001_AC5_team_repo_source_conflict(self):
+    def test_team_repo_source_conflict(self):
         self.feature({"src/app.py": "print('feature')\n"})
         self.advance_base({"src/app.py": "print('base')\n"})
         before = self.state()
@@ -191,7 +191,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(found["paths"], ["src/app.py"])
         self.assertEqual(self.state(), before)
 
-    def test_001_AC5_without_the_flag_current_work_is_another_conflict(self):
+    def test_without_the_flag_current_work_is_another_conflict(self):
         self.feature({"CLAUDE.md": CLAUDE.replace("- Task: T1", "- Task: T3")})
         self.advance_base({"CLAUDE.md": CLAUDE.replace("- Task: T1", "- Task: T2")})
         found = self.result()
@@ -227,7 +227,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(self.state(), before)
         self.assertFalse((self.work / ".git/MERGE_HEAD").exists())
 
-    def test_001_AC2_merge_keeps_current_work_lines(self):
+    def test_merge_keeps_current_work_lines(self):
         base = self.current_work_conflict(**{"docs/other": "from base\n"})
         head = git(self.work, "rev-parse", "HEAD")
         found = self.merged(base)
@@ -240,14 +240,14 @@ class MergeCheckTests(unittest.TestCase):
                                          "- Next: /anchor build T3"])
         self.assertEqual(git(self.work, "status", "--porcelain"), "")
 
-    def test_001_AC2_merge_uses_the_tested_base_commit(self):
+    def test_merge_uses_the_tested_base_commit(self):
         base = self.current_work_conflict()
         self.advance_base({"docs/later": "later\n"})
         self.merged(base)
         self.assertEqual(git(self.work, "rev-parse", "HEAD^2"), base)
         self.assertFalse((self.work / "docs/later").exists())
 
-    def test_001_AC2_another_conflict_in_the_real_merge_is_aborted(self):
+    def test_another_conflict_in_the_real_merge_is_aborted(self):
         self.feature({"CLAUDE.md": self.OURS, "docs/handoff.md": "feature\n"})
         base = self.advance_base({"CLAUDE.md": self.THEIRS, "docs/handoff.md": "base\n"})
         git(self.work, "fetch", "-q", "origin")
@@ -259,7 +259,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(run.stdout, "")
         self.assert_unchanged(before)
 
-    def test_001_AC2_hook_blocks_the_merge_commit(self):
+    def test_hook_blocks_the_merge_commit(self):
         base = self.current_work_conflict()
         hook = self.work / ".git/hooks/pre-commit"
         hook.write_text("#!/bin/sh\necho 'blocked by the hook' >&2\nexit 1\n")
@@ -273,7 +273,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assert_unchanged(before)
         self.assertEqual((self.work / "CLAUDE.md").read_text(), claude)
 
-    def test_001_AC2_uncommitted_feature_work_stops(self):
+    def test_uncommitted_feature_work_stops(self):
         base = self.current_work_conflict()
         write(self.work, "src/feature", "unfinished\n")
         before = self.state()
@@ -284,14 +284,14 @@ class MergeCheckTests(unittest.TestCase):
         self.assert_unchanged(before)
         self.assertEqual((self.work / "src/feature").read_text(), "unfinished\n")
 
-    def test_001_AC2_unrelated_uncommitted_file_stays(self):
+    def test_unrelated_uncommitted_file_stays(self):
         base = self.current_work_conflict()
         write(self.work, "docs/handoff.md", "a lesson\n")
         self.assertTrue(self.merged(base)["merged"])
         self.assertEqual((self.work / "docs/handoff.md").read_text(), "a lesson\n")
         self.assertEqual(git(self.work, "status", "--porcelain"), "M docs/handoff.md")
 
-    def test_001_AC2_unrelated_uncommitted_file_the_merge_would_change(self):
+    def test_unrelated_uncommitted_file_the_merge_would_change(self):
         base = self.current_work_conflict(**{"docs/handoff.md": "from base\n"})
         write(self.work, "docs/handoff.md", "a lesson\n")
         before = self.state()
@@ -302,7 +302,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assert_unchanged(before)
         self.assertEqual((self.work / "docs/handoff.md").read_text(), "a lesson\n")
 
-    def test_001_AC2_half_done_merge_stops_the_merge(self):
+    def test_half_done_merge_stops_the_merge(self):
         base = self.current_work_conflict()
         subprocess.run(["git", "-C", str(self.work), "merge", "--no-commit", base],
                        capture_output=True)
@@ -312,7 +312,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertIn("in progress", run.stderr)
         self.assertEqual(run.stdout, "")
 
-    def test_001_AC2_git_older_than_2_38_stops_the_merge(self):
+    def test_git_older_than_2_38_stops_the_merge(self):
         base = self.current_work_conflict()
         before = self.state()
         run = self.merge(base, env={"MERGE_CHECK_GIT_VERSION": "2.37.1"})
@@ -321,7 +321,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertIn("2.37.1", run.stderr)
         self.assert_unchanged(before)
 
-    def test_001_AC2_second_run_does_not_merge_again(self):
+    def test_second_run_does_not_merge_again(self):
         base = self.current_work_conflict()
         self.merged(base)
         before = self.state()
@@ -329,7 +329,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertFalse(found["merged"])
         self.assert_unchanged(before)
 
-    def test_001_AC3_merge_sets_next(self):
+    def test_merge_sets_next(self):
         base = self.current_work_conflict()
         self.merged(base, "--next", "/anchor review")
         committed = git(self.work, "show", "HEAD:CLAUDE.md")

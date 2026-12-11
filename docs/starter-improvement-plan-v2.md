@@ -1,6 +1,6 @@
 # Implementation plan for the Claude starter, v2
 
-This plan covers what v2.0.1 doesn't implement yet. The nine deliveries of the first plan merged on 2026-12-08 as PRs #11 to #15 and #17 to #20, and shipped in v2.0.0. Three parts of that plan are not done: part of the trial before automatic approvals, some live acceptance runs, and risk paths that the project chooses. Two parts shipped in a different form. A review of v2.0.1 also found three defects, three approval behaviors to decide and one cost to cut. The owner also chose a style for diagrams and a way to build several tasks with one request.
+This plan covers what v2.0.1 doesn't implement yet. The nine deliveries of the first plan merged on 2026-12-08 as PRs #11 to #15 and #17 to #20, and shipped in v2.0.0. Three parts of that plan are not done: part of the trial before automatic approvals, some live acceptance runs, and risk paths that the project chooses. Two parts shipped in a different form. A review of v2.0.1 also found three defects, three approval behaviors to decide and one cost to cut. The owner also chose a style for diagrams and a way to build several tasks with one request. Two more defects turn a handoff into a stop.
 
 ## How to use this plan
 
@@ -23,6 +23,7 @@ This plan covers what v2.0.1 doesn't implement yet. The nine deliveries of the f
 | 9 | Ask once for a change that isn't high risk | nothing |
 | 10 | Show diagram headers in color, at the top and bottom | nothing |
 | 11 | Build several tasks with one request | 9 and 10 |
+| 12 | Hand off at any point without a stop | nothing |
 
 **Terms.**
 - **Command names:** each action has two names. The first name in the menu is the default, such as `open-pr` and `spec-feature`. The one exception is `review`: it moves to the front of its line, so `spec-review` becomes its second name. This plan uses the default names. The second name, such as `pr` or `brief`, still works when the user types it.
@@ -246,6 +247,28 @@ The owner decided this on 2026-12-11. Today `build-feature` does one task, and i
 - A list of 7 tasks stops after the fifth task and names `/anchor review`.
 - `/anchor build-feature T1` still stops after its failing tests.
 - Interrupt a run of `/anchor build-feature T1, T2` during T2, before its tests are committed. In a new session, `/anchor build-feature` with no task named stops after the failing tests of T2.
+
+## 12. Hand off at any point without a stop
+
+The handoff lets the user stop at any point and resume later. Two checks in v2.0.1 turn a handoff into a stop. These results come from the scripts on `main`, run in a disposable repo on 2026-12-11:
+- A typo fix alone gets automatic approval.
+- The same fix with one new line in `docs/handoff.md` is high risk and needs manual approval.
+- The same fix with one uncommitted lesson in `docs/lessons-learned.md` is high risk and needs manual approval.
+- `/anchor handoff` after the final review makes `open-pr` stop with "changed since review: docs/handoff.md".
+
+1. Rate the note and the lessons file as low risk in the shipped policy. The evaluator rates a path that no rule matches as high risk. The note tells Claude to add to it during the work, and `lesson-learned` leaves its line uncommitted until the retro. So with automatic approvals on, one line in either file turns a low-risk task into a stop, and items 9 and 11 can't work. Add one rule for the project role and one for the companion role, such as `{"name": "session-notes-project", "repo": "project", "paths": ["docs/handoff.md", "docs/lessons-learned.md"], "risk": "low"}`. Don't use `"repo": "all"`, because files with the same names in a team repo must stay high risk. This changes only the policy file, not the evaluator.
+2. Let the verifier accept a committed change to the note after the final review. `check_delta` in `scripts/pr_candidate.py` accepts only the feature's `tasks.md` and CLAUDE.md. An uncommitted note already passes, so the commit that `/anchor handoff` makes is what stops `open-pr`. Accept the note only on the project or companion side, never in the team repo. Keep the check that it is a regular file.
+3. Write the tests first. The risk tests use the rules of the shipped policy file, as in item 6, step 2.
+
+**The cost.** Every session loads the note. After this change, no check stops an edit to it, so a wrong instruction in the note reaches the next session. This is an exception to item 9, which rates agent instructions as high risk. The owner still sees the note in the PR before the merge. An upgrade brings the new rules to an existing project, in the preview of protected files that the user approves.
+
+**Files.** `.anchor/risk-policy.json`, `scripts/pr_candidate.py`, the risk tests, the PR candidate tests, and "Sessions" in the workflow docs.
+
+**Acceptance.**
+- With automatic approvals on, a typo fix with a new line in the note is automatic. So is a typo fix with an uncommitted lesson.
+- In a companion, the same is true for the companion's note and lessons. In the team repo, a file named `docs/handoff.md` stays high risk.
+- After the final review, `/anchor handoff` and then `open-pr` publish with no new review. A change to any other file after the review still stops `open-pr`.
+- The risk tests and the PR candidate tests pass.
 
 ## Delivery and verification for every item
 

@@ -381,5 +381,48 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(run.stdout, "")
         self.assert_unchanged(before)
 
+    NOTES = CLAUDE + "\n## Notes\n- Next: ask about the logo\n"
+
+    def start_from(self, text):
+        """Make text the CLAUDE.md on main and in this branch."""
+        self.advance_base({"CLAUDE.md": text})
+        git(self.work, "pull", "-q", "--ff-only", "origin", "main")
+
+    def test_next_line_outside_current_work(self):
+        self.start_from(self.NOTES)
+        self.feature({"CLAUDE.md": self.NOTES.replace("the logo", "the font")})
+        self.advance_base({"CLAUDE.md": self.NOTES.replace("the logo", "the colors")})
+        found = self.result("--current-work")
+        self.assertEqual(found["status"], "other")
+        self.assertEqual(found["paths"], ["CLAUDE.md"])
+
+    def test_next_without_a_next_line_in_current_work(self):
+        text = self.NOTES.replace("- Next: /anchor build T1\n", "")
+        self.start_from(text)
+        self.feature({"src/feature": "x\n", "CLAUDE.md": text.replace("- Task: T1", "- Task: T3")})
+        self.advance_base({"CLAUDE.md": text.replace("- Task: T1", "- Task: T2")})
+        found = self.result("--current-work")
+        self.assertEqual(found["status"], "current-work")
+        before = self.state()
+        run = self.merge(found["base_sha"], "--next", "/anchor review")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertTrue(run.stderr.startswith("merge_check: "), run.stderr)
+        self.assertIn("Next", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assert_unchanged(before)
+
+    def test_next_changes_only_the_current_work_line(self):
+        # Notes comes first, so the first Next line in the file isn't the Current work one.
+        text = CLAUDE.replace("# Project\n", "# Project\n\n## Notes\n- Next: ask about the logo\n")
+        self.start_from(text)
+        self.feature({"src/feature": "x\n", "CLAUDE.md": text.replace("T1", "T3")})
+        self.advance_base({"CLAUDE.md": text.replace("T1", "T2")})
+        found = self.result("--current-work")
+        self.assertEqual(found["status"], "current-work")
+        self.merged(found["base_sha"], "--next", "/anchor review")
+        merged = (self.work / "CLAUDE.md").read_text()
+        self.assertIn("\n- Next: ask about the logo\n", merged)
+        self.assertIn("\n- Task: T3\n- Next: /anchor review\n", merged)
+
 if __name__ == "__main__":
     unittest.main()

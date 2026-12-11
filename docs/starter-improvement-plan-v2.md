@@ -95,7 +95,7 @@ The first plan allowed automatic approvals only after a trial. PR #13 ran part o
 
 ## 4. Decide the approval defaults
 
-Two shipped defaults remove stops that protect a human decision. One shipped rule keeps a stop that the first plan wanted to remove. Decide each one, and record the decision with the decision template. A changed default reaches new projects only, because an upgrade keeps the project's policy.
+Two shipped defaults remove stops that protect a human decision. One shipped rule keeps a stop that the first plan wanted to remove. Decide each one, and record the decision with the decision template. A changed default also reaches existing projects: `upgrade` merges the starter's policy changes and shows them in its preview for the user's approval.
 
 - **`workflowApprovals` is true.** The first plan required the trial in item 3 before automatic approvals. The evaluator trusts the effect that Claude reports. So a migration under `src/` is medium risk unless Claude reports its effect on persisted data. Options: ship report-only until the trial passes, or keep it on and record the trial results. Decided on 2026-12-11: ship it off. Only the user turns it on, in the session and in explicit words. Item 9 does this.
 - **`requireHighRiskTestApproval` is false.** The first plan chose this default. Before v2, every task stopped after its failing tests. Now one approval before implementation also covers a high-risk task's tests. A wrong test is then committed as approved, and the rule against editing approved tests protects it. Options: default to true, which adds one stop for each high-risk task, or keep false and record why a later review is enough. Recommendation: default to true.

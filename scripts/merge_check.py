@@ -13,6 +13,7 @@ import sys
 
 CURRENT_WORK = re.compile(r"- (Spec|Task|Next):")
 MARKER = re.compile(r"(<{7}|={7}|\|{7}|>{7})( |$)")
+HEADING = re.compile(r"#{1,2} ")
 
 
 class Stop(Exception):
@@ -51,18 +52,26 @@ def require_git_2_38():
         raise Stop(f"The merge check needs Git 2.38 or later. Installed: {version}.")
 
 
+def sections(lines):
+    """Each line, and whether it is under the "## Current work" heading."""
+    section = None
+    for line in lines:
+        if HEADING.match(line):
+            section = line.strip()
+        yield line, section == "## Current work"
+
+
 def current_work_only(text):
     """True if there is a conflict region and every line in it is a Current work line."""
     inside = found = False
-    for line in text.splitlines():
-        marker = MARKER.match(line)
+    for line, current in sections(text.splitlines()):
         if line.startswith("<<<<<<<"):
             inside = found = True
         elif line.startswith(">>>>>>>"):
             inside = False
-        elif marker:
+        elif MARKER.match(line):
             continue
-        elif inside and not CURRENT_WORK.match(line):
+        elif inside and not (current and CURRENT_WORK.match(line)):
             return False
     return found
 
@@ -117,7 +126,18 @@ def keep_ours(text):
 
 
 def current_work_lines(text):
-    return [line for line in text.splitlines() if CURRENT_WORK.match(line)]
+    return [line for line, current in sections(text.splitlines())
+            if current and CURRENT_WORK.match(line)]
+
+
+def set_next(text, next_line):
+    """Replace the Next line under Current work. Its line ending stays."""
+    lines = text.splitlines(keepends=True)
+    for number, (line, current) in enumerate(sections(lines)):
+        if current and line.startswith("- Next:"):
+            lines[number] = f"- Next: {next_line}" + line[len(line.rstrip("\r\n")):]
+            return "".join(lines)
+    raise Stop("CLAUDE.md has no Next line under ## Current work. The merge was aborted.")
 
 
 def uncommitted():
@@ -179,8 +199,7 @@ def finish_merge(code, out, error, next_line):
             raise Stop("Another conflict: " + ", ".join(conflicts) + ". The merge was aborted.")
         write(claude, keep_ours(read(claude)))
     if next_line is not None and claude.exists():
-        write(claude, re.sub(r"(?m)^- Next:[^\r\n]*", lambda _: f"- Next: {next_line}",
-                             read(claude), count=1))
+        write(claude, set_next(read(claude), next_line))
     kept = current_work_lines(read(claude)) if claude.exists() else []
     if claude.exists():
         git("add", "CLAUDE.md")

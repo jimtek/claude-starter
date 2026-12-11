@@ -21,6 +21,11 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    the final line record each explicitly accepted finding in report order as
    `- Accepted <code hash> round <round> I1: <finding and user's reason>`.
    Never interpret approval to publish as acceptance of a finding.
+   Then check the merge with `scripts/merge_check.py`, as "Checking the merge
+   before the final review" in docs/workflow.md says. Stop where it says to
+   stop, with no push. For a merge, add `--next "/anchor review"`. After a
+   merge and passing checks, name `/anchor review` and stop. Never push a
+   merge that the final review didn't cover.
 3. Draft the PR from the actual changes. Include reading order, local test
    evidence, risk and rollback limits. In Testing, list each manual check
    from the plan's Test strategy. Give its observed result for this candidate,

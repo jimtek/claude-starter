@@ -284,11 +284,12 @@ if [ -f REVIEW.md ]; then
     fail "line limit: REVIEW.md has $lines lines (max $MAX_REVIEW_LINES)"
 fi
 
-# The final review checks the merge with the base branch first, as the
-# workflow says, so that it covers the commit that ships.
-action=.claude/skills/anchor/actions/review.md
-grep -q 'scripts/merge_check\.py' "$action" 2>/dev/null ||
-  fail "merge check: $action doesn't run scripts/merge_check.py"
+# The final review and open-pr check the merge with the base branch first,
+# as the workflow says, so that the review covers the commit that ships.
+for action in .claude/skills/anchor/actions/review.md .claude/skills/anchor/actions/pr.md; do
+  grep -q 'scripts/merge_check\.py' "$action" 2>/dev/null ||
+    fail "merge check: $action doesn't run scripts/merge_check.py"
+done
 grep -qx '## Checking the merge before the final review' docs/workflow.md 2>/dev/null ||
   fail 'merge check: docs/workflow.md has no section "Checking the merge before the final review"'
 

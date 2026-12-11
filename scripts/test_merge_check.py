@@ -196,5 +196,143 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(found["paths"], ["CLAUDE.md"])
 
 
+    # merge: T2
+
+    OURS = CLAUDE.replace("- Task: T1", "- Task: T3").replace("build T1", "build T3")
+    THEIRS = CLAUDE.replace("- Task: T1", "- Task: T2").replace("build T1", "build T2")
+
+    def merge(self, base_sha, *extra, env=None):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "merge", "--base-sha", base_sha, *extra],
+            cwd=self.work, text=True, capture_output=True,
+            env={**os.environ, **(env or {})})
+
+    def current_work_conflict(self, **base_files):
+        """A Current work conflict, checked. Returns the tested base hash."""
+        self.feature({"src/feature": "x\n", "CLAUDE.md": self.OURS})
+        self.advance_base({"CLAUDE.md": self.THEIRS, **base_files})
+        found = self.result("--current-work")
+        self.assertEqual(found["status"], "current-work")
+        return found["base_sha"]
+
+    def merged(self, base_sha, *extra):
+        run = self.merge(base_sha, *extra)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def assert_unchanged(self, before):
+        self.assertEqual(self.state(), before)
+        self.assertFalse((self.work / ".git/MERGE_HEAD").exists())
+
+    def test_001_AC2_merge_keeps_current_work_lines(self):
+        base = self.current_work_conflict(**{"docs/other": "from base\n"})
+        head = git(self.work, "rev-parse", "HEAD")
+        found = self.merged(base)
+        self.assertTrue(found["merged"])
+        self.assertEqual(found["merge_sha"], git(self.work, "rev-parse", "HEAD"))
+        self.assertEqual(git(self.work, "rev-parse", "HEAD^1", "HEAD^2").split(), [head, base])
+        self.assertEqual((self.work / "CLAUDE.md").read_text(), self.OURS)
+        self.assertEqual((self.work / "docs/other").read_text(), "from base\n")
+        self.assertEqual(found["kept"], ["- Spec: specs/001-demo", "- Task: T3",
+                                         "- Next: /anchor build T3"])
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+
+    def test_001_AC2_merge_uses_the_tested_base_commit(self):
+        base = self.current_work_conflict()
+        self.advance_base({"docs/later": "later\n"})
+        self.merged(base)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD^2"), base)
+        self.assertFalse((self.work / "docs/later").exists())
+
+    def test_001_AC2_another_conflict_in_the_real_merge_is_aborted(self):
+        self.feature({"CLAUDE.md": self.OURS, "docs/handoff.md": "feature\n"})
+        base = self.advance_base({"CLAUDE.md": self.THEIRS, "docs/handoff.md": "base\n"})
+        git(self.work, "fetch", "-q", "origin")
+        before = self.state()
+        run = self.merge(base)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("CLAUDE.md", run.stderr)
+        self.assertIn("docs/handoff.md", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assert_unchanged(before)
+
+    def test_001_AC2_hook_blocks_the_merge_commit(self):
+        base = self.current_work_conflict()
+        hook = self.work / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\necho 'blocked by the hook' >&2\nexit 1\n")
+        hook.chmod(0o755)
+        before = self.state()
+        claude = (self.work / "CLAUDE.md").read_text()
+        run = self.merge(base)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("blocked by the hook", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assert_unchanged(before)
+        self.assertEqual((self.work / "CLAUDE.md").read_text(), claude)
+
+    def test_001_AC2_uncommitted_feature_work_stops(self):
+        base = self.current_work_conflict()
+        write(self.work, "src/feature", "unfinished\n")
+        before = self.state()
+        run = self.merge(base)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("src/feature", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assert_unchanged(before)
+        self.assertEqual((self.work / "src/feature").read_text(), "unfinished\n")
+
+    def test_001_AC2_unrelated_uncommitted_file_stays(self):
+        base = self.current_work_conflict()
+        write(self.work, "docs/handoff.md", "a lesson\n")
+        self.assertTrue(self.merged(base)["merged"])
+        self.assertEqual((self.work / "docs/handoff.md").read_text(), "a lesson\n")
+        self.assertEqual(git(self.work, "status", "--porcelain"), "M docs/handoff.md")
+
+    def test_001_AC2_unrelated_uncommitted_file_the_merge_would_change(self):
+        base = self.current_work_conflict(**{"docs/handoff.md": "from base\n"})
+        write(self.work, "docs/handoff.md", "a lesson\n")
+        before = self.state()
+        run = self.merge(base)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("docs/handoff.md", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assert_unchanged(before)
+        self.assertEqual((self.work / "docs/handoff.md").read_text(), "a lesson\n")
+
+    def test_001_AC2_half_done_merge_stops_the_merge(self):
+        base = self.current_work_conflict()
+        subprocess.run(["git", "-C", str(self.work), "merge", "--no-commit", base],
+                       capture_output=True)
+        self.assertTrue((self.work / ".git/MERGE_HEAD").exists())
+        run = self.merge(base)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("in progress", run.stderr)
+        self.assertEqual(run.stdout, "")
+
+    def test_001_AC2_git_older_than_2_38_stops_the_merge(self):
+        base = self.current_work_conflict()
+        before = self.state()
+        run = self.merge(base, env={"MERGE_CHECK_GIT_VERSION": "2.37.1"})
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("2.38", run.stderr)
+        self.assertIn("2.37.1", run.stderr)
+        self.assert_unchanged(before)
+
+    def test_001_AC2_second_run_does_not_merge_again(self):
+        base = self.current_work_conflict()
+        self.merged(base)
+        before = self.state()
+        found = self.merged(base)
+        self.assertFalse(found["merged"])
+        self.assert_unchanged(before)
+
+    def test_001_AC3_merge_sets_next(self):
+        base = self.current_work_conflict()
+        self.merged(base, "--next", "/anchor review")
+        committed = git(self.work, "show", "HEAD:CLAUDE.md")
+        self.assertIn("- Spec: specs/001-demo\n- Task: T3\n- Next: /anchor review\n", committed)
+        self.assertNotIn("build T", committed)
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+
 if __name__ == "__main__":
     unittest.main()

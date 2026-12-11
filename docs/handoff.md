@@ -11,7 +11,7 @@ Updated: 2026-12-11, branch feat/codex-starter-skills
 ## Where things stand
 - This branch is the planning checkout for the starter. Never merge it:
   "Use this template" would copy the plans and this note into new projects.
-- `docs/starter-improvement-plan-v2.md` lists 11 deliveries after v2.0.1.
+- `docs/starter-improvement-plan-v2.md` lists 12 deliveries after v2.0.1.
   None has started. The first plan now records only what shipped.
 - Local `main` is behind `origin/main` (v2.0.1). This checkout's actions are
   older than v2.0.1, so read the starter's code from `origin/main`.
@@ -20,7 +20,6 @@ Updated: 2026-12-11, branch feat/codex-starter-skills
 
 ## Decisions not recorded elsewhere
 - GitHub deletes a PR's branch after the merge (set on 2026-12-11).
-- Keep `docs/handoff-changelog.md`. Its opening lines give its rules.
 
 ## Tried and failed
 - Nothing that the v2 plan doesn't record.

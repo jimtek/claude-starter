@@ -3,7 +3,7 @@
 A short history of handoffs, newest first. `docs/handoff.md` holds only the
 current state; this file keeps what happened.
 
-- Add one entry for each handoff: the date, the branch and at most 5 lines.
+- Add one entry for each handoff: the date, the branch and at most 20 lines.
   Say what changed and what comes next. Give commit hashes; don't retell them.
 - If the newest entry has today's date and this branch, update it. Don't add
   a second entry.

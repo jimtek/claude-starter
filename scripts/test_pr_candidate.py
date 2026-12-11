@@ -153,6 +153,18 @@ class CandidateTests(unittest.TestCase):
         commit(self.repo)
         self.assertIn("changed since review: test_demo.py", self.verify(False).stderr)
 
+    def test_merge_of_base_branch_after_review_requires_review(self):
+        feature = git(self.repo, "branch", "--show-current")
+        git(self.repo, "checkout", "-q", "-b", "base")
+        (self.repo / "fix.py").write_text("FIXED = True\n")
+        commit(self.repo)
+        git(self.repo, "checkout", "-q", feature)
+        (self.repo / "feature.py").write_text("FEATURE = True\n")
+        self.base = commit(self.repo)
+        self.record()
+        git(self.repo, "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit", "base")
+        self.assertIn("changed since review: fix.py", self.verify(False).stderr)
+
     def test_dirty_log_excluded_from_snapshot(self):
         head = self.record()
         (self.repo / "lesson.txt").write_text("Local note")

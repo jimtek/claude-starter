@@ -117,6 +117,40 @@ behavior changes and claims that need more evidence. Use the suggested
 `/anchor diagnose` command to investigate an uncertain claim. Triage leaves
 the repositories and the review threads unchanged.
 
+## Checking the merge before the final review
+
+GitHub runs no `pull_request` workflow on a PR with a merge conflict. A merge
+after the final review fails PR verification with "changed since review". So
+`review` checks the merge before a final review, and `open-pr` checks it again
+before the push. An interim review doesn't check.
+
+1. Resolve the base branch and the remote as `open-pr` does. In a companion,
+   use the team's repo.
+2. Run the check in the code repo's root folder. In a project, add
+   `--current-work`. In a companion, leave it out: Current work lives in the
+   companion, so every conflict in the team's repo is another conflict.
+   `python3 <project>/scripts/merge_check.py check --base <base> --remote <remote> [--current-work]`
+3. If the command fails, show its message and stop. Examples are a failed
+   fetch, Git older than 2.38 and a half-done merge. No final review runs.
+4. Read the JSON result:
+   - `clean`: merge nothing. Go on with the branch as it is. CI tests the merge
+     result of the PR.
+   - `other`: stop. List every path in `paths` and merge nothing. The user
+     resolves the conflict and runs the action again.
+   - `current-work`: show the base hash. Ask before you merge. If the user says
+     no, stop. Say that the PR would conflict and get no CI, and that the user
+     can merge and run the action again.
+5. Before the merge, stop on uncommitted feature work, as the action does now.
+   Never stash or discard the user's work. After "yes", run
+   `python3 <project>/scripts/merge_check.py merge --base-sha <base_sha>` in the
+   same folder, with the hash from the check. If it fails, show its message
+   and stop. The script aborted the merge, so the branch is as before.
+6. Show `merge_sha` and the `kept` lines. Then run `scripts/run-checks.sh`. If
+   the checks fail, stop and report the failure.
+
+A second run after the merge finds the base commit in the branch and merges
+nothing.
+
 ## Feature pull requests
 
 When every task is done, run `/anchor spec-review`. The outer action saves the

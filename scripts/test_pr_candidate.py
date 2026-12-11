@@ -165,6 +165,15 @@ class CandidateTests(unittest.TestCase):
         git(self.repo, "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit", "base")
         self.assertIn("changed since review: fix.py", self.verify(False).stderr)
 
+    def test_snapshot_keeps_the_git_hook_setting(self):
+        git(self.repo, "config", "core.hooksPath", ".githooks")
+        proc = self.invoke("snapshot", str(self.root / "trial"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        clean = Path(json.loads(proc.stdout)["project"])
+        setting = subprocess.run(["git", "-C", str(clean), "config", "core.hooksPath"],
+                                 text=True, capture_output=True).stdout.strip()
+        self.assertEqual(setting, ".githooks")
+
     def test_dirty_log_excluded_from_snapshot(self):
         head = self.record()
         (self.repo / "lesson.txt").write_text("Local note")

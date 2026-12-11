@@ -1,9 +1,12 @@
-"""Check whether the feature branch merges cleanly with its base branch.
-Changes nothing in the checkout or the branch. Run: merge_check.py check --base BRANCH
+"""Check whether the feature branch merges cleanly with its base branch, and
+merge it when only Current work conflicts.
+check changes nothing in the checkout or the branch: merge_check.py check --base BRANCH
+merge merges the tested commit: merge_check.py merge --base-sha HASH [--next LINE]
 """
 import argparse
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -46,10 +49,19 @@ def current_work_only(text):
     return found
 
 
-def check(base, remote, current_work):
-    require_git_2_38()
+def require_no_merge_in_progress():
     if git("rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
         raise Stop("A merge is in progress in this checkout. Finish or abort it first.")
+
+
+def names(*args):
+    """The NUL-separated paths that a git command prints."""
+    return [name for name in git(*args)[1].decode().split("\0") if name]
+
+
+def check(base, remote, current_work):
+    require_git_2_38()
+    require_no_merge_in_progress()
     code, _, error = git("fetch", "--quiet", remote, base)
     if code:
         raise Stop(f"The fetch of {base} from {remote} failed: {error}")
@@ -72,8 +84,86 @@ def check(base, remote, current_work):
     return {"status": status, "base_sha": base_sha, "paths": paths}
 
 
+def keep_ours(text):
+    """Resolve each conflict region to this branch's side."""
+    kept, side = [], None
+    for line in text.splitlines(keepends=True):
+        if line.startswith("<<<<<<<"):
+            side = "ours"
+        elif side and line.startswith(("|||||||", "=======")):
+            side = "theirs"
+        elif side and line.startswith(">>>>>>>"):
+            side = None
+        elif side != "theirs":
+            kept.append(line)
+    return "".join(kept)
+
+
+def current_work_lines(text):
+    return [line for line in text.splitlines() if CURRENT_WORK.match(line)]
+
+
+def uncommitted():
+    """Paths with uncommitted changes, untracked files included."""
+    entries = git("status", "--porcelain", "-z", "--untracked-files=all")[1].decode().split("\0")
+    paths, rest = [], iter(entries)
+    for entry in rest:
+        if entry:
+            paths.append(entry[3:])
+            if entry[0] in "RC":
+                next(rest, None)  # the old path of a rename or copy
+    return paths
+
+
+def blocked_paths(base_sha):
+    """Uncommitted paths that the feature changed or that the merge would change."""
+    point = git("merge-base", "HEAD", base_sha)[1].decode().strip()
+    tree = git("merge-tree", "--write-tree", base_sha, "HEAD")[1].decode().split()[0]
+    changed = set(names("diff", "--name-only", "-z", point, "HEAD"))
+    changed |= set(names("diff", "--name-only", "-z", "HEAD", tree))
+    return sorted(set(uncommitted()) & changed)
+
+
+def abort(message):
+    git("merge", "--abort")
+    raise Stop(message)
+
+
 def merge(base_sha, next_line):
-    raise NotImplementedError("merge is not implemented")
+    require_git_2_38()
+    require_no_merge_in_progress()
+    if git("cat-file", "-e", base_sha + "^{commit}")[0]:
+        raise Stop(f"{base_sha} is not a commit in this repo. Run check first.")
+    if git("merge-base", "--is-ancestor", base_sha, "HEAD")[0] == 0:
+        text = git("show", "HEAD:CLAUDE.md")[1].decode()
+        return {"merged": False, "merge_sha": git("rev-parse", "HEAD")[1].decode().strip(),
+                "kept": current_work_lines(text)}
+    if git("diff", "--cached", "--quiet")[0]:
+        raise Stop("Staged changes are in the index. Commit or unstage them first.")
+    blocked = blocked_paths(base_sha)
+    if blocked:
+        raise Stop("Uncommitted changes in files that the feature or the merge changes: "
+                   + ", ".join(blocked) + ". Nothing was merged.")
+    code, out, error = git("merge", "--no-commit", "--no-ff", base_sha)
+    conflicts = sorted(names("diff", "--name-only", "--diff-filter=U", "-z"))
+    if code and not conflicts:
+        abort(f"Git refused the merge: {error or out.decode().strip()}")
+    claude = Path("CLAUDE.md")
+    if conflicts:
+        if conflicts != ["CLAUDE.md"] or not current_work_only(claude.read_text()):
+            abort("Another conflict: " + ", ".join(conflicts) + ". The merge was aborted.")
+        claude.write_text(keep_ours(claude.read_text()))
+    if next_line is not None and claude.exists():
+        claude.write_text(re.sub(r"(?m)^- Next:.*$", lambda _: f"- Next: {next_line}",
+                                 claude.read_text(), count=1))
+    if claude.exists():
+        git("add", "CLAUDE.md")
+    code, out, error = git("commit", "--no-edit")
+    if code:
+        abort("Git refused the merge commit: " + "\n".join(
+            part for part in (out.decode().strip(), error) if part))
+    return {"merged": True, "merge_sha": git("rev-parse", "HEAD")[1].decode().strip(),
+            "kept": current_work_lines(claude.read_text() if claude.exists() else "")}
 
 
 def main(argv=None):
@@ -88,6 +178,10 @@ def main(argv=None):
     two.add_argument("--next")
     args = parser.parse_args(argv)
     try:
+        code, out, error = git("rev-parse", "--show-toplevel")
+        if code:
+            raise Stop(f"Not in a Git repo: {error}")
+        os.chdir(out.decode().strip())  # paths and CLAUDE.md are relative to the repo root
         if args.command == "merge":
             print(json.dumps(merge(args.base_sha, args.next)))
             return 0

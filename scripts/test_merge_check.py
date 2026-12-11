@@ -337,5 +337,49 @@ class MergeCheckTests(unittest.TestCase):
         self.assertNotIn("build T", committed)
         self.assertEqual(git(self.work, "status", "--porcelain"), "")
 
+    def test_merge_keeps_crlf_line_endings(self):
+        crlf = {"base": CLAUDE.replace("\n", "\r\n").encode(),
+                "ours": self.OURS.replace("\n", "\r\n").encode(),
+                "theirs": self.THEIRS.replace("\n", "\r\n").encode()}
+        (self.other / "CLAUDE.md").write_bytes(crlf["base"])
+        commit(self.other, "base stores CRLF")
+        git(self.other, "push", "-q", "origin", "main")
+        git(self.work, "pull", "-q", "--ff-only", "origin", "main")
+        (self.work / "CLAUDE.md").write_bytes(crlf["ours"])
+        commit(self.work, "feature")
+        (self.other / "CLAUDE.md").write_bytes(crlf["theirs"])
+        commit(self.other, "base")
+        git(self.other, "push", "-q", "origin", "main")
+        found = self.result("--current-work")
+        self.assertEqual(found["status"], "current-work")
+        self.merged(found["base_sha"], "--next", "/anchor review")
+        merged = subprocess.check_output(["git", "-C", str(self.work), "show", "HEAD:CLAUDE.md"])
+        self.assertEqual(merged, crlf["ours"].replace(b"/anchor build T3", b"/anchor review"))
+
+    def not_utf8_conflict(self):
+        """A Current work conflict, and a CLAUDE.md line that isn't valid UTF-8."""
+        (self.work / "CLAUDE.md").write_bytes(self.OURS.encode() + b"- Note: caf\xff\n")
+        commit(self.work, "feature")
+        return self.advance_base({"CLAUDE.md": self.THEIRS})
+
+    def test_check_reports_a_claude_md_that_is_not_utf8(self):
+        self.not_utf8_conflict()
+        run = self.check("--current-work")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertTrue(run.stderr.startswith("merge_check: "), run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
+        self.assertEqual(run.stdout, "")
+
+    def test_merge_aborts_on_an_error_after_it_starts(self):
+        base = self.not_utf8_conflict()
+        git(self.work, "fetch", "-q", "origin")
+        before = self.state()
+        run = self.merge(base)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertTrue(run.stderr.startswith("merge_check: "), run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assert_unchanged(before)
+
 if __name__ == "__main__":
     unittest.main()

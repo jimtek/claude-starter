@@ -24,6 +24,24 @@ def git(*args):
     return run.returncode, run.stdout, run.stderr.decode().strip()
 
 
+def claude_text(data):
+    """CLAUDE.md as text. Line endings stay as stored."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Stop(f"CLAUDE.md isn't valid UTF-8: {error}.") from None
+
+
+def read(path):
+    with open(path, encoding="utf-8", newline="") as file:
+        return file.read()
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        file.write(text)
+
+
 def require_git_2_38():
     version = os.environ.get("MERGE_CHECK_GIT_VERSION")
     if version is None:
@@ -78,8 +96,7 @@ def check(base, remote, current_work):
     paths = sorted(set(paths))
     status = "clean" if code == 0 else "other"
     if code == 1 and current_work and paths == ["CLAUDE.md"]:
-        text = git("show", f"{tree}:CLAUDE.md")[1].decode()
-        if current_work_only(text):
+        if current_work_only(claude_text(git("show", f"{tree}:CLAUDE.md")[1])):
             status = "current-work"
     return {"status": status, "base_sha": base_sha, "paths": paths}
 
@@ -124,18 +141,13 @@ def blocked_paths(base_sha):
     return sorted(set(uncommitted()) & changed)
 
 
-def abort(message):
-    git("merge", "--abort")
-    raise Stop(message)
-
-
 def merge(base_sha, next_line):
     require_git_2_38()
     require_no_merge_in_progress()
     if git("cat-file", "-e", base_sha + "^{commit}")[0]:
         raise Stop(f"{base_sha} is not a commit in this repo. Run check first.")
     if git("merge-base", "--is-ancestor", base_sha, "HEAD")[0] == 0:
-        text = git("show", "HEAD:CLAUDE.md")[1].decode()
+        text = claude_text(git("show", "HEAD:CLAUDE.md")[1])
         return {"merged": False, "merge_sha": git("rev-parse", "HEAD")[1].decode().strip(),
                 "kept": current_work_lines(text)}
     if git("diff", "--cached", "--quiet")[0]:
@@ -145,25 +157,38 @@ def merge(base_sha, next_line):
         raise Stop("Uncommitted changes in files that the feature or the merge changes: "
                    + ", ".join(blocked) + ". Nothing was merged.")
     code, out, error = git("merge", "--no-commit", "--no-ff", base_sha)
+    try:
+        kept = finish_merge(code, out, error, next_line)
+    except Exception as failure:  # any error after the merge starts: leave the checkout as it was
+        git("merge", "--abort")
+        if isinstance(failure, Stop):
+            raise
+        raise Stop(f"The merge failed: {failure}. The merge was aborted.") from None
+    return {"merged": True, "merge_sha": git("rev-parse", "HEAD")[1].decode().strip(),
+            "kept": kept}
+
+
+def finish_merge(code, out, error, next_line):
+    """Resolve CLAUDE.md, commit the merge and return the kept Current work lines."""
     conflicts = sorted(names("diff", "--name-only", "--diff-filter=U", "-z"))
     if code and not conflicts:
-        abort(f"Git refused the merge: {error or out.decode().strip()}")
+        raise Stop(f"Git refused the merge: {error or out.decode().strip()}")
     claude = Path("CLAUDE.md")
     if conflicts:
-        if conflicts != ["CLAUDE.md"] or not current_work_only(claude.read_text()):
-            abort("Another conflict: " + ", ".join(conflicts) + ". The merge was aborted.")
-        claude.write_text(keep_ours(claude.read_text()))
+        if conflicts != ["CLAUDE.md"] or not current_work_only(read(claude)):
+            raise Stop("Another conflict: " + ", ".join(conflicts) + ". The merge was aborted.")
+        write(claude, keep_ours(read(claude)))
     if next_line is not None and claude.exists():
-        claude.write_text(re.sub(r"(?m)^- Next:.*$", lambda _: f"- Next: {next_line}",
-                                 claude.read_text(), count=1))
+        write(claude, re.sub(r"(?m)^- Next:[^\r\n]*", lambda _: f"- Next: {next_line}",
+                             read(claude), count=1))
+    kept = current_work_lines(read(claude)) if claude.exists() else []
     if claude.exists():
         git("add", "CLAUDE.md")
     code, out, error = git("commit", "--no-edit")
     if code:
-        abort("Git refused the merge commit: " + "\n".join(
+        raise Stop("Git refused the merge commit: " + "\n".join(
             part for part in (out.decode().strip(), error) if part))
-    return {"merged": True, "merge_sha": git("rev-parse", "HEAD")[1].decode().strip(),
-            "kept": current_work_lines(claude.read_text() if claude.exists() else "")}
+    return kept
 
 
 def main(argv=None):

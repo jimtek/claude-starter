@@ -54,6 +54,9 @@ class MergeCheckTests(unittest.TestCase):
         subprocess.check_call(["git", "clone", "-q", str(self.remote), str(self.work)],
                               stderr=subprocess.DEVNULL)
         git(self.work, "checkout", "-q", "-b", "main")
+        # The script commits with the repo's identity. A CI runner has none.
+        git(self.work, "config", "user.name", "Test")
+        git(self.work, "config", "user.email", "test@example.invalid")
         write(self.work, "CLAUDE.md", CLAUDE)
         write(self.work, "docs/handoff.md", "Handoff\n")
         write(self.work, "src/app.py", "print('a')\n")

@@ -72,6 +72,10 @@ def check(base, remote, current_work):
     return {"status": status, "base_sha": base_sha, "paths": paths}
 
 
+def merge(base_sha, next_line):
+    raise NotImplementedError("merge is not implemented")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -79,8 +83,14 @@ def main(argv=None):
     one.add_argument("--base", required=True)
     one.add_argument("--remote", default="origin")
     one.add_argument("--current-work", action="store_true")
+    two = commands.add_parser("merge")
+    two.add_argument("--base-sha", required=True)
+    two.add_argument("--next")
     args = parser.parse_args(argv)
     try:
+        if args.command == "merge":
+            print(json.dumps(merge(args.base_sha, args.next)))
+            return 0
         print(json.dumps(check(args.base, args.remote, args.current_work)))
     except Stop as stop:
         print(f"merge_check: {stop}", file=sys.stderr)

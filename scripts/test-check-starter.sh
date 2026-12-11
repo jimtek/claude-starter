@@ -508,6 +508,9 @@ run_case "the merge check script is missing" \
 run_case "review doesn't run the merge check" \
   "merge check: .claude/skills/anchor/actions/review.md doesn't run scripts/merge_check.py" \
   'edit .claude/skills/anchor/actions/review.md "/merge_check\.py/d"'
+run_case "open-pr doesn't run the merge check" \
+  "merge check: .claude/skills/anchor/actions/pr.md doesn't run scripts/merge_check.py" \
+  'edit .claude/skills/anchor/actions/pr.md "/merge_check\.py/d"'
 run_case "the workflow has no merge check section" \
   "merge check: docs/workflow.md has no section \"Checking the merge before the final review\"" \
   'edit docs/workflow.md "/^## Checking the merge before the final review$/d"'

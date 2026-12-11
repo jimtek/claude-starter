@@ -21,11 +21,6 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    the final line record each explicitly accepted finding in report order as
    `- Accepted <code hash> round <round> I1: <finding and user's reason>`.
    Never interpret approval to publish as acceptance of a finding.
-   Then check the merge with `scripts/merge_check.py`, as "Checking the merge
-   before the final review" in docs/workflow.md says. Stop where it says to
-   stop, with no push. For a merge, add `--next "/anchor review"`. After a
-   merge and passing checks, name `/anchor review` and stop. Never push a
-   merge that the final review didn't cover.
 3. Draft the PR from the actual changes. Include reading order, local test
    evidence, risk and rollback limits. In Testing, list each manual check
    from the plan's Test strategy. Give its observed result for this candidate,
@@ -38,7 +33,12 @@ one PR. The user merges it. For the setup PR, follow setup.md.
 4. Commit only the approved review line, dispositions and Current work pointer,
    if needed. Isolate the approved hunks from unrelated staged and unstaged
    edits. If they cannot be safely separated, stop. In a companion commit
-   bookkeeping in the companion only. Capture the source branch's full SHA.
+   bookkeeping in the companion only. Then check the merge with
+   `scripts/merge_check.py`, as "Checking the merge before the final review"
+   in docs/workflow.md says. Stop where it says to stop, with no push. For a
+   merge, add `--next "/anchor review"`. After a merge and passing checks,
+   name `/anchor review` and stop. Never push a merge that the final review
+   didn't cover. Capture the source branch's full SHA.
    From the project or companion root run `python3 scripts/pr_candidate.py
    snapshot <new-directory>` in a temporary location outside both repos.
    Its JSON identifies the two checkouts and their full commits. Confirm the

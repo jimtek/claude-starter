@@ -144,7 +144,9 @@ before the push. An interim review doesn't check.
    Never stash or discard the user's work. After "yes", run
    `python3 <project>/scripts/merge_check.py merge --base-sha <base_sha>` in the
    same folder, with the hash from the check. If it fails, show its message
-   and stop. The script aborted the merge, so the branch is as before.
+   and stop. The message says that the merge was aborted or that nothing was
+   merged. In both cases the branch is as before. If the message says that the
+   abort failed, tell the user to check the checkout.
 6. Show `merge_sha` and the `kept` lines. Then run `scripts/run-checks.sh`. If
    the checks fail, stop and report the failure.
 

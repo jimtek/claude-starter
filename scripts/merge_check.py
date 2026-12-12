@@ -207,6 +207,8 @@ def merge(base_sha, next_line):
         kept = finish_merge(code, out, error, next_line)
     except Exception as failure:  # any error after the merge starts: leave the checkout as it was
         reason = str(failure) if isinstance(failure, Stop) else f"The merge failed: {failure}."
+        if git("rev-parse", "-q", "--verify", "MERGE_HEAD")[0]:  # Git refused before the merge started
+            raise Stop(f"{reason}\nNothing was merged.") from None
         code, _, error = git("merge", "--abort")
         if code:
             raise Stop(f"{reason}\ngit merge --abort failed: {error}\n"

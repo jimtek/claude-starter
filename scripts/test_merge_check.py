@@ -475,6 +475,20 @@ class MergeCheckTests(unittest.TestCase):
         self.assertNotIn("The merge was aborted", run.stderr)
         self.assertEqual(run.stdout, "")
 
+    def test_merge_refused_before_it_starts_says_nothing_was_merged(self):
+        base = self.current_work_conflict(foo="a file from the base\n")
+        write(self.work, "foo/a", "untracked\n")
+        before = self.state()
+        run = self.merge(base)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertTrue(run.stderr.startswith("merge_check: "), run.stderr)
+        self.assertIn("Git refused the merge", run.stderr)
+        self.assertIn("Nothing was merged.", run.stderr)
+        self.assertNotIn("merge --abort failed", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assert_unchanged(before)
+        self.assertEqual((self.work / "foo/a").read_text(), "untracked\n")
+
 
 if __name__ == "__main__":
     unittest.main()

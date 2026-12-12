@@ -156,7 +156,7 @@ def set_next(text, next_line):
         if current and line.startswith("- Next:"):
             lines[number] = f"- Next: {next_line}" + line[len(line.rstrip("\r\n")):]
             return "".join(lines)
-    raise Stop("CLAUDE.md has no Next line under ## Current work. The merge was aborted.")
+    raise Stop("CLAUDE.md has no Next line under ## Current work.")
 
 
 def uncommitted():
@@ -206,10 +206,12 @@ def merge(base_sha, next_line):
     try:
         kept = finish_merge(code, out, error, next_line)
     except Exception as failure:  # any error after the merge starts: leave the checkout as it was
-        git("merge", "--abort")
-        if isinstance(failure, Stop):
-            raise
-        raise Stop(f"The merge failed: {failure}. The merge was aborted.") from None
+        reason = str(failure) if isinstance(failure, Stop) else f"The merge failed: {failure}."
+        code, _, error = git("merge", "--abort")
+        if code:
+            raise Stop(f"{reason}\ngit merge --abort failed: {error}\n"
+                       "Check the checkout: the merge may still be in progress.") from None
+        raise Stop(f"{reason}\nThe merge was aborted.") from None
     return {"merged": True, "merge_sha": git("rev-parse", "HEAD")[1].decode().strip(),
             "kept": kept}
 
@@ -222,7 +224,7 @@ def finish_merge(code, out, error, next_line):
     claude = Path("CLAUDE.md")
     if conflicts:
         if conflicts != ["CLAUDE.md"] or not current_work_only(read(claude)):
-            raise Stop("Another conflict: " + ", ".join(conflicts) + ". The merge was aborted.")
+            raise Stop("Another conflict: " + ", ".join(conflicts) + ".")
         write(claude, keep_ours(read(claude)))
     if claude.exists():
         write(claude, keep_head_lines(read(claude)))

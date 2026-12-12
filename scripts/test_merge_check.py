@@ -4,6 +4,7 @@ Run: python3 scripts/test_merge_check.py
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -423,6 +424,57 @@ class MergeCheckTests(unittest.TestCase):
         merged = (self.work / "CLAUDE.md").read_text()
         self.assertIn("\n- Next: ask about the logo\n", merged)
         self.assertIn("\n- Task: T3\n- Next: /anchor review\n", merged)
+
+    def test_merge_keeps_feature_lines_outside_the_conflict(self):
+        # Git merges the base's Spec line on its own: only Next conflicts.
+        ours = CLAUDE.replace("build T1", "build T3")
+        self.feature({"src/feature": "x\n", "CLAUDE.md": ours})
+        self.advance_base({"CLAUDE.md": CLAUDE.replace("specs/001-demo", "specs/009-fix")
+                           .replace("build T1", "build T2")})
+        found = self.result("--current-work")
+        self.assertEqual(found["status"], "current-work")
+        kept = self.merged(found["base_sha"], "--next", "/anchor review")["kept"]
+        self.assertEqual(kept, ["- Spec: specs/001-demo", "- Task: T1",
+                                "- Next: /anchor review"])
+        self.assertEqual(git(self.work, "show", "HEAD:CLAUDE.md") + "\n",
+                         ours.replace("/anchor build T3", "/anchor review"))
+
+    def test_merge_without_shared_history_stops_with_a_message(self):
+        git(self.other, "checkout", "-q", "--orphan", "unrelated")
+        write(self.other, "CLAUDE.md", self.THEIRS)
+        unrelated = commit(self.other, "no shared history")
+        git(self.other, "push", "-q", "origin", "unrelated")
+        self.feature({"src/feature": "x\n", "CLAUDE.md": self.OURS})
+        git(self.work, "fetch", "-q", "origin")
+        before = self.state()
+        run = self.merge(unrelated)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertTrue(run.stderr.startswith("merge_check: "), run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assert_unchanged(before)
+
+    def test_failed_abort_says_to_check_the_checkout(self):
+        base = self.current_work_conflict()
+        hook = self.work / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        stand_in = self.work.parent / "bin"
+        stand_in.mkdir()
+        (stand_in / "git").write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = merge ] && [ "$2" = --abort ]; then\n'
+            "  echo 'abort refused' >&2\n  exit 1\nfi\n"
+            f'exec "{shutil.which("git")}" "$@"\n')
+        (stand_in / "git").chmod(0o755)
+        run = self.merge(base, env={"PATH": f"{stand_in}{os.pathsep}{os.environ['PATH']}"})
+        self.assertNotEqual(run.returncode, 0)
+        self.assertTrue(run.stderr.startswith("merge_check: "), run.stderr)
+        self.assertIn("merge --abort failed", run.stderr)
+        self.assertIn("Check the checkout", run.stderr)
+        self.assertNotIn("The merge was aborted", run.stderr)
+        self.assertEqual(run.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()

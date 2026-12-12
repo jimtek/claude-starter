@@ -130,6 +130,25 @@ def current_work_lines(text):
             if current and CURRENT_WORK.match(line)]
 
 
+def keep_head_lines(text):
+    """Set each Current work line to its value in HEAD:CLAUDE.md. Line endings stay.
+    Git merges a base change outside a conflict region without asking."""
+    code, data, _ = git("show", "HEAD:CLAUDE.md")
+    if code:
+        return text
+    head = {}
+    for line, current in sections(claude_text(data).splitlines()):
+        found = CURRENT_WORK.match(line)
+        if current and found:
+            head.setdefault(found[1], line)
+    lines = text.splitlines(keepends=True)
+    for number, (line, current) in enumerate(sections(lines)):
+        found = CURRENT_WORK.match(line)
+        if current and found and found[1] in head:
+            lines[number] = head[found[1]] + line[len(line.rstrip("\r\n")):]
+    return "".join(lines)
+
+
 def set_next(text, next_line):
     """Replace the Next line under Current work. Its line ending stays."""
     lines = text.splitlines(keepends=True)
@@ -198,6 +217,8 @@ def finish_merge(code, out, error, next_line):
         if conflicts != ["CLAUDE.md"] or not current_work_only(read(claude)):
             raise Stop("Another conflict: " + ", ".join(conflicts) + ". The merge was aborted.")
         write(claude, keep_ours(read(claude)))
+    if claude.exists():
+        write(claude, keep_head_lines(read(claude)))
     if next_line is not None and claude.exists():
         write(claude, set_next(read(claude), next_line))
     kept = current_work_lines(read(claude)) if claude.exists() else []

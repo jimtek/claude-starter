@@ -173,8 +173,15 @@ def uncommitted():
 
 def blocked_paths(base_sha):
     """Uncommitted paths that the feature changed or that the merge would change."""
-    point = git("merge-base", "HEAD", base_sha)[1].decode().strip()
-    tree = git("merge-tree", "--write-tree", base_sha, "HEAD")[1].decode().split()[0]
+    code, out, error = git("merge-base", "HEAD", base_sha)
+    if code:
+        raise Stop(f"{base_sha} and HEAD have no common commit: {error or 'git merge-base failed'}. "
+                   "Nothing was merged.")
+    point = out.decode().strip()
+    code, out, error = git("merge-tree", "--write-tree", base_sha, "HEAD")
+    if code not in (0, 1) or not out.split():
+        raise Stop(f"git merge-tree failed: {error}. Nothing was merged.")
+    tree = out.decode().split()[0]
     changed = set(names("diff", "--name-only", "-z", point, "HEAD"))
     changed |= set(names("diff", "--name-only", "-z", "HEAD", tree))
     return sorted(set(uncommitted()) & changed)

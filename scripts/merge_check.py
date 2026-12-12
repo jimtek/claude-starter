@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -83,7 +84,10 @@ def require_no_merge_in_progress():
 
 def names(*args):
     """The NUL-separated paths that a git command prints."""
-    return [name for name in git(*args)[1].decode().split("\0") if name]
+    code, out, error = git(*args)
+    if code:
+        raise Stop(f"git {args[0]} failed: {error}")
+    return [os.fsdecode(name) for name in out.split(b"\0") if name]
 
 
 def check(base, remote, current_work):
@@ -159,16 +163,27 @@ def set_next(text, next_line):
     raise Stop("CLAUDE.md has no Next line under ## Current work.")
 
 
-def uncommitted():
-    """Paths with uncommitted changes, untracked files included."""
-    entries = git("status", "--porcelain", "-z", "--untracked-files=all")[1].decode().split("\0")
-    paths, rest = [], iter(entries)
-    for entry in rest:
-        if entry:
-            paths.append(entry[3:])
-            if entry[0] in "RC":
-                next(rest, None)  # the old path of a rename or copy
-    return paths
+def changed_paths(*revisions):
+    return set(names("diff", "--no-renames", "--name-only", "-z", *revisions, "--"))
+
+
+def local_obstruction(path, tracked):
+    """Find the first existing entry in the way of a new file."""
+    entry = Path()
+    for part in Path(path).parts:
+        entry /= part
+        try:
+            mode = entry.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise Stop(f"Could not check {entry}: {error}. Nothing was merged.") from None
+        if str(entry) == path:
+            return path
+        if not stat.S_ISDIR(mode):
+            # A clean tracked file can become a directory in the merge.
+            return None if str(entry) in tracked else str(entry)
+    return None
 
 
 def blocked_paths(base_sha):
@@ -181,10 +196,18 @@ def blocked_paths(base_sha):
     code, out, error = git("merge-tree", "--write-tree", base_sha, "HEAD")
     if code not in (0, 1) or not out.split():
         raise Stop(f"git merge-tree failed: {error}. Nothing was merged.")
-    tree = out.decode().split()[0]
-    changed = set(names("diff", "--name-only", "-z", point, "HEAD"))
-    changed |= set(names("diff", "--name-only", "-z", "HEAD", tree))
-    return sorted(set(uncommitted()) & changed)
+    tree = out.split(maxsplit=1)[0].decode("ascii")
+    candidates = changed_paths(point, "HEAD") | changed_paths("HEAD", tree)
+    staged = changed_paths("--cached", "HEAD")
+    tracked = set(names("ls-tree", "-r", "-z", "--name-only", "HEAD"))
+    unstaged = changed_paths()
+
+    blocked = staged | (candidates & unstaged)
+    for path in candidates - tracked:
+        obstruction = local_obstruction(path, tracked)
+        if obstruction is not None:
+            blocked.add(obstruction)
+    return sorted(blocked)
 
 
 def merge(base_sha, next_line):
@@ -196,13 +219,10 @@ def merge(base_sha, next_line):
         text = claude_text(git("show", "HEAD:CLAUDE.md")[1])
         return {"merged": False, "merge_sha": git("rev-parse", "HEAD")[1].decode().strip(),
                 "kept": current_work_lines(text)}
-    if git("diff", "--cached", "--quiet")[0]:
-        raise Stop("Staged changes are in the index. Commit or unstage them first.")
     blocked = blocked_paths(base_sha)
     if blocked:
-        raise Stop("Uncommitted changes in files that the feature or the merge changes: "
-                   + ", ".join(blocked) + ". Nothing was merged.")
-    code, out, error = git("merge", "--no-commit", "--no-ff", base_sha)
+        raise Stop("Local changes block the merge: " + ", ".join(blocked) + ". Nothing was merged.")
+    code, out, error = git("merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base_sha)
     try:
         kept = finish_merge(code, out, error, next_line)
     except Exception as failure:  # any error after the merge starts: leave the checkout as it was

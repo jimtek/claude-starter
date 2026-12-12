@@ -475,9 +475,50 @@ class MergeCheckTests(unittest.TestCase):
         self.assertNotIn("The merge was aborted", run.stderr)
         self.assertEqual(run.stdout, "")
 
+    def test_merge_stops_before_overwriting_ignored_file(self):
+        paths = ("secret.txt", "local-link", "local-dir")
+        self.advance_base({".gitignore": "\n".join(paths) + "\n"})
+        git(self.work, "pull", "--ff-only", "origin", "main")
+        for path in paths:
+            write(self.other, path, "tracked\n")
+        git(self.other, "add", "-f", "--", *paths)
+        base = self.current_work_conflict()
+
+        secret = self.work / "secret.txt"
+        secret.write_bytes(b"MY LOCAL SECRET\n")
+        link = self.work / "local-link"
+        link.symlink_to("missing-target")
+        write(self.work, "local-dir/notes", "local notes\n")
+        before = self.state()
+        index = git(self.work, "write-tree")
+
+        # Detect any attempt to start the merge before it can write files.
+        stand_in = self.work.parent / "bin"
+        stand_in.mkdir()
+        wrapper = stand_in / "git"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = merge ]; then echo "unexpected merge" >&2; exit 1; fi\n'
+            f'exec "{shutil.which("git")}" "$@"\n')
+        wrapper.chmod(0o755)
+        env = {"PATH": f"{stand_in}{os.pathsep}{os.environ['PATH']}"}
+        for extra in ((), ("--next", "/anchor review")):
+            with self.subTest(extra=extra):
+                run = self.merge(base, *extra, env=env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertNotIn("unexpected merge", run.stderr)
+                for path in paths:
+                    self.assertIn(path, run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assert_unchanged(before)
+                self.assertEqual(git(self.work, "write-tree"), index)
+                self.assertEqual(secret.read_bytes(), b"MY LOCAL SECRET\n")
+                self.assertEqual(os.readlink(link), "missing-target")
+                self.assertEqual((self.work / "local-dir/notes").read_bytes(), b"local notes\n")
+
     def test_merge_refused_before_it_starts_says_nothing_was_merged(self):
-        base = self.current_work_conflict(foo="a file from the base\n")
-        write(self.work, "foo/a", "untracked\n")
+        base = self.current_work_conflict()
+        (self.work / ".git/index.lock").touch()
         before = self.state()
         run = self.merge(base)
         self.assertNotEqual(run.returncode, 0)
@@ -487,7 +528,7 @@ class MergeCheckTests(unittest.TestCase):
         self.assertNotIn("merge --abort failed", run.stderr)
         self.assertEqual(run.stdout, "")
         self.assert_unchanged(before)
-        self.assertEqual((self.work / "foo/a").read_text(), "untracked\n")
+        self.assertTrue((self.work / ".git/index.lock").exists())
 
 
 if __name__ == "__main__":

@@ -111,9 +111,10 @@ def check_delta(repo, reviewed, feature=None, additions=None):
                 if text.startswith("## Current work\n"):
                     before, header, rest = "", "## Current work\n", text[len("## Current work\n"):]
                 section, following, tail = rest.partition("\n## ")
-                section = re.sub(rf"(?m)^{next_line}$", "- Next: ACCEPTED", section)
                 section = re.sub(r"(?m)^- Task: (?:none|T[1-9]\d*)$", "- Task:", section)
-                return before + header + section + following + tail
+                # None is not text, so no line in CLAUDE.md can equal a hidden Next line.
+                lines = [None if re.fullmatch(next_line, line) else line for line in section.split("\n")]
+                return before, header, lines, following, tail
             if mask(old) != mask(new):
                 # Equal once every Next line is hidden: the Next line alone caused the difference.
                 if mask(old, "- Next:.*") == mask(new, "- Next:.*"):

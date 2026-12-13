@@ -108,6 +108,7 @@ this action asks for approval or directs a stop for review of a draft or tests.
 7. Show the whole spec and its sequence. Resolve outstanding questions before
    approval. If I ask for a change, make it and show the whole spec again.
 8. With a valid decision for this scope, set `Status: approved` and commit. If
-   the commit fails, set `Status: draft` and `Approval: pending` again, show me
-   the error and say that the spec isn't approved. Otherwise tell me the next
-   step is `/anchor chart`.
+   the commit fails, unstage the files that you staged for it, so that no
+   approved version stays staged. Then set `Status: draft` and
+   `Approval: pending` again, show me the error and say that the spec isn't
+   approved. Otherwise tell me the next step is `/anchor chart`.

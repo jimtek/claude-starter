@@ -537,6 +537,17 @@ run_case "the workflow has no merge check section" \
   "merge check: docs/workflow.md has no section \"Checking the merge before the final review\"" \
   'edit docs/workflow.md "/^## Checking the merge before the final review$/d"'
 
+section "Feature spec interview"
+run_case "the brief parts are missing or out of order" \
+  "brief parts: .claude/skills/anchor/actions/brief.md doesn't list Goal, Reasoning, Constraints, Acceptance criteria, Review and approve, in that order" \
+  'edit .claude/skills/anchor/actions/brief.md "s/| 2 | Reasoning |/| 2 | Constraints |/;s/| 3 | Constraints |/| 3 | Reasoning |/"'
+run_case "two brief parts have the same number" \
+  "brief parts:" \
+  'edit .claude/skills/anchor/actions/brief.md "s/| 2 | Reasoning |/| 3 | Reasoning |/"'
+run_case "the brief part number and name have extra padding" pass \
+  'edit .claude/skills/anchor/actions/brief.md "s/| 2 | Reasoning |/|  2  |  Reasoning  |/" &&
+   grep -Fq "|  2  |  Reasoning  |" .claude/skills/anchor/actions/brief.md'
+
 section "Review hosts"
 run_case "Claude Code lost the forked skill" "review host: Claude Code" \
   'edit .claude/skills/anchor/actions/review.md "/^- Claude Code:/d"'

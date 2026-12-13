@@ -185,9 +185,15 @@ date, it shows the right one and says what to update. The rules are in
 `.claude/skills/anchor/diagrams.md`.
 
 ## Interviews
-`/anchor setup` and `/anchor spec-feature` each have up to 5 parts, and every question
-says which one you're in. Claude asks in the question dialog: you pick an option
-or type your answer under "Other". Details: `docs/interviews.md`.
+`/anchor setup` and `/anchor spec-feature` each have up to 5 parts.
+- `/anchor setup` asks one part at a time in the question dialog. Every
+  question says which part you're in. You pick an option or type your answer
+  under "Other".
+- `/anchor spec-feature` asks every missing question in one chat message,
+  grouped by part, and names the parts that are already filled. It asks again
+  only about a gap that changes the spec.
+
+Details: `docs/interviews.md`.
 
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed

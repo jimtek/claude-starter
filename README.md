@@ -100,8 +100,13 @@ ln -s ../../.claude/skills/anchor .agents/skills/anchor
 ln -s ../../.claude/skills/spec-review .agents/skills/spec-review
 ```
 
-The `spec-review` action currently uses Claude Code's `Skill` tool to
-start `spec-review`.
+Run `$anchor review` in Codex to start a fresh reviewer with the current model.
+In Claude Code, `/anchor review` starts the forked spec-review skill.
+For reviews in Google Antigravity, open the same project or companion root
+and run `/anchor review`. Anchor starts a fresh Gemini 4 Carbon session
+through the Antigravity CLI. Your account needs access to Carbon.
+If the selected reviewer cannot complete the review, Anchor reports the
+failure and leaves the review history untouched.
 
 ## Workflow
 `/anchor` is the only command to learn. Type `/anchor help` to see every action, or

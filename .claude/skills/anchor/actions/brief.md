@@ -24,31 +24,39 @@ this action asks for approval or directs a stop for review of a draft or tests.
 3. Copy `specs/_template/` to `specs/NNN-short-name/`.
 4. Set "Spec:" under "Current work" in CLAUDE.md to that folder, and "Task:" to
    none.
-5. Read `docs/interviews.md` and follow it. The parts are:
+5. Read `docs/interviews.md` and follow it, with its section "In `/anchor brief`".
+   The parts are:
 
-   | Part | Name | Covers |
-   |---|---|---|
-   | 1 | Problem | who needs what, and why |
-   | 2 | Behavior | what the user can do or see |
-   | 3 | Edge cases and failures | limits, bad input, errors |
-   | 4 | Out of scope | what this feature won't do |
-   | 5 | Review and approve | steps 6 to 8; no new interview topics |
+   | Part | Name | Covers | Goes into |
+   |---|---|---|---|
+   | 1 | Goal | what I want to achieve, who needs it, what the user can do or see, what project terms mean | "Problem" and "Behavior" |
+   | 2 | Reasoning | why the goal is important | "Problem" |
+   | 3 | Constraints | what boundaries you must respect, and what is out of scope | "Behavior" and "Out of scope" |
+   | 4 | Acceptance criteria | how I know that the work is done and that it works when something goes wrong, including save, load and delete rules and the quality of content that you write | "Acceptance criteria" and "When things go wrong" |
+   | 5 | Review and approve | the finished spec, steps 6 to 8; no new topics | nothing new |
 
-   Interview me through parts 1 to 4, in order, writing into `spec.md`. If
-   continuing, start at the first part with a gap. If I can't answer yet, record
-   the question under "Open questions" and carry on with other gaps. When only
-   open questions remain, stop and say the spec can't be approved yet. After
-   part 4, summarize what you have and ask what's wrong or missing. If I name
-   something, go back to its part.
+   Use the same flow for every request, small or large:
+   - Fill parts 1 to 4 in `spec.md` with the facts in my request and, if
+     continuing, in the spec. Don't ask about those facts again.
+   - Ask for everything that is still missing in one chat message, grouped by
+     part. Name the parts that are already filled. Don't guess an answer. If
+     nothing is missing, go to step 6.
+   - After my answers, ask again only about a gap that changes the spec. If the
+     request or an answer contradicts itself, ask which is correct. Don't
+     choose.
 
-   In part 2, check what each project term means. Reuse the project glossary
+   If I can't answer yet, record the question under "Open questions" and carry
+   on with other gaps. When only open questions remain, stop and say the spec
+   can't be approved yet.
+
+   In part 1, check what each project term means. Reuse the project glossary
    if it defines the term. If two meanings would change what someone can do,
    ask about one case where they differ. For example, if the payer and the
    workspace administrator are different people, who counts as the “owner”?
    Record the agreed meaning under “Behavior”. Use it in each affected criterion.
 
-   In part 3, first list every action that saves, loads or deletes data, from
-   part 2. Ask for one rule that covers them all in the cases under "When things
+   In part 4, first list every action that saves, loads or deletes data, from
+   part 1. Ask for one rule that covers them all in the cases under "When things
    go wrong" in `spec.md`, then ask only about actions that need a different one.
 
    For each action that saves data, ask what the user sees when the save is
@@ -56,16 +64,18 @@ this action asks for approval or directs a stop for review of a draft or tests.
    lost reply.
 
    If Claude will write content for the feature, such as questions, sample data
-   or help text, also ask in part 3 what makes it good and not only well formed,
+   or help text, also ask in part 4 what makes it good and not only well formed,
    who checks that, and what happens to saved data when the content changes.
 6. Finish `spec.md`, leaving `plan.md` and `tasks.md` alone. Give each behavior
    one criterion that a test can pass or fail, and list its examples under it
-   rather than as more criteria. Give every action from part 3 its failure
+   rather than as more criteria. Give every action from part 4 its failure
    examples, not only the main one. Give content a quality criterion. No
    implementation detail, and no words like "fast" or "easy" without a measure.
    Before showing the draft, start with “When things go wrong” and check the
    criteria for a case where the same input permits two observable results.
-   Use the whole draft and my earlier answers to rule out either result.
+   Check only inputs that my request or my answers name. Don't make up new
+   inputs, such as other whitespace or a repeated flag. Use the whole draft
+   and my earlier answers to rule out either result.
    If both still fit, reopen the relevant interview part. Name the criterion,
    describe the case and both results, and ask which behavior I expect.
    Record my answer in the affected criteria and examples. If I defer, use

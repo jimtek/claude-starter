@@ -1,7 +1,7 @@
 # Interviews
 
 How `/anchor setup` and `/anchor brief` ask their questions. Each names its own
-parts, never more than 5.
+parts, never more than 5. `/anchor brief` asks in another way: see "In `/anchor brief`".
 
 ## Where we are
 Start every message and every question during the command with the part, even
@@ -57,3 +57,19 @@ Ask a follow-up only if the answer would change what you write.
 - On technical questions, such as the stack, a command, a limit, a format or an
   error response, I may answer "choose for me". Propose one answer with a
   one-line reason, and record it only after I say yes.
+
+## In `/anchor brief`
+`/anchor brief` asks every missing question at once, not one part at a time.
+These rules replace "Where we are" and "Asking" for brief. The other sections
+stay the same.
+
+- Ask in the chat. Don't use AskUserQuestion.
+- Put every missing question in one message. Start the message with the parts
+  that are already filled, such as `Filled: 1, 4`. Then give a heading for each
+  part with a question, such as `Part 2 of 5: Reasoning`.
+- In each question, say what is missing.
+- In "After each reply", look for gaps in all parts at once. Ask about them in
+  one message, grouped by part, as above.
+- Describe a case with two outcomes only for an input that my request or my
+  answers name. Don't make up new inputs to ask about.
+- If nothing is missing, don't ask. Show the finished spec.

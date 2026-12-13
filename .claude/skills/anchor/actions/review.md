@@ -6,6 +6,9 @@ For a final review, check the status of the project and, in a companion, the
 team's repo. Commit feature inputs and earlier review history before a clean
 final review. If feature work is uncommitted, offer an interim review or stop
 for the user to finish the work. Leave unrelated edits alone. If unsure, ask.
+Then check the merge with `scripts/merge_check.py`, as "Checking the merge
+before the final review" in docs/workflow.md says. Stop where it says to stop:
+no final review runs. After a merge, review the merged commit.
 For committed final work run `python3 scripts/pr_candidate.py snapshot
 <new-directory>` outside both repos. Inspect the returned roots and hashes.
 Use locked dependencies in the temporary checkouts when required. Check that

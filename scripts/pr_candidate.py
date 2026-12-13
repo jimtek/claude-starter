@@ -51,6 +51,11 @@ def snapshot(project, team, target):
         git(dest, "fetch", "-q", "--no-tags", "origin", revision)
         git(dest, "checkout", "-q", "--detach", revision)
         git(dest, "remote", "remove", "origin")
+        # A clone doesn't copy this setting, and check-starter.sh needs it.
+        hooks = subprocess.run(["git", "-C", repo, "config", "--local", "core.hooksPath"],
+                               capture_output=True, text=True)
+        if hooks.returncode == 0:
+            git(dest, "config", "core.hooksPath", hooks.stdout.strip())
         copies[repo] = dest
     print(json.dumps({"project": str(copies[project]), "code": str(copies[team]),
                       "project_commit": head(copies[project]), "code_commit": head(copies[team])}))

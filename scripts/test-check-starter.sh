@@ -501,6 +501,20 @@ run_case "CLAUDE.md doesn't load the note" \
 run_case "the handoff note is too long" "line limit: docs/handoff.md" \
   'yes "" | head -n 41 >> docs/handoff.md'
 
+section "Merge check"
+run_case "the merge check script is missing" \
+  "missing file: scripts/merge_check.py" \
+  'rm -f scripts/merge_check.py'
+run_case "review doesn't run the merge check" \
+  "merge check: .claude/skills/anchor/actions/review.md doesn't run scripts/merge_check.py" \
+  'edit .claude/skills/anchor/actions/review.md "/merge_check\.py/d"'
+run_case "open-pr doesn't run the merge check" \
+  "merge check: .claude/skills/anchor/actions/pr.md doesn't run scripts/merge_check.py" \
+  'edit .claude/skills/anchor/actions/pr.md "/merge_check\.py/d"'
+run_case "the workflow has no merge check section" \
+  "merge check: docs/workflow.md has no section \"Checking the merge before the final review\"" \
+  'edit docs/workflow.md "/^## Checking the merge before the final review$/d"'
+
 total=$((passed + failed))
 echo
 if [ "$failed" -gt 0 ]; then

@@ -21,6 +21,7 @@ for f in \
   docs/workflow.md docs/permissions.md docs/lessons-learned.md \
   docs/decisions/0000-template.md docs/handoff.md docs/interviews.md \
   .githooks/pre-commit tests/README.md .claude/settings.json scripts/run-checks.sh \
+  scripts/merge_check.py \
   .claude/skills/anchor/SKILL.md .claude/skills/anchor/help.md \
   .claude/skills/anchor/diagrams.md .claude/skills/anchor/adopted-repo.md \
   .claude/skills/anchor/actions/adopt.md .claude/skills/spec-review/SKILL.md
@@ -282,6 +283,15 @@ if [ -f REVIEW.md ]; then
   [ "$lines" -le "$MAX_REVIEW_LINES" ] ||
     fail "line limit: REVIEW.md has $lines lines (max $MAX_REVIEW_LINES)"
 fi
+
+# The final review and open-pr check the merge with the base branch first,
+# as the workflow says, so that the review covers the commit that ships.
+for action in .claude/skills/anchor/actions/review.md .claude/skills/anchor/actions/pr.md; do
+  grep -q 'scripts/merge_check\.py' "$action" 2>/dev/null ||
+    fail "merge check: $action doesn't run scripts/merge_check.py"
+done
+grep -qx '## Checking the merge before the final review' docs/workflow.md 2>/dev/null ||
+  fail 'merge check: docs/workflow.md has no section "Checking the merge before the final review"'
 
 # 8. In each feature folder, approvals come in order: spec, plan, tasks. Once
 # the tasks are approved, every criterion has a task, and every criterion a

@@ -29,6 +29,8 @@ jobs:
         run: python3 scripts/test_risk.py
       - name: Test the token usage script
         run: python3 scripts/test_pr_usage.py
+      - name: Test the merge check
+        run: python3 scripts/test_merge_check.py
       - name: Lint the shell scripts
         run: shellcheck scripts/*.sh .githooks/*
       - name: Lint the workflows

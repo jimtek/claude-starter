@@ -295,8 +295,20 @@ grep -qx '## Checking the merge before the final review' docs/workflow.md 2>/dev
 
 # The feature spec interview asks in the parts of its table, in this order.
 brief=.claude/skills/anchor/actions/brief.md
-parts=$(awk -F'|' '/^ *\| [0-9] \|/ { gsub(/^ +| +$/, "", $3); printf "%s,", $3 }' "$brief" 2>/dev/null)
-[ "$parts" = "Goal,Reasoning,Constraints,Acceptance criteria,Review and approve," ] ||
+parts=$(awk -F '[[:blank:]]*[|][[:blank:]]*' '
+  !in_parts {
+    in_parts = ($1 == "" && $2 == "Part" && $3 == "Name")
+    next
+  }
+  !/^[[:blank:]]*[|]/ { exit }
+  $2 ~ /^:?-+:?$/ && $3 ~ /^:?-+:?$/ { next }
+  { print $2 "|" $3 }
+' "$brief" 2>/dev/null)
+[ "$parts" = "1|Goal
+2|Reasoning
+3|Constraints
+4|Acceptance criteria
+5|Review and approve" ] ||
   fail "brief parts: $brief doesn't list Goal, Reasoning, Constraints, Acceptance criteria, Review and approve, in that order"
 
 # 8. In each feature folder, approvals come in order: spec, plan, tasks. Once

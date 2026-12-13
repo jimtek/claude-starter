@@ -235,9 +235,13 @@ Details: `docs/interviews.md`.
 - Approved tests don't change to make code pass. A wrong test is discussed,
   fixed, shown failing again, committed on its own and listed under "Test
   fixes" in `tasks.md`.
-- `scripts/run-checks.sh` runs every check. A task starts only from passing
-  checks and is done only when the script exits 0. Run it unpiped, since a pipe
-  can hide the exit code; its last line is the result.
+- During build, use the smallest tests that cover the task and its affected
+  callers, plus relevant lint. Use these at baseline and completion, including
+  the last task. For checker regressions, `scripts/test-check-starter.sh
+  --match "Git hook"` runs cases whose section or name contains that text.
+  A missing match or a failed case returns a nonzero exit code.
+- During review, run the full `scripts/run-checks.sh` directly. A clean final
+  review requires a successful run against the committed candidate.
 - Setup adds a smoke check for the real entry point when one exists. Otherwise
   the first feature that adds an entry point plans the check. A companion
   uses an existing team smoke command when available. A failing smoke check

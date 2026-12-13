@@ -13,8 +13,9 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    done and a clean final review of the committed work. Old lines remain
    history. Never infer a clean review from a passing test run. If the last
    review is missing or stale, name `/anchor review <spec folder>` and stop.
-   If this host cannot start the reviewer, use a saved final line, or ask for
-   that review in Claude Code. An unmet criterion must be fixed. For each
+   If this host cannot start the reviewer, use a verified saved final line
+   if available. If a new review is required, report the blocker and ask for
+   that review on the current host. An unmet criterion must be fixed. For each
    other Important finding, use the original report to offer a fix or ask for
    the user's decision. If its identity or text is unavailable in a new
    session, request the report or a new review. Under

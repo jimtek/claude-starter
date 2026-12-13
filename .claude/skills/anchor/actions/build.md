@@ -5,10 +5,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
 Read `.claude/skills/anchor/diagrams.md` before you draw, save or check the task's
 sequence.
 
-Run `scripts/run-checks.sh` exactly as written, never piped or redirected, and
-judge it by its exit code. When a failed check has no known cause, report the
-failure and offer `/anchor diagnose <failed check and symptom>` with the real
-command and observation.
+Use the task's criteria and changed callers to choose focused checks. Prefer a
+named case or section, then the smallest relevant test file or suite. Include
+lint for the changed files. Run each command directly and report the cases and
+exit status. An empty selection cannot pass. For an unexplained failure, offer
+`/anchor diagnose <failed check and symptom>` with the observed result.
 
 ## Start
 1. If `tasks.md` isn't `approved`: if `spec.md` or `plan.md` isn't approved, or
@@ -21,12 +22,12 @@ command and observation.
    If the last review's line isn't under "Reviews" in `tasks.md`, add it.
 2. If the task has a test commit, go to step 8. If its tests are written but
    not committed, go to step 6.
-3. Run `scripts/run-checks.sh`. If it fails, stop: a task starts from passing
-   checks.
+3. Run the relevant existing checks for a baseline. Stop on a failure. For
+   new behavior with no existing test, record that gap and proceed to red.
 
 For a documentation-only correction, record the old text and location, apply the
 approval decision, edit it and verify the result in context. Inspect the diff,
-run all checks and complete the task under step 11. In approved tasks.md change
+run the applicable document checks and complete the task under step 11. In approved tasks.md change
 only the existing Done field for this correction. Record proof in the commit message;
 a documentation-only task needs no failing test or sequence.
 
@@ -63,7 +64,7 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
    commit it alone and list that commit under "Test fixes" with the reason.
 9. If a new test uses random data, timers or concurrency, run it 20 times: one
    pass proves little, and one failure means the test or the code is wrong. Then
-   run `scripts/run-checks.sh` and show its output. If anything fails, leave
+   run the focused checks, including on the last task. Show their results. If anything fails, leave
    "Done: no", don't commit the implementation, and stop with the failure.
 10. Check the task's sequence against the code, message by message. If the task
     has none, draw it from the code.

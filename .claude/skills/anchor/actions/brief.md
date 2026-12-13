@@ -51,6 +51,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
    again and change only the sections that the new facts affect, so that a
    change from another window stays.
 
+   If a save fails, show me the error and say that the answer isn't saved.
+   Don't change permissions, and don't save the answer another way. Keep the
+   answer in the chat. Save it after I say that the cause is fixed. Until
+   then, don't count its part as filled.
+
    If I can't answer yet, record the question under "Open questions" and carry
    on with other gaps. When only open questions remain, stop and say the spec
    can't be approved yet.

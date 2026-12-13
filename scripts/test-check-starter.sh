@@ -7,6 +7,16 @@
 cd "$(dirname "$0")/.." || exit 2
 command -v python3 >/dev/null 2>&1 || { echo "Needs python3"; exit 2; }
 
+# Match a literal substring of a section or case name. No arguments runs all cases.
+case_filter=''
+if [ "$#" -ne 0 ]; then
+  if [ "$#" -ne 2 ] || [ "$1" != --match ] || [ -z "$2" ]; then
+    echo "Usage: $0 [--match 'section or case text']" >&2
+    exit 2
+  fi
+  case_filter=$2
+fi
+
 tmp=$(mktemp -d) || exit 2
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT TERM
@@ -115,9 +125,16 @@ EOF
 
 started=''
 section() {
+  section_name=$1
+  case "$section_name" in *"$case_filter"*) ;; *) return 0 ;; esac
   if [ -n "$started" ]; then echo; fi
   started=1
   printf '%s%s%s\n' "$bold" "$1" "$reset"
+}
+
+selected() {
+  case "$section_name" in *"$case_filter"*) return 0 ;; esac
+  case "$1" in *"$case_filter"*) return 0 ;; *) return 1 ;; esac
 }
 
 pass_case() {
@@ -137,6 +154,7 @@ fail_case() {
 # run_case NAME EXPECTED CHANGE: applies CHANGE to a fresh copy and runs the
 # checker. EXPECTED is "pass", or text the checker's failure output must contain.
 run_case() {
+  selected "$1" || return 0
   name=$1 expected=$2 change=$3
   fresh || { echo "ERROR cannot copy the starter"; exit 2; }
   if ! (cd "$copy" && eval "$change") > "$tmp/change.out" 2>&1; then
@@ -223,6 +241,7 @@ run_case "nothing protects the hook" "Edit(/.githooks/**) has no ask or deny rul
 # hook_case NAME EXPECTED BRANCH: commits on BRANCH in a new repo with the hook
 # on. EXPECTED is "allowed" or "blocked".
 hook_case() {
+  selected "$1" || return 0
   fresh || { echo "ERROR cannot copy the starter"; exit 2; }
   if ! (cd "$copy" && git init -q . && git symbolic-ref HEAD "refs/heads/$3" &&
     git config core.hooksPath .githooks && git config user.name Test &&
@@ -346,11 +365,14 @@ typed_commands() {
     fi
   done
 }
-typed=$(typed_commands)
-if [ "$typed" = anchor ]; then
-  pass_case "/anchor is the only command a user can type"
-else
-  fail_case "/anchor is the only command a user can type" anchor "$(echo "$typed" | tr '\n' ' ')"
+typed_case="/anchor is the only command a user can type"
+if selected "$typed_case"; then
+  typed=$(typed_commands)
+  if [ "$typed" = anchor ]; then
+    pass_case "$typed_case"
+  else
+    fail_case "$typed_case" anchor "$(echo "$typed" | tr '\n' ' ')"
+  fi
 fi
 for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build \
   test-feature/test spec-review/review security-review/security \
@@ -525,7 +547,30 @@ run_case "Antigravity selects the wrong Gemini model" "review host: Antigravity"
 run_case "review lacks the stop on host failure" "review host: failure" \
   'edit .claude/skills/anchor/actions/review.md "/without trying another host or model/d"'
 
+section "Case selection"
+# A rejected selection and this skills-only case should never copy a fixture.
+# Fail immediately if the nested runner tries to run an unrelated case.
+block_fixture_copy() {
+  mkdir bin && printf '#!/bin/sh\nexit 1\n' > bin/cp && chmod +x bin/cp &&
+    PATH="$PWD/bin:$PATH" && export PATH
+}
+run_case "a case selection with no matches reports an error" pass \
+  'block_fixture_copy && ! scripts/test-check-starter.sh --match absent-case > result 2>&1 &&
+   grep -Fq "No checker cases matched" result'
+run_case "one selected case runs without unrelated fixtures" pass \
+  'block_fixture_copy && scripts/test-check-starter.sh --match "only command a user can type" > result &&
+   grep -Fq "All 1 cases passed" result'
+run_case "a failing selected case returns failure" pass \
+  'block_fixture_copy && skill_field spec-review user-invocable true &&
+   ! scripts/test-check-starter.sh --match "only command a user can type" > result &&
+   grep -Fq "1 of 1 cases failed" result &&
+   skill_field spec-review user-invocable false'
+
 total=$((passed + failed))
+if [ "$total" -eq 0 ]; then
+  printf 'No checker cases matched "%s"\n' "$case_filter" >&2
+  exit 2
+fi
 echo
 if [ "$failed" -gt 0 ]; then
   printf '%s%s of %s cases failed%s\n' "$red" "$failed" "$total" "$reset"

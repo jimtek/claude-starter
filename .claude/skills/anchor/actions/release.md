@@ -8,7 +8,8 @@ or change a tag to get past it.
    - `git status --porcelain` prints nothing
    - `git rev-parse HEAD` and `git rev-parse origin/main` print the same commit
 2. Find the last release: the highest tag of the form `v1.2.3`. Read what changed
-   since then, or everything if there isn't one.
+   since then, or everything if there isn't one. Read the descriptions of the
+   merged PRs too, and put each update step that they give in the notes.
    - If I gave a version, it must have that form, be higher than the last release
      and not exist as a tag.
    - If I didn't, suggest one and say why. Raise the first number if people must

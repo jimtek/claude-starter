@@ -37,13 +37,19 @@ this action asks for approval or directs a stop for review of a draft or tests.
 
    Use the same flow for every request, small or large:
    - Fill parts 1 to 4 in `spec.md` with the facts in my request and, if
-     continuing, in the spec. Don't ask about those facts again.
+     continuing, in the spec. A continued spec includes answers saved before a
+     session stopped and sections filled with older parts. Don't ask about
+     those facts again.
    - Ask for everything that is still missing in one chat message, grouped by
      part. Name the parts that are already filled. Don't guess an answer. If
      nothing is missing, go to step 6.
    - After my answers, ask again only about a gap that changes the spec. If the
      request or an answer contradicts itself, ask which is correct. Don't
      choose.
+
+   Save each answer as soon as you get it. Before each write, read `spec.md`
+   again and change only the sections that the new facts affect, so that a
+   change from another window stays.
 
    If I can't answer yet, record the question under "Open questions" and carry
    on with other gaps. When only open questions remain, stop and say the spec
@@ -83,6 +89,9 @@ this action asks for approval or directs a stop for review of a draft or tests.
    Read `.claude/skills/anchor/diagrams.md`. If a sequence helps explain the
    behavior, draw it under "Sequence", otherwise write "None". When you revise a
    spec, correct its sequence to match the criteria.
-7. Show the spec and its sequence. Resolve outstanding questions before approval.
-8. With a valid decision for this scope, set `Status: approved` and commit. Tell me the next step is
-   `/anchor chart`.
+7. Show the whole spec and its sequence. Resolve outstanding questions before
+   approval. If I ask for a change, make it and show the whole spec again.
+8. With a valid decision for this scope, set `Status: approved` and commit. If
+   the commit fails, set `Status: draft` and `Approval: pending` again, show me
+   the error and say that the spec isn't approved. Otherwise tell me the next
+   step is `/anchor chart`.

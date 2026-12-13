@@ -7,6 +7,8 @@ rules throughout, including when reading instructions from the incoming version.
    Start a project from its up-to-date default branch, or resume its identified
    upgrade branch. In a companion use its own main. Leave the team's files,
    branches, config and remotes alone. Pause for dirty or ambiguous state.
+   An untracked `pr-usage.md` or `pr-usage.md.tmp` does not count as dirty:
+   step 7 deletes it.
 2. Identify the upstream from the committed `.anchor/starter.json`, the
    starter fetch remote or the project's template metadata. Ask for the URL
    if unknown. Confirm the source with the user on first use or a change.
@@ -35,7 +37,8 @@ rules throughout, including when reading instructions from the incoming version.
    and renames, including customized skills Git missed. Keep approved specs,
    decisions, handoff notes and team paths. Compare the whole proposed tree
    to the starting tree, including clean merges. Check for files that could
-   overwrite local ignored files at the destination.
+   overwrite local ignored files at the destination. If Git tracks
+   `pr-usage.md` or `pr-usage.md.tmp`, remove it from the proposed tree.
 5. Include `.anchor/starter.json` in the preview with the confirmed source
    and pinned upstream commit. Use the installed policy and permissions to
    identify protected paths. Show their actual diffs, including scripts,
@@ -68,8 +71,11 @@ rules throughout, including when reading instructions from the incoming version.
    and starting SHA immediately before applying. Transfer the exact verified
    commit to the project's new upgrade branch, or fast-forward the companion's
    main under its commit rules. Never push a companion to the starter. The
-   baseline advances in that same commit. Report the commit, checks and the
-   project's next PR step. Publication is a separate approval.
+   baseline advances in that same commit. Then delete `pr-usage.md` and
+   `pr-usage.md.tmp` from the project root. Report each file that you deleted.
+   If a delete fails, report that the file is still there, and complete the
+   upgrade. Say nothing about a file that is not there. Report the commit,
+   checks and the project's next PR step. Publication is a separate approval.
 8. On retry, read the committed baseline and branch tip first. If the upgrade
    already landed, report current. If interrupted before the commit reached
    its destination, resume only with the same verifiable approval, inputs and

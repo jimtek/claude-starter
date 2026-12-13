@@ -86,7 +86,7 @@ else
 fi
 
 # 3. Every skill has a name and a description in its frontmatter. Only the user
-# may start /anchor. Only Claude may start the reviewer, which is a separate
+# may start /anchor. Only Anchor starts the reviewer, which is a separate
 # skill so that it runs in a fresh context. /anchor may pre-approve only starting
 # the reviewer, and the reviewer only the check script.
 frontmatter() {
@@ -283,6 +283,17 @@ if [ -f REVIEW.md ]; then
   [ "$lines" -le "$MAX_REVIEW_LINES" ] ||
     fail "line limit: REVIEW.md has $lines lines (max $MAX_REVIEW_LINES)"
 fi
+
+# Review instructions are the entry point on each host.
+review_action=.claude/skills/anchor/actions/review.md
+grep -q '^- Claude Code:.*forked spec-review skill.*Skill tool' "$review_action" ||
+  fail "review host: Claude Code must start the forked skill"
+grep -q '^- Codex:.*spawn_agent.*fork_turns=none.*inherits the caller' "$review_action" ||
+  fail "review host: Codex must start a fresh reviewer with the current model"
+grep -q '^- Antigravity:.*fresh reviewer.*Gemini 4 Carbon' "$review_action" ||
+  fail "review host: Antigravity must select Gemini 4 Carbon"
+grep -q 'stop without trying another host or model' "$review_action" ||
+  fail "review host: failure must stop the review"
 
 # The final review and open-pr check the merge with the base branch first,
 # as the workflow says, so that the review covers the commit that ships.

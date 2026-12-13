@@ -31,7 +31,7 @@ Start with my request. Continue approved local stages under “Workflow approval
 - Never edit, skip or delete an approved test or its configuration to get a
   pass. If a test seems wrong, stop and ask.
 - Don't write code that only handles the test's inputs.
-- A task is done only when `scripts/run-checks.sh` exits 0.
+- Every task needs passing focused checks. Review runs the full `scripts/run-checks.sh`.
 
 ## What to read
 - For feature work, read the current spec folder or the one I explicitly target.

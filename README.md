@@ -134,9 +134,6 @@ Either name on a menu line works. Older names such as `/anchor spec`,
 `/anchor feature-plan`, `/anchor test-first` and `/anchor adopt` still work,
 including with `/anchor help <action>`.
 
-Run `python3 scripts/pr_usage.py` to estimate the Claude Code tokens used for the
-current branch's PR. It saves the result in `pr-usage.md`, which Git ignores.
-
 ## Personal settings
 Keep these out of the repo:
 - `~/.claude/CLAUDE.md`: how you like replies, explanations and commit style.
@@ -164,9 +161,6 @@ first. Then run both:
 
 The checker needs `jq` or `python3`; its tests need `python3`.
 
-To change `scripts/pr_usage.py`, change its tests first. Then run
-`python3 scripts/test_pr_usage.py`.
-
-On each pull request, `.github/workflows/starter-checks.yml` runs all three, and
+On each pull request, `.github/workflows/starter-checks.yml` runs both, and
 lints the shell scripts and workflows. It runs only in `jimtek/claude-starter`: if you
 host your own copy of the template, change that name in the file.

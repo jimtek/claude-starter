@@ -8,7 +8,8 @@ or change a tag to get past it.
    - `git status --porcelain` prints nothing
    - `git rev-parse HEAD` and `git rev-parse origin/main` print the same commit
 2. Find the last release: the highest tag of the form `v1.2.3`. Read what changed
-   since then, or everything if there isn't one.
+   since then, or everything if there isn't one. Read the descriptions of the
+   merged PRs too, and put each update step that they give in the notes.
    - If I gave a version, it must have that form, be higher than the last release
      and not exist as a tag.
    - If I didn't, suggest one and say why. Raise the first number if people must
@@ -17,8 +18,8 @@ or change a tag to get past it.
 3. Run `scripts/run-checks.sh`, unpiped. It must exit 0.
    If it still has double-brace placeholders, run
    `gh repo view --json isTemplate` instead. If that says `true`, this is the
-   starter: run `scripts/check-starter.sh`, `scripts/test-check-starter.sh` and
-   `python3 scripts/test_pr_usage.py`, and all must exit 0. If it says `false`,
+   starter: run `scripts/check-starter.sh` and `scripts/test-check-starter.sh`,
+   and both must exit 0. If it says `false`,
    tell me to run `/anchor setup` first.
 4. Show me the version, the commit, the check results and draft notes: what
    changed for the people who use it, and anything they must do to update. Then

@@ -143,6 +143,12 @@ class CandidateTests(unittest.TestCase):
     def test_next_with_malformed_folder_is_refused_by_name(self):
         self.assert_next_refused("/anchor review " + FEATURE, "/anchor retro specs/001")
 
+    def test_next_changed_to_literal_accepted_is_refused_by_name(self):
+        self.assert_next_refused("/anchor review " + FEATURE, "ACCEPTED")
+
+    def test_next_changed_from_literal_accepted_is_refused_by_name(self):
+        self.assert_next_refused("ACCEPTED", "/anchor pr")
+
     def test_unchanged_next_with_other_feature_folder_is_accepted(self):
         p = self.repo / "CLAUDE.md"
         p.write_text("## Current work\n- Task: T1\n- Next: /anchor review specs/005-other\n")

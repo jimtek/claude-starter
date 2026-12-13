@@ -15,10 +15,6 @@ kubeconfig.yml
 .kube/
 secrets/
 
-# Token usage per PR, saved by scripts/pr_usage.py
-/pr-usage.md
-/pr-usage.md.tmp
-
 # Personal Claude Code files
 .claude/settings.local.json
 CLAUDE.local.md

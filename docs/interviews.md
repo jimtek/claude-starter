@@ -60,8 +60,8 @@ Ask a follow-up only if the answer would change what you write.
 
 ## In `/anchor brief`
 `/anchor brief` asks every missing question at once, not one part at a time.
-These rules replace "Where we are" and "Asking" for brief. The other sections
-stay the same.
+These rules replace "Where we are" and "Asking" for brief, except the
+definition of a gap. The other sections stay the same.
 
 - Ask in the chat. Don't use AskUserQuestion.
 - Put every missing question in one message. Start the message with the parts

@@ -515,6 +515,16 @@ run_case "the workflow has no merge check section" \
   "merge check: docs/workflow.md has no section \"Checking the merge before the final review\"" \
   'edit docs/workflow.md "/^## Checking the merge before the final review$/d"'
 
+section "Review hosts"
+run_case "Claude Code lost the forked skill" "review host: Claude Code" \
+  'edit .claude/skills/anchor/actions/review.md "/^- Claude Code:/d"'
+run_case "Codex inherits the parent conversation" "review host: Codex" \
+  'edit .claude/skills/anchor/actions/review.md "s/fork_turns=none/fork_turns=all/g"'
+run_case "Antigravity selects the wrong Gemini model" "review host: Antigravity" \
+  'edit .claude/skills/anchor/actions/review.md "s/Gemini 4 Carbon/Gemini 4 Hydrogen/g"'
+run_case "review lacks the stop on host failure" "review host: failure" \
+  'edit .claude/skills/anchor/actions/review.md "/without trying another host or model/d"'
+
 total=$((passed + failed))
 echo
 if [ "$failed" -gt 0 ]; then

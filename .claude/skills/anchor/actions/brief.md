@@ -47,9 +47,19 @@ this action asks for approval or directs a stop for review of a draft or tests.
      request or an answer contradicts itself, ask which is correct. Don't
      choose.
 
-   Save each answer as soon as you get it. Before each write, read `spec.md`
-   again and change only the sections that the new facts affect, so that a
-   change from another window stays.
+   Before every write to `spec.md`, including steps 6 and 7, separate the
+   facts I gave you from the decisions I still need to make. For each new
+   statement about what the product does, find the request, answer or settled
+   requirement that gives that result. If you can identify only the case,
+   write it as a question under "Open questions" and ask it in the chat.
+   Leave the case out of "Behavior", failure rules, criteria, examples and
+   the diagram until I answer. This also applies to a partial result:
+   "handle errors properly" does not say that the product displays an error.
+   Ask what should happen before writing even that much.
+
+   Save each answer as soon as you get it. Read `spec.md` again before each
+   write. Move a question's answer into the affected sections once I settle
+   it. Keep changes from another window.
 
    If a save fails, show me the error and say that the answer isn't saved.
    Don't change permissions, and don't save the answer another way. Keep the
@@ -77,11 +87,12 @@ this action asks for approval or directs a stop for review of a draft or tests.
    If Claude will write content for the feature, such as questions, sample data
    or help text, also ask in part 4 what makes it good and not only well formed,
    who checks that, and what happens to saved data when the content changes.
-6. Finish `spec.md`, leaving `plan.md` and `tasks.md` alone. Give each behavior
-   one criterion that a test can pass or fail, and list its examples under it
-   rather than as more criteria. Give every action from part 4 its failure
-   examples, not only the main one. Give content a quality criterion. No
-   implementation detail, and no words like "fast" or "easy" without a measure.
+6. Finish `spec.md` with the behavior settled in step 5. Leave `plan.md` and
+   `tasks.md` alone. Give each behavior one criterion that a test can pass or
+   fail, and list its examples under it rather than as more criteria. Give
+   every action from part 4 its failure examples, not only the main one. Give
+   content a quality criterion. No implementation detail, and no words like
+   "fast" or "easy" without a measure.
    Before showing the draft, start with “When things go wrong” and check the
    criteria for a case where the same input permits two observable results.
    Check only inputs that my request or my answers name. Don't make up new

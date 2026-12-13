@@ -32,7 +32,8 @@ a PR for its upgrade branch. A companion keeps its upgrade on its own main.
 
 ## spec-feature / brief
 Write, continue or revise a feature spec. When the same situation could have
-two outcomes under the draft, Claude asks which you expect. It then applies the project’s
+two outcomes under the draft, Claude asks which you expect. It checks only
+inputs that your request or your answers name. It then applies the project’s
 workflow approval policy to the spec.
 
     /anchor spec-feature [feature or spec folder]

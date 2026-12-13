@@ -131,6 +131,10 @@ class CandidateTests(unittest.TestCase):
         self.change_next("/anchor review", "/anchor pr " + FEATURE)
         self.verify(True)
 
+    def test_bare_next_can_become_bare_retro(self):
+        self.change_next("/anchor review", "/anchor retro")
+        self.verify(True)
+
     def test_next_with_free_text_is_refused_by_name(self):
         self.assert_next_refused("/anchor review " + FEATURE, "/anchor retro, after the user merges")
 

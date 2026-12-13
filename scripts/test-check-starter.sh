@@ -515,6 +515,25 @@ run_case "the workflow has no merge check section" \
   "merge check: docs/workflow.md has no section \"Checking the merge before the final review\"" \
   'edit docs/workflow.md "/^## Checking the merge before the final review$/d"'
 
+section "Case selection"
+# A rejected selection and this skills-only case should never copy a fixture.
+# Fail immediately if the nested runner tries to run an unrelated case.
+block_fixture_copy() {
+  mkdir bin && printf '#!/bin/sh\nexit 1\n' > bin/cp && chmod +x bin/cp &&
+    PATH="$PWD/bin:$PATH" && export PATH
+}
+run_case "a case selection with no matches reports an error" pass \
+  'block_fixture_copy && ! scripts/test-check-starter.sh --match absent-case > result 2>&1 &&
+   grep -Fq "No checker cases matched" result'
+run_case "one selected case runs without unrelated fixtures" pass \
+  'block_fixture_copy && scripts/test-check-starter.sh --match "only command a user can type" > result &&
+   grep -Fq "All 1 cases passed" result'
+run_case "a failing selected case returns failure" pass \
+  'block_fixture_copy && skill_field spec-review user-invocable true &&
+   ! scripts/test-check-starter.sh --match "only command a user can type" > result &&
+   grep -Fq "1 of 1 cases failed" result &&
+   skill_field spec-review user-invocable false'
+
 total=$((passed + failed))
 echo
 if [ "$failed" -gt 0 ]; then

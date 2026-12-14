@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
+import tempfile
 
 HASH = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, (all tasks|full review|focused review),"
@@ -71,8 +73,8 @@ def snapshot(project, team, target):
         if hooks.returncode == 0:
             git(dest, "config", "core.hooksPath", hooks.stdout.strip())
         copies[repo] = dest
-    print(json.dumps({"project": str(copies[project]), "code": str(copies[team]),
-                      "project_commit": head(copies[project]), "code_commit": head(copies[team])}))
+    return {"project": str(copies[project]), "code": str(copies[team]),
+            "project_commit": head(copies[project]), "code_commit": head(copies[team])}
 
 
 def split_reviews(text):
@@ -409,7 +411,51 @@ def verify(project, team, feature):
 
 
 def isolated_checks(project, team, operation, worker):
-    raise NotImplementedError("isolated checks not implemented")
+    """Request one run from a trusted, host-selected isolation supervisor.
+
+    The supervisor establishes isolation before dependency setup or checks,
+    protects Git metadata, and tears down its worker even on interruption.
+    stdin carries the request. Reserve stdout for the supervisor's result.
+    Send candidate logs to stderr and never use them to decide success.
+    """
+    retry = "restore isolation and retry with fresh snapshots"
+    if worker is None or not worker.is_absolute():
+        raise ValueError("isolation unavailable: supply an absolute host worker path and retry")
+    worker = worker.resolve()
+    if (not worker.is_file() or not os.access(worker, os.X_OK)
+            or project in worker.parents or team in worker.parents):
+        raise ValueError("isolation unavailable: supply a worker outside both repositories and retry")
+
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            copies = snapshot(project, team, root / "candidate")
+            revisions = {key: copies[key] for key in ("project_commit", "code_commit")}
+            run = dict(revisions, run_id=secrets.token_hex(16), operation=operation)
+            request = dict(copies, **run)
+            process = subprocess.run(
+                [worker], cwd=root, input=json.dumps(request).encode(), stdout=subprocess.PIPE,
+                env={"PATH": os.defpath, "HOME": directory, "TMPDIR": directory})
+            if process.returncode:
+                raise ValueError(f"worker exited with status {process.returncode}")
+            try:
+                result = json.loads(process.stdout)
+            except ValueError:
+                raise ValueError("missing or invalid worker result") from None
+            if not isinstance(result, dict) or result.get("isolated") is not True:
+                raise ValueError("isolation unavailable")
+            if any(result.get(key) != value for key, value in run.items()):
+                raise ValueError("worker result does not match this run and its revisions")
+            if result.get("status") != "passed" or result.get("clean") is not True:
+                raise ValueError("worker checks failed or left a dirty snapshot")
+            for key, repo in (("project", project), ("code", team)):
+                copy = Path(copies[key])
+                clean(copy)
+                if head(copy) != revisions[key + "_commit"] or head(repo) != revisions[key + "_commit"]:
+                    raise ValueError("candidate moved during checks")
+            return revisions
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"{error}. {retry}") from error
 
 
 def main():
@@ -432,7 +478,7 @@ def main():
     if args.command == "isolated-checks":
         print(json.dumps(isolated_checks(project, team, args.operation, args.worker)))
     elif args.command == "snapshot":
-        snapshot(project, team, args.directory)
+        print(json.dumps(snapshot(project, team, args.directory)))
     else:
         verify(project, team, args.feature)
 

@@ -9,11 +9,11 @@ local feature-stage handoffs. Setup, publication and release retain their own ap
 |---|---|---|
 | `/anchor setup` (once) | `SPEC.md`, `REVIEW.md`, CLAUDE.md placeholders, `scripts/run-checks.sh` | project spec |
 | `/anchor setup <path>` (once, for a team's existing repo) | the same files, `docs/adopted-repo.md` and permission rules | project spec |
-| `/anchor spec-feature <feature or folder>` | `specs/NNN-name/spec.md` | feature spec |
+| `/anchor spec-feature <feature or folder>` | `specs/NNN-name/spec.md` (standard or Accelerated path) | feature spec |
 | `/anchor plan-feature` | `plan.md`, then `tasks.md` | each in turn |
-| `/anchor build-feature T1` (per task) | a diagram and failing tests, then code | the diagram and the tests |
-| `/anchor spec-review` | findings from a fresh context | what to fix |
-| `/anchor open-pr` | verified commit, PR and CI result | publication |
+| `/anchor build-feature T1` (per task) | a diagram and failing tests, then code; or check proof on unchanged code | the diagram and tests, or proof |
+| `/anchor spec-review` | dated review entry with scope, proof, blockers and finding details | scope questions and non-blocking decisions |
+| `/anchor open-pr` | verified coverage and commit, PR and CI result | publication (never waives findings) |
 | `/anchor retro` (after merge) | `docs/lessons-learned.md` | each lesson |
 
 Use these at any time. They aren't stages:
@@ -92,31 +92,98 @@ stop and ask how to proceed. Preserve local work.
   the next command. A retry after restoration has nothing to switch.
 
 ## Reviews
-- What was reviewed must be what gets merged. If behavior, tests or configuration
-  changed after the last dated review, run `/anchor spec-review` again
-  before publishing the new revision. A clean final review covers the whole feature.
-- Run `/anchor spec-review` after every 5 tasks and again when all are done, so a
-  mistake is found before later tasks copy it. It looks for bugs the spec doesn't
-  mention as well as unmet criteria.
+- What was reviewed must be what gets merged. Run `/anchor spec-review` after
+  every 5 tasks and again when all tasks are done, and rerun it whenever
+  behavior, requirements, tests or configuration changed after the last final
+  review. Run all required checks on every final review.
 - `REVIEW.md` says what matters in this project. `/code-review` doesn't load it by
-  itself, so CLAUDE.md points to it.
-- A fix covers every place with the same problem, not only the one reported.
-- Save each dated result and its findings together under "Reviews" in
-  `tasks.md`. Each feature has its own final rounds. Start at 1 and add 1
-  to the last clean all-tasks round, even after a fix or a new task. Leave
-  repeated numbers in older records alone. Interim reviews focus on
-  high-impact findings and have their own rounds. From interim round 3,
-  check changes and affected callers. If important findings persist in
-  round 3, look for their common cause.
-- When planning follow-up work, keep the user's decisions about deferred
-  or dismissed findings with the linked task or in "Later" before the next
-  review. Include the original round, revision, ID and reason. Keep the
-  separate acceptance rules in the PR action for Important findings.
-- A review also compares the diagrams with the spec and the code.
+  itself, so CLAUDE.md points to it. A review also compares saved diagrams with
+  the spec and the code.
+- **Standard and Accelerated final scope.** The first final review on either
+  path covers the whole feature (`full review`): all criteria, main journeys,
+  recovery, regressions, security, data integrity, scope, diagrams and test
+  evidence. The standard path — any spec whose committed header above the first
+  `## ` heading lacks a single `Brief path: Accelerated` line, including older
+  specs with no marker — runs a `full review` in every final round.
+- On `Brief path: Accelerated`, a later final round can use a `focused review`
+  only when prior coverage holds across every applicable repo (both the
+  companion and team repos in a companion):
+  1. Every reviewed revision in the chain is an ancestor of the candidate commit
+     in its repo.
+  2. Each `focused review` has `Previous: entry K, round M, at <full code hash>`
+     (plus `, companion <full companion hash>` in a companion) matching the
+     preceding final entry's 1-based final position, round and hashes, with its
+     own round equal to `M + 1`, ending at a `full review` or older clean
+     `all tasks` base.
+  3. Saved review entries and their details did not change after each review.
+  4. Every earlier finding traces to verified proof.
+  When prior coverage holds, classify `git log` and `git diff` since the last
+  reviewed revisions across all applicable repos: **evidence only** (unchanged
+  spec and code, with `plan.md` updated only for verification bookkeeping:
+  check the new proof against affected criteria and confirm prior conclusions
+  hold), **contained fix** (only code on the finding's path changed: check the
+  original finding, fix, callers, dependencies and relevant tests), or **shared
+  change** (shared callers or behavior, architecture or requirements changed:
+  reopen every affected area and dependent criterion). Fall back to the wider
+  scope on uncertainty, and run a `full review` (stating why on `Scope:`) when
+  prior coverage or proof is missing, stale or inconsistent.
+- **Saved report and locating proof.** Save each dated entry and its details
+  together at the end of `Reviews` in `tasks.md`, uncommitted, and confirm the
+  saved round and `<spec folder>/tasks.md` under `Reviews`. Final rounds start
+  at 1 and add 1 to the last clean `all tasks`, `full review` or
+  `focused review` entry, ignoring interim entries, evidence and decisions.
+  Leave repeated round numbers in older records alone. New clean final entries
+  include:
+  - `- YYYY-MM-DD, full review|focused review, round N, at <full code hash>[, companion <full companion hash>], clean: nothing to fix|<counts>`
+  - `  - Scope: <criteria> | Reason: <why this scope> | Proof: <verified evidence> | Blockers: none|<IDs>`
+  - `  - Previous: entry K, round M, at <full code hash>[, companion <full companion hash>]` (focused reviews only)
+  - `  - <ID> [<criteria or none>]: <problem, location and evidence needed>` (`I`, `P`, `D`, `N` numbered from 1)
+  Older clean `all tasks` entries have no detail lines; count them as full
+  reviews, trace their findings through linked tasks in `tasks.md`, and reuse
+  them on Accelerated only when every subsequent revision and resolution is
+  verifiable. Locate proof in task completion commits
+  (`git log -p -- <feature>/tasks.md`, which record the linked round, revision,
+  finding ID, resolution, tested hashes and observed results, including
+  verification-only tasks on unchanged code), `- Evidence T<N>: ...` lines
+  under `Reviews`, and `- Accepted <code hash> round <round> I<N>: <finding and
+  user's reason>` lines after the entry's finding details.
+- **Blockers, decisions, deferrals and next steps.** Group related problems
+  with one cause or fix, and keep Nits to one short line (nits are optional).
+  A fix covers every place with the same problem. Five Important classes are
+  **blockers** and appear in `Blockers:` on `Scope:`: unmet criteria,
+  regressions, security issues, data-loss risks and missing required proof.
+  Blockers block publication until resolved; acceptance cannot waive a blocker
+  in `chart` or `pr`. Other open Important findings require an explicit
+  individual `- Accepted ...` decision and user reason (or a fix); approval to
+  publish never counts as acceptance. From round 3 on (interim or final),
+  identify the common cause of remaining Important findings and propose one
+  change of approach instead of separate point fixes. Keep agreed deferrals
+  (`Out of scope` in `spec.md`, `Later` in `tasks.md` and prior decisions)
+  deferred unless they expose a material risk (wrong result, lost data,
+  security hole or stuck user). Ask `Scope question:` lines before saving
+  consequential scope changes; save nothing when an answer changes the agreed
+  scope. From the saved record, the next step is `/anchor chart <finding>` to
+  fix a blocker or unaccepted finding, `/anchor build <task>` for open tasks or
+  a stale `plan.md` diagram, `/anchor brief <spec folder>` for a spec or
+  `spec.md` diagram change, `/anchor review <spec folder>` when revisions or
+  coverage are unreviewed or incomplete, or `/anchor pr <spec folder>` when all
+  tasks are done, blockers are resolved, non-blocking Important findings are
+  decided and coverage is clean.
+- **Retries, conflicts and guidance changes.** Explain any read, save or
+  verification refusal and give exact retry steps. After a lost reply, restart
+  or duplicate request, reread `tasks.md` and recheck revisions in each
+  applicable repo before acting: reuse a matching complete entry (preserving
+  trailing user decisions), complete only an exact unfinished trailing prefix
+  from the verified original report (or stop and request that report when
+  unavailable — never guess or start a new round over a partial entry), and
+  stop and show differences on a concurrent conflict. When workflow guidance or
+  rules change, preserve all earlier review entries and user decisions intact,
+  and reassess whether their recorded revisions, links and proof still
+  establish coverage under the current rules; run a fresh `full review` when
+  earlier evidence no longer applies.
 - For changes to logins, permissions, private data or untrusted input, the
   reviewer recommends `/anchor security-review` with the affected target.
   The user starts it. The ordinary review still reports its findings and next step.
-- Nits are optional. Fixing them all leads to more commits and more rounds.
 
 For reviewer feedback, paste the comments after `/anchor feedback` or name a
 PR, for example `/anchor feedback #42`. The report checks the relevant commit
@@ -195,15 +262,22 @@ nothing.
 ## Feature pull requests
 
 When every task is done, run `/anchor spec-review`. The outer action saves the
-reviewer's result for the next session. A clean final review covers the
-committed feature. Run `/anchor open-pr` to verify the candidate and see exactly
-what will be published. Push and PR creation require approval. You merge.
-Run `/anchor retro` after the merge. The initial setup PR uses its own process.
+entry and its finding details in `tasks.md` and confirms the round and
+location. Run `/anchor open-pr` to verify complete final coverage — a clean
+`full review` (or older `all tasks` entry), or an Accelerated `focused review`
+chain linked back to a full base across every applicable repo — with zero
+open blockers, explicit individual decisions for any non-blocking Important
+findings, and passing `scripts/run-checks.sh` on the exact candidate. Push and
+PR creation require approval; publication consent never waives a finding. You
+merge. Run `/anchor retro` after the merge. The initial setup PR uses its own
+process.
 
 A local lesson or unrelated team edit can stay in its original checkout.
-Review and publication checks run in clean snapshots. Any change to the
-reviewed code, requirements, tests or configuration requires another final
-review. A repeat publication targets the same open PR. Record local checks
+Review and publication checks run in clean snapshots. Any unreviewed change to
+code, requirements, tests, configuration or prior review evidence blocks
+verification and requires another final review (or exact retry steps on a check
+or access refusal). A repeat publication rechecks records and revisions,
+preserves matching decisions and targets the same open PR. Record local checks
 and CI separately and match both to the candidate commit.
 
 ## Diagrams
@@ -224,13 +298,19 @@ date, it shows the right one and says what to update. The rules are in
 `.claude/skills/anchor/diagrams.md`.
 
 ## Interviews
-`/anchor setup` and `/anchor spec-feature` each have up to 5 parts.
-- `/anchor setup` asks one part at a time in the question dialog. Every
-  question says which part you're in. You pick an option or type your answer
-  under "Other".
-- `/anchor spec-feature` asks every missing question in one chat message,
-  grouped by part, and names the parts that are already filled. It asks again
-  only about a gap that changes the spec.
+`/anchor setup` and `/anchor spec-feature` use structured interviews.
+- `/anchor setup` has up to 5 parts and asks one part at a time in the question
+  dialog. Every question says which part you're in. You pick an option or type
+  your answer under "Other".
+- `/anchor spec-feature` defaults to the 5-part standard path (omitting
+  `Brief path:` in `spec.md`), asking every missing question in one chat
+  message grouped by part and keeping full final reviews in every round.
+- Request the Accelerated path during `/anchor spec-feature` for a shorter
+  brief covering main behavior, recovery, deferred work and approval stops.
+  This writes one `Brief path: Accelerated` line in the `spec.md` header for
+  that feature only (say "Return to the current path" during the brief to
+  switch back) and permits focused follow-up final reviews after round 1 when
+  prior coverage holds.
 
 Details: `docs/interviews.md`.
 
@@ -332,9 +412,9 @@ rules override the other files. What each command writes:
 | `/anchor setup <path>` | `SPEC.md`, `REVIEW.md`, CLAUDE.md, `docs/adopted-repo.md`, `scripts/run-checks.sh`, `.claude/settings.json` (permission rules) | nothing, except what its own checks write and what an install you approved writes |
 | `/anchor spec-feature` | spec and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor plan-feature` | plan, tasks and current pointers; pause note when switching features | fix branch when switching features |
-| `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, in a commit after the code | the tests and the code, in separate commits, and a stub if the tests need one; the checks can write build output |
-| `/anchor spec-review` | append the reviewer’s line to `tasks.md` | read committed code in a clean checkout for a final review |
-| `/anchor open-pr` | approved review bookkeeping and, on return, the saved pointers and handoff | publish the verified feature branch; return to the paused branch after consent |
+| `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |
+| `/anchor spec-review` | append the dated review entry, `Scope:`, any `Previous:` link and finding details to `tasks.md`, uncommitted, and confirm the round and location | read committed code and Git history in a clean snapshot for a final review |
+| `/anchor open-pr` | commit the approved review entry, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify linked coverage and checks in a clean snapshot, then publish the verified feature branch; return to the paused branch after consent |
 | `/anchor handoff` | `docs/handoff.md` | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |
 | `/anchor diagnose`, `/anchor feedback`, `/anchor explain`, `/anchor security-review` | nothing | nothing |

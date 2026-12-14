@@ -272,7 +272,12 @@ def main(argv=None):
     two = commands.add_parser("merge")
     two.add_argument("--base-sha", required=True)
     two.add_argument("--next")
+    for action in (one, two):
+        action.add_argument("--git-policy", type=Path)
+        action.add_argument("--expected-head")
     args = parser.parse_args(argv)
+    if args.git_policy:
+        raise NotImplementedError("trusted Git operations")
     try:
         code, out, error = git("rev-parse", "--show-toplevel")
         if code:

@@ -631,7 +631,8 @@ def main():
     for action in (sources, isolated):
         action.add_argument("--identity")
         action.add_argument("--evidence", type=Path)
-    trusted = cmd.add_parser("pinned")
+    trusted = cmd.add_parser("pinned", aliases=["protected"])
+    trusted.add_argument("--git-policy", type=Path)
     trusted.add_argument("--source", type=Path)
     trusted.add_argument("--identity")
     trusted.add_argument("--evidence", type=Path)
@@ -640,6 +641,8 @@ def main():
     trusted.add_argument("action", choices=("prepare", "sources", "snapshot", "next-round", "verify", "isolated-checks"))
     trusted.add_argument("argument")
     args = parser.parse_args()
+    if args.command == "protected":
+        raise NotImplementedError("trusted Git operations")
     if args.command == "pinned":
         # Ignore repository selection, replacement objects and config inherited from the caller.
         for name in list(os.environ):

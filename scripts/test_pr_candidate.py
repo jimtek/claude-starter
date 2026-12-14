@@ -117,6 +117,66 @@ class CandidateTests(unittest.TestCase):
         self.record(companion=", companion " + git(self.repo, "rev-parse", "HEAD"))
         self.verify(True)
 
+    def report_event(self, position=1, identity="project"):
+        import hashlib
+        lines = self.tasks.read_text().split("## Reviews\n")[1].split("## Later")[0]
+        reports = []
+        for line in lines.splitlines():
+            if line.startswith("- 20"):
+                reports.append([line])
+            elif line.startswith("  - "):
+                reports[-1].append(line)
+        digest = hashlib.sha256("\n".join(reports[position-1]).encode()).hexdigest()
+        return dict(identity=identity, feature=FEATURE, position=position,
+                    report=digest, reviewer="independent")
+
+    def authenticated(self, events, identity="project", action="verify"):
+        source = self.root / "events"
+        if events is not None:
+            source.write_text(json.dumps(events))
+        return subprocess.run([sys.executable, "-I", "-S", str(SCRIPT), "pinned",
+                               "--source", str(self.source), "--pin", self.pin,
+                               "--identity", identity, "--evidence", str(source),
+                               "--worker", str(self.simulated_worker("pass")), action, FEATURE],
+                              cwd=self.repo, text=True, capture_output=True)
+
+    def test_verified_legacy_base_and_fresh_fallback(self):
+        self.trusted_source()
+        self.accelerate()
+        self.record()
+        self.follow_up(self.base)
+        events = [self.report_event(), self.report_event(2)]
+        self.assertIn("full review", self.authenticated(events[1:]).stderr)
+        self.assertEqual(self.authenticated(events).returncode, 0)
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        self.record()
+        self.assertEqual(self.authenticated([self.report_event(3)]).returncode, 0)
+
+    def test_every_report_requires_matching_origin(self):
+        self.trusted_source()
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ok")
+        self.base = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        self.record(companion=", companion " + commit(self.repo))
+        event = self.report_event(identity="project/team")
+        for field, value in (("identity", "other/team"), ("report", "changed"),
+                             ("position", 2), ("reviewer", ""), ("feature", "other")):
+            run = self.authenticated([dict(event, **{field: value})], "project/team")
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("full review", run.stderr)
+        self.assertEqual(self.authenticated([event], "project/team").returncode, 0)
+
+    def test_host_contract_rejects_missing_evidence_source(self):
+        self.trusted_source()
+        self.record()
+        run = self.authenticated(None)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("restore", run.stderr)
+        self.assertFalse((self.root / "request").exists())
+
     def configure_smoke(self, command):
         runner = SCRIPT.with_name("run-checks.sh").read_text()
         self.check.write_text(runner.replace("{{TEST_COMMAND}}", "python3 -B -m unittest")

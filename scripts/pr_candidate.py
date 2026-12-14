@@ -84,24 +84,18 @@ def next_round(tasks):
     return 1
 
 
-def final_review(tasks):
-    _, lines, _ = split_reviews(tasks)
-    dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
-    record = FINAL.fullmatch(lines[dated[-1]]) if dated else None
-    if not record:
-        raise ValueError("latest review must be clean and cover all tasks")
-    kind, round_no, code, companion, summary = record.groups()
-    if kind == "focused review":
-        raise ValueError("focused review requires verified prior coverage")
+def check_entry(record, lines, latest):
+    """Earlier findings can be resolved in a later round."""
+    kind, round_no, code, _, summary = record.groups()
     legacy = kind == "all tasks"
     expected = dict.fromkeys("IPDN", 0)
     if summary != "nothing to fix":
         counts = COUNTS.fullmatch(summary)
-        if not counts or int(counts[1]):
+        if not counts or (latest and int(counts[1])) or int(counts[1]) > int(counts[2]):
             raise ValueError("unmet criterion or invalid review summary")
         expected = dict(zip("IPDN", map(int, counts.groups()[1:])))
     # Older summaries have no details. A new block must account for every finding.
-    start = dated[-1] + 1
+    start = 1
     blockers = []
     if not legacy:
         scope = SCOPE.fullmatch(lines[start]) if start < len(lines) else None
@@ -109,6 +103,12 @@ def final_review(tasks):
             raise ValueError("invalid or missing review scope, reason, proof or blockers")
         if scope[1] != "none":
             blockers = scope[1].split(", ")
+        start += 1
+    link = None
+    if kind == "focused review":
+        if start >= len(lines) or not lines[start].startswith("  - Previous: "):
+            raise ValueError("missing previous entry for focused review")
+        link = lines[start]
         start += 1
     seen = dict.fromkeys(expected, 0)
     while start < len(lines) and lines[start].startswith("  - "):
@@ -122,13 +122,87 @@ def final_review(tasks):
     if blockers:
         if len(set(blockers)) != len(blockers) or any(int(b[1:]) > seen["I"] for b in blockers):
             raise ValueError("invalid blocker IDs")
-        raise ValueError("resolve every blocker before publication")
+        if latest:
+            raise ValueError("resolve every blocker before publication")
     decisions = lines[start:]
-    if len(decisions) != expected["I"] or any(
-            not re.fullmatch(rf"- Accepted {code} round {round_no} I{n}: \S.*", line)
-            for n, line in enumerate(decisions, 1)):
+    previous_id = 0
+    for decision in decisions:
+        match = re.fullmatch(rf"- Accepted {code} round {round_no} I([1-9]\d*): \S.*", decision)
+        if (not match or not previous_id < int(match[1]) <= expected["I"]
+                or "I" + match[1] in blockers):
+            raise ValueError("each important finding needs its recorded user decision")
+        previous_id = int(match[1])
+    if latest and len(decisions) != expected["I"]:
         raise ValueError("each important finding needs its recorded user decision")
-    return code, companion, lines[dated[-1]:]
+    return link
+
+
+def check_history(repo, path, reviewed, target, prior, final_lines):
+    # A later edit can hide a rewrite from an endpoint diff.
+    commits = git(repo, "rev-list", "--ancestry-path", "--full-history",
+                  reviewed + ".." + target, "--", path).decode().splitlines()
+    for commit in commits:
+        _, saved, _ = split_reviews(git(repo, "show", commit + ":" + path).decode())
+        if saved[:len(prior)] != prior or saved != final_lines[:len(saved)]:
+            raise ValueError("committed review evidence changed since review")
+
+
+def final_review(project, team, feature, tasks):
+    _, lines, _ = split_reviews(tasks)
+    dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
+    if not dated or not FINAL.fullmatch(lines[dated[-1]]):
+        raise ValueError("latest review must be clean and cover all tasks")
+
+    # Positions count final entries only. Interim reports can sit between them.
+    finals = []
+    for start, stop in zip(dated, dated[1:] + [len(lines)]):
+        record = FINAL.fullmatch(lines[start])
+        if record:
+            finals.append((start, stop, record))
+        elif re.match(r"^- [^,]+, (?:focused|full) review,", lines[start]):
+            # Never skip a damaged final header as though it were interim.
+            finals.append((start, stop, None))
+    last, _, candidate = finals[-1]
+    path = feature + "/tasks.md"
+    for index in reversed(range(len(finals))):
+        start, stop, record = finals[index]
+        kind, number, code, companion, _ = record.groups()
+        if (team != project) != bool(companion):
+            raise ValueError("review must identify the correct code and companion commits")
+        if kind == "focused review":
+            spec = git(project, "show", f"{companion or code}:{feature}/spec.md").decode()
+            header = re.split(r"(?m)^##+[ \t]", spec, maxsplit=1)[0]
+            if header.splitlines().count("Brief path: Accelerated") != 1:
+                raise ValueError("focused review requires the Accelerated path")
+        link = check_entry(record, lines[start:stop], start == last)
+        if link is None:
+            break
+        if not index:
+            raise ValueError("focused review requires a full base")
+        previous_start, _, previous = finals[index - 1]
+        if previous is None:
+            raise ValueError("invalid previous entry")
+        _, previous_number, old_code, old_companion, _ = previous.groups()
+        revision = old_code + (f", companion {old_companion}" if old_companion else "")
+        if link != f"  - Previous: entry {index}, round {previous_number}, at {revision}":
+            raise ValueError("focused review does not match the previous entry")
+        if int(number) != int(previous_number) + 1:
+            raise ValueError("focused review round gap")
+        if bool(companion) != bool(old_companion):
+            raise ValueError("previous entry must identify the same repositories")
+
+        # Each reviewed snapshot must already include its predecessor, but
+        # never its own report. Other files can change between reviews.
+        before, after = old_companion or old_code, companion or code
+        git(team, "merge-base", "--is-ancestor", old_code, code)
+        if companion:
+            git(project, "merge-base", "--is-ancestor", before, after)
+        for rev, position in ((before, previous_start), (after, start)):
+            _, saved, _ = split_reviews(git(project, "show", rev + ":" + path).decode())
+            if saved != lines[:position]:
+                raise ValueError("review evidence changed between rounds")
+        check_history(project, path, before, after, lines[:previous_start], lines[:start])
+    return candidate[3], candidate[4], lines[last:]
 
 
 def check_delta(repo, reviewed, feature=None, additions=None):
@@ -165,15 +239,7 @@ def check_delta(repo, reviewed, feature=None, additions=None):
             prefix, prior, tail = split_reviews(old)
             if split_reviews(new) != (prefix, prior + additions, tail):
                 raise ValueError("task or prior review evidence changed since review")
-            # The final diff alone cannot distinguish an appended result from
-            # a result that was committed and later rewritten.
-            commits = git(repo, "rev-list", "--ancestry-path", "--full-history",
-                          reviewed + "..HEAD", "--", path).decode().splitlines()
-            final_lines = prior + additions
-            for commit in commits:
-                _, saved, _ = split_reviews(git(repo, "show", commit + ":" + path).decode())
-                if saved[:len(prior)] != prior or saved != final_lines[:len(saved)]:
-                    raise ValueError("committed review evidence changed since review")
+            check_history(repo, path, reviewed, "HEAD", prior, prior + additions)
 
 
 def clean(repo):
@@ -194,9 +260,7 @@ def verify(project, team, feature):
     items = [s for s in sections if re.match(r"T\d+:", s)]
     if not items or any(re.findall(r"(?m)^- Done: (.*)$", task) != ["yes"] for task in items):
         raise ValueError("every task must be done")
-    code, companion, additions = final_review(tasks)
-    if (team != project) != bool(companion):
-        raise ValueError("review must identify the correct code and companion commits")
+    code, companion, additions = final_review(project, team, feature, tasks)
     if companion:
         check_delta(team, code)
     check_delta(project, companion or code, feature, additions)

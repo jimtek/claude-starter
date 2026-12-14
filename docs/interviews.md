@@ -73,3 +73,34 @@ definition of a gap. The other sections stay the same.
 - Describe a case with two outcomes only for an input that my request or my
   answers name. Don't make up new inputs to ask about.
 - If nothing is missing, don't ask. Show the finished spec.
+
+## Accelerated path
+
+Apply this section only when the feature brief selects the Accelerated path.
+Keep the brief short. Reuse the user's answers. Focus on the main journey
+and what the user sees and can do if it fails. Ask only about missing
+decisions that change the result. Keep every agreed requirement, regression
+risk and failure that can lose data, expose private information, bypass
+permissions, hide failure or prevent recovery in scope. For an uncertain
+save, establish how the user can verify the result before retrying.
+
+Give each in-scope behavior a testable criterion. Put meaningful optional
+cases under "Out of scope" as deferred work. Give them no criterion or task.
+For example, export exactly the filtered rows and keep the filters on failure.
+If the user defers scheduled exports, list that once. Use one feature
+sequence if it helps explain the behavior.
+
+### Impact preview
+
+Before approval, show "Accelerated path", the expected impact and likely
+stops. Use the pinned reporter in "Workflow approvals" in docs/workflow.md
+with `--planned` for known paths and the applicable effects. Check both
+repos in a companion. Include the runner if the first runnable feature
+needs a smoke check. Consider shared callers, architecture and reversibility.
+
+Report missing evidence separately from path risk. A draft may still need
+an approved criterion and a focused test. Never invent evidence to get an
+automatic decision. Flag unknown or protected paths, high or uncertain impact,
+disabled approvals, unavailable checks and known host prompts. Explain what
+needs a decision. Recheck after scope changes. The preview authorizes
+nothing. Apply the usual workflow approvals at each stage.

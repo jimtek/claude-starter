@@ -329,6 +329,21 @@ status() {
   [ -f "$1" ] || return 0
   awk '/^Status:/ { sub(/^Status:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1"
 }
+# Only a feature can select the Accelerated path. Ignore examples in the body.
+check_brief_path() {
+  [ -f "$1" ] || return 0
+  awk '
+    /^##[[:space:]]/ { exit }
+    /^Brief path:/ {
+      sub(/\r$/, "")
+      if (FILENAME == "specs/_template/spec.md" || seen || $0 != "Brief path: Accelerated")
+        exit 1
+      seen = 1
+    }
+  ' "$1" || fail "brief path: $1: omit the field in the template, or use one Brief path: Accelerated in a feature"
+}
+check_brief_path specs/_template/spec.md
+
 # Prints the criteria IDs a spec.md defines, one per line.
 defined_criteria() {
   awk '/^- AC[0-9]+:/ { match($0, /AC[0-9]+/); print substr($0, RSTART, RLENGTH) }' \
@@ -347,6 +362,7 @@ listed_criteria() {
 for dir in specs/*/; do
   dir=${dir%/}
   [ -d "$dir" ] && [ "$dir" != specs/_template ] || continue
+  check_brief_path "$dir/spec.md"
   spec=$(status "$dir/spec.md")
   plan=$(status "$dir/plan.md")
   tasks=$(status "$dir/tasks.md")

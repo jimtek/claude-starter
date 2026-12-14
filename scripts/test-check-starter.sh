@@ -548,6 +548,27 @@ run_case "the brief part number and name have extra padding" pass \
   'edit .claude/skills/anchor/actions/brief.md "s/| 2 | Reasoning |/|  2  |  Reasoning  |/" &&
    grep -Fq "|  2  |  Reasoning  |" .claude/skills/anchor/actions/brief.md'
 
+# The brief choice belongs to a single feature, above the first section.
+select_brief() {
+  edit "$1" "s/^Status:.*/&\\
+Brief path: $2/"
+}
+run_case "the template opts new features into the Accelerated path" "brief path: specs/_template/spec.md" \
+  'select_brief specs/_template/spec.md Accelerated'
+run_case "one feature selects the Accelerated path" pass \
+  'feature approved approved approved "AC1, AC2" &&
+   select_brief "$d/spec.md" Accelerated &&
+   grep -qx "Brief path: Accelerated" "$d/spec.md"'
+run_case "the brief has two selections" "brief path: specs/999-fixture/spec.md" \
+  'feature draft draft draft && select_brief "$d/spec.md" Accelerated &&
+   select_brief "$d/spec.md" Accelerated'
+run_case "the brief names an unknown path" "brief path: specs/999-fixture/spec.md" \
+  'feature draft draft draft && select_brief "$d/spec.md" Fast'
+run_case "a return to the current path keeps a quoted example" pass \
+  'feature draft draft draft && select_brief "$d/spec.md" Accelerated &&
+   edit "$d/spec.md" "/^Brief path:/d" &&
+   echo "Brief path: Accelerated" >> "$d/spec.md"'
+
 section "Review hosts"
 run_case "Claude Code lost the forked skill" "review host: Claude Code" \
   'edit .claude/skills/anchor/actions/review.md "/^- Claude Code:/d"'

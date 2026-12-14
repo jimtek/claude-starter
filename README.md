@@ -18,6 +18,13 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
    [docs/permissions.md](docs/permissions.md). It also sets up a GitHub workflow
    that runs the project's checks on each pull request, unless you say no.
 
+4. After merging the setup PR, describe your feature with `/anchor brief`.
+   For a shorter interview, explicitly select the Accelerated path for that
+   feature. You will see the main behavior, failure recovery, deferred work
+   and expected approval stops. Run `/anchor help brief` for details.
+
+       /anchor brief Export filtered rows. Use the Accelerated path for this feature.
+
 ### From a release
 **Use this template** always copies the latest `main`. To start from a release
 instead, replace step 1 with these commands. If the starter is private, you need

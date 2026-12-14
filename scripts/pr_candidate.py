@@ -265,13 +265,23 @@ def check_successor(position, findings, scope, successor, resolutions):
 
 
 def check_history(repo, path, reviewed, target, prior, final_lines):
-    # A later edit can hide a rewrite from an endpoint diff.
-    commits = git(repo, "rev-list", "--ancestry-path", "--full-history",
-                  reviewed + ".." + target, "--", path).decode().splitlines()
-    for commit in commits:
-        _, saved, _ = split_reviews(git(repo, "show", commit + ":" + path).decode())
-        if saved[:len(prior)] != prior or saved != final_lines[:len(saved)]:
-            raise ValueError("committed review evidence changed since review")
+    # Each state must be a prefix of the same final record. Its length
+    # therefore suffices to check progress along each edge, including merges.
+    lengths = {reviewed: len(prior)}
+    commits = git(repo, "rev-list", "--ancestry-path", "--parents", "--reverse",
+                  "--topo-order", reviewed + ".." + target).decode().splitlines()
+    for line in commits:
+        commit, *parents = line.split()
+        try:
+            _, saved, _ = split_reviews(git(repo, "show", commit + ":" + path).decode())
+        except (ValueError, subprocess.CalledProcessError) as error:
+            raise ValueError(f"{repo} {commit}: cannot read {path}. Request a fresh full review") from error
+        # Parents outside this ancestry can predate the reviewed base.
+        if (saved != final_lines[:len(saved)]
+                or any(len(saved) < lengths[p] for p in parents if p in lengths)):
+            raise ValueError(f"{repo} {commit}: committed review evidence changed since review: "
+                             f"{path}. Request a fresh full review")
+        lengths[commit] = len(saved)
 
 
 @dataclass

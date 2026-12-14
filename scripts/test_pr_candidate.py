@@ -418,6 +418,70 @@ class CandidateTests(unittest.TestCase):
             ([base, covered, missed], None, True),
         ])
 
+    def blocker_review(self, code, number, scope, previous=None, blocked=None, unmet=0):
+        project = git(self.repo, "rev-parse", "HEAD")
+        revision = f"{code}, companion {project}" if code else project
+        kind = "focused review" if previous else "full review"
+        summary = (f"{unmet} unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit"
+                   if blocked else "nothing to fix")
+        entry = (f"- 2026-12-10, {kind}, round {number}, at {revision}, clean: {summary}\n"
+                 f"  - Scope: {scope} | Reason: export check | Proof: result | Blockers: "
+                 f"{'I1' if blocked else 'none'}\n")
+        if previous:
+            entry += f"  - Previous: entry {number-1}, round {number-1}, at {previous}\n"
+        if blocked:
+            entry += f"  - I1 [{blocked}]: Export unavailable\n"
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", entry + "## Later"))
+        commit(self.repo)
+        return revision
+
+    def check_blocker_history(self, cases):
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        self.accelerate("- AC2: Export works.\n")
+        result = self.repo / "result"
+        for code in (None, commit(team)):
+            for blocked, unmet, action in cases:
+                with self.subTest(companion=bool(code), blocked=blocked, unmet=unmet, action=action):
+                    git(self.repo, "checkout", "-q", "--detach", self.base)
+                    if code:
+                        (self.repo / "docs").mkdir()
+                        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                    result.write_text("Export unavailable\n")
+                    commit(self.repo)
+                    first = self.blocker_review(code, 1, "AC1, AC2", blocked=blocked, unmet=unmet)
+                    result.write_text("AC1 passed\n")
+                    commit(self.repo)
+                    carry = blocked if action == "carry" else None
+                    second = self.blocker_review(code, 2, "AC1", first, carry)
+                    if carry:
+                        self.assertIn("resolve every blocker", self.verify(False).stderr)
+                    if action in ("carry", "middle"):
+                        result.write_text("AC2 export passed\n")
+                        commit(self.repo)
+                        self.blocker_review(code, 3, "AC2", second)
+                    if not carry:
+                        self.assertIn("unresolved blocker", self.verify(False).stderr)
+                        result.write_text("AC1 and AC2 passed\n")
+                        commit(self.repo)
+                        self.blocker_review(code, 4 if action == "middle" else 3, "AC1, AC2")
+                    self.verify(True)
+
+    def test_focused_review_cannot_inherit_blocked_criteria(self):
+        self.check_blocker_history([
+            ("AC2", 1, "drop"),
+            ("AC1, AC2", 2, "drop"),
+            ("AC2", 0, "drop"),
+            ("none", 0, "drop"),
+        ])
+
+    def test_focused_chain_preserves_unresolved_blockers(self):
+        self.check_blocker_history([
+            ("AC2", 1, "middle"),
+            ("AC2", 1, "carry"),
+        ])
+
     def check_saved_evidence(self, code=None, companion=""):
         self.record(companion=companion, summary=(
             "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"

@@ -61,6 +61,62 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc
 
+    def test_reverted_change_blocks_publication(self):
+        self.record()
+        hidden = self.repo / "unreviewed"
+        hidden.write_text("temporary")
+        bad = commit(self.repo)
+        hidden.unlink()
+        commit(self.repo)
+        failure = self.verify(False).stderr
+        for token in (bad, "unreviewed", str(self.repo), "review"):
+            self.assertIn(token, failure)
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        self.record()
+        self.verify(True)
+
+    def test_merge_cannot_hide_unreviewed_history(self):
+        branch = git(self.repo, "branch", "--show-current")
+        git(self.repo, "branch", "side")
+        (self.repo / "approved").write_text("approved")
+        self.base = commit(self.repo)
+        self.record()
+        git(self.repo, "checkout", "-q", "side")
+        (self.repo / "hidden").write_text("side")
+        bad = commit(self.repo)
+        git(self.repo, "checkout", "-q", branch)
+        git(self.repo, "merge", "-q", "-s", "ours", "side", "-m", "merge")
+        self.assertIn(bad, self.verify(False).stderr)
+
+    def test_history_refusal_and_retry(self):
+        team = self.root / "team"
+        init(team)
+        code = team / "app"
+        code.write_text("ok")
+        self.base = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        self.record(companion=", companion " + commit(self.repo))
+        pointer = self.repo / "CLAUDE.md"
+        original = pointer.read_text()
+        pointer.write_text(original.replace("review", "pr"))
+        commit(self.repo)
+        self.verify(True)
+        pointer.write_text("other instructions")
+        bad = commit(self.repo)
+        pointer.write_text(original)
+        commit(self.repo)
+        self.assertIn(bad, self.verify(False).stderr)
+        self.record(companion=", companion " + git(self.repo, "rev-parse", "HEAD"))
+        self.verify(True)
+        code.write_text("different")
+        bad = commit(team)
+        code.write_text("ok")
+        self.base = commit(team)
+        self.assertIn(bad, self.verify(False).stderr)
+        self.record(companion=", companion " + git(self.repo, "rev-parse", "HEAD"))
+        self.verify(True)
+
     def configure_smoke(self, command):
         runner = SCRIPT.with_name("run-checks.sh").read_text()
         self.check.write_text(runner.replace("{{TEST_COMMAND}}", "python3 -B -m unittest")

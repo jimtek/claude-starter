@@ -187,3 +187,28 @@ commit fields with their original names and values. Include
 The verifier checks this result and both copies before releasing them.
 Repeat the host isolation check with synthetic markers after a worker
 change. Keep real credentials out of the test.
+
+## Trusted Git operations and evidence
+
+The host supplies a protected executable with Git's argument and exit
+status conventions. It must control Git from the first discovery call,
+including helpers, clones, status, fetch, merge, abort, bookkeeping and
+push. Use independently trusted tools, configuration and hooks. Never
+execute checkout callbacks on the publishing host. Protect the default
+branch and preserve required checks. Refuse before acting if the policy
+cannot guarantee these properties. A path check alone cannot guarantee them.
+
+For each required candidate hook, the policy runs an isolated copy under
+the same restrictions as the worker above. Bind the result to a fresh
+request, repository, operation, revisions and proposed inputs. Include
+the proposed tree for commits and destination and exact ref update for
+push. Require the corresponding approval and revalidate the inputs
+before writing. On refusal stop, preserve work and roll back any pending
+merge. No new permission is granted.
+
+Keep authenticated host records, the private export, policy and trusted
+installation outside candidate and worker access. Only authenticated
+reviewer and user channels may produce events. Check repository identity
+and authorized actors before export. Reject conflicts, missing controls
+or changed inputs. Use “Authenticated review evidence” in docs/workflow.md
+for the format and recovery. Hosts must supply these facilities independently.

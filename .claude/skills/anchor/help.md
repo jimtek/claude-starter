@@ -162,6 +162,12 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   The host supplies the trusted workflow and full pin. If either the pin or
   worker is unavailable, restore it and retry `/anchor review <spec folder>`.
   No clean review is saved. Interim reviews stay unchanged.
+- **Report sources.** Follow “Authenticated review evidence” in docs/workflow.md.
+  Verify earlier reports and decisions independently. Keep unverifiable
+  reports as history and start a fresh full base. Renew only missing
+  decisions for open non-blocking findings. Save authenticated events
+  first and finish only the missing save on retry. Use protected Git
+  and isolate all candidate hooks. Stop if the host cannot enforce this.
 - **Focused resolutions.** At each link, check every Important finding in
   the entry named by `Previous:`. Require exactly one outcome. Keep its own
   eligible decision, carry it with the same description, criteria and blocker
@@ -296,7 +302,10 @@ Run the action again to update the same PR or check its current CI status.
 
     /anchor open-pr [spec folder]
 
-The host supplies the trusted source, full pin and isolated worker.
+The host supplies the trusted source, full pin, isolated worker, Git
+policy and authenticated evidence. Check every commit against every
+parent, including merged and reverted changes. Keep the team revision
+fixed in a companion. Recheck the destination and policy before push.
 Use “Trusted final review and PR verification” in docs/workflow.md.
 A missing or incompatible pin or unavailable worker blocks publication.
 Restore the prerequisite and retry `/anchor pr <spec folder>`. Recheck the

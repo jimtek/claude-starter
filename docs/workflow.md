@@ -12,8 +12,8 @@ local feature-stage handoffs. Setup, publication and release retain their own ap
 | `/anchor spec-feature <feature or folder>` | `specs/NNN-name/spec.md` (standard or Accelerated path) | feature spec |
 | `/anchor plan-feature` | `plan.md`, then `tasks.md` | each in turn |
 | `/anchor build-feature T1` (per task) | a diagram and failing tests, then code; or check proof on unchanged code | the diagram and tests, or proof |
-| `/anchor spec-review` | dated entry with findings for the interim task range or final review scope | final scope questions and non-blocking decisions |
-| `/anchor open-pr` | verified coverage and commit, PR and CI result | publication (never waives findings) |
+| `/anchor spec-review` | dated entry with findings for the interim task range or authenticated final review scope | final scope questions and non-blocking decisions |
+| `/anchor open-pr` | verified sources, coverage and commit history, PR and CI result | publication (never waives findings) |
 | `/anchor retro` (after merge) | `docs/lessons-learned.md` | each lesson |
 
 Use these at any time. They aren't stages:
@@ -228,15 +228,31 @@ candidate instructions, it supplies these values from outside both repos.
   It must meet the trusted installation's docs/permissions.md. A clean clone
   alone gives no isolation.
 
+- `policy` is the absolute path to the trusted Git policy executable.
+  Require the protections in docs/permissions.md before the first Git call.
+  Use this executable in place of Git for every host call in these actions.
+- `identity` is a stable host identifier for this repository or ordered
+  companion and team pair. Match the roots against the trusted registration.
+  `evidence` is the absolute path of the private host export described below.
+
 Start in the project or companion root. Set `private` to a new absolute,
 owner-only temporary directory outside all checkouts. Use a trusted PATH.
 Define this function in the trusted host session. Supply
 the same values to each new shell.
 
     pinned() {
-      python3 -I -S "$launcher" pinned --source "$source" --pin "$pin" --worker "$worker" "$@"
+      python3 -I -S "$launcher" protected --source "$source" --pin "$pin" \
+        --worker "$worker" --git-policy "$policy" --identity "$identity" \
+        --evidence "$evidence" "$@"
     }
     pinned prepare "$private/workflow"
+
+The shell function uses the protected command. The older CLI command
+`pinned` and direct calls are diagnostics only. For example,
+`python3 scripts/pr_candidate.py snapshot <new-directory>` returns roots and
+hashes. `next-round specs/001-demo` gives 2 after round 1. Local
+`verify specs/001-demo` runs project code and can print the verified hash.
+Use those diagnostics only with trusted local inputs.
 
 Require exit zero. Use only the returned directory for workflow instructions,
 review and PR actions, the reviewer skill, diagram rules and the merge helper.
@@ -279,6 +295,52 @@ Explain the refusal and retry from fresh inputs with
 the real feature folder. Never fall back to a candidate helper, direct
 dependency install or local check. Existing publication approvals apply.
 
+### Authenticated review evidence
+
+Use the host's authenticated reviewer channel and explicit user events.
+The host alone records these events before saving reports or decisions
+locally. Do not import identity or approval from candidate files. Require
+the approved actor and exact report, including the original revision pair.
+Use the same procedure when planning accepts a non-blocking finding.
+
+The host exports a private read-only JSON array. Each record contains:
+- `identity`, `feature` (e.g. `specs/001-demo`), integer `position` counting
+  final reports from 1, and authenticated `reviewer` ID.
+- `report`, the lower-case SHA-256 of the dated line and its indented
+  details in order. Use UTF-8, join nonblank lines with LF and omit the
+  final LF. This includes round, revisions, scope and finding text.
+- `decisions`, keyed by finding ID. Each value contains the authenticated
+  `user` ID and `reason`, the exact text after the acceptance line's
+  colon and space. Bind each decision to this report and finding.
+  Keep superseded decisions in host history. Export only the verified
+  current decision per ID. A digest cannot establish authorship.
+
+Before reuse or scope selection, run `pinned sources specs/001-demo` on
+committed final records, substituting the real folder. Expect
+`Verified review sources` and exit zero. This checks origin only.
+Check pending entries against the original host events. First reviews
+need no prior record. Verify all required links through the full base.
+An unverifiable required report remains history. Request one fresh full
+review and use that verified base going forward. If only an acceptance
+lacks proof, renew only that open eligible decision. For an existing line
+confirm its exact reason and record the new event separately on the host.
+Keep local history intact. If the user declines, stop publication.
+
+On interruption reread both records and revisions. Before host capture,
+recover the authenticated original or request a fresh review or decision.
+Never replace a partial entry without its verified original. After capture
+finish only a missing save or matching trailing prefix. After both saves,
+reuse a complete match. Stop on conflict and show the differences.
+Confirm the round, finding if applicable, and location.
+
+For publication check all commits since the final reviewed revision
+against every parent, including merged side branches and reverted edits.
+Only approved bookkeeping may change in the project. Keep team HEAD fixed
+in a companion. On refusal identify the repository, commit and path.
+Recheck the policy, evidence, approved destination, ref update and heads
+immediately before push. Restore missing prerequisites and retry from
+fresh inputs. Never use publication approval to waive a finding.
+
 ### Final review readiness
 
 Use this check on both paths before closing the last task and again after
@@ -318,12 +380,12 @@ after the final review fails PR verification with "changed since review". So
 `review` checks the merge before a final review, and `open-pr` checks it again
 before the push. An interim review doesn't check.
 
-1. Resolve the base branch and the remote as `open-pr` does. In a companion,
+1. Capture the expected code revision as `code_head` using the host policy. Resolve the base branch and the remote as `open-pr` does. In a companion,
    use the team's repo.
 2. Run the check in the code repo's root folder. In a project, add
    `--current-work`. In a companion, leave it out: Current work lives in the
    companion, so every conflict in the team's repo is another conflict.
-   `python3 -I -S "$private/workflow/scripts/merge_check.py" check --base <base> --remote <remote> [--current-work]`
+   `python3 -I -S "$private/workflow/scripts/merge_check.py" check --git-policy "$policy" --expected-head "$code_head" --base <base> --remote <remote> [--current-work]`
 3. If the command fails, show its message and stop. Examples are a failed
    fetch, Git older than 2.38 and a half-done merge. No final review runs.
 4. Read the JSON result:
@@ -336,7 +398,7 @@ before the push. An interim review doesn't check.
      can merge and run the action again.
 5. Before the merge, stop on uncommitted feature work, as the action does now.
    Never stash or discard the user's work. After "yes", run
-   `python3 -I -S "$private/workflow/scripts/merge_check.py" merge --base-sha <base_sha>` in the
+   `python3 -I -S "$private/workflow/scripts/merge_check.py" merge --git-policy "$policy" --expected-head "$code_head" --base-sha <base_sha>` in the
    same folder, with the hash from the check. If it fails, show its message
    and stop. The message says that the merge was aborted or that nothing was
    merged. In both cases the branch is as before. If the message says that the
@@ -503,8 +565,8 @@ rules override the other files. What each command writes:
 | `/anchor spec-feature` | spec and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor plan-feature` | plan, tasks and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |
-| `/anchor spec-review` | append the dated review entry and findings, including final `Scope:`, any `Previous:` link and resolution lines to `tasks.md`, uncommitted, and confirm the round and location | use the pinned workflow and isolated checks on committed snapshots for final review |
-| `/anchor open-pr` | commit the approved review entry, resolutions, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | use the pinned verifier and isolated checks, recheck the pin, both heads and review evidence, then publish the verified feature branch; return to the paused branch after consent |
+| `/anchor spec-review` | append the dated review entry and findings, including final `Scope:`, any `Previous:` link and resolution lines to `tasks.md`, uncommitted, and confirm the round and location | authenticate reports and decisions, use protected Git and isolated checks on committed snapshots for final review |
+| `/anchor open-pr` | commit the approved review entry, resolutions, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify each commit and authenticated record with protected Git and isolated checks, recheck the pin, both heads and review evidence, then publish the verified feature branch; return to the paused branch after consent |
 | `/anchor handoff` | `docs/handoff.md` | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |
 | `/anchor diagnose`, `/anchor feedback`, `/anchor explain`, `/anchor security-review` | nothing | nothing |
@@ -679,9 +741,9 @@ Pass one `--effect` for each applicable key in the pinned effects map. Give a
 medium task `--criterion 001-AC1 --focused-test test_sort_by_name`. For actual
 workflow records pass `--feature specs/001-feature --task T1`. Preview the
 product and test paths before starting, then verify predicted bookkeeping against
-the actual diff before each commit. For a review appended under Reviews, pass
+the actual diff before each commit. For an older all-tasks review appended under Reviews, pass
 `--review-line` with the exact dated line from the independent report. The
-single-line exception does not cover finding details. Assess the entire
+single-line exception excludes details and new full and focused headers. Assess those manually. Assess the entire
 change. If its source cannot be verified, ask. Keep unrelated changes outside the task.
 
 The output includes `risk` for paths, `effective_risk`, and `approval`. Require

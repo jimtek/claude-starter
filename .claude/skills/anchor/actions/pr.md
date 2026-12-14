@@ -1,40 +1,68 @@
 Feature: the arguments, or the current spec folder in CLAUDE.md. Open or update
 one PR. The user merges it. For the setup PR, follow setup.md.
 
-1. Resolve the code repo, feature branch, intended base branch, publishing
-   remote and host. In a companion, publish only in the team's repo. Use its
-   rules and template. Stop on a detached head or the default branch. Inspect
-   the branch diff against the intended base and the status, including staged
-   and untracked paths. Identify the feature changes in that diff. An
-   uncommitted feature change requires a commit and a new final review.
-   Leave unrelated local work out, including an uncommitted lesson. Ask when
-   its relationship to the feature is unclear.
-2. Read the latest dated line under Reviews in tasks.md. Require all tasks
-   done and a clean final review of the committed work. Old lines remain
-   history. Never infer a clean review from a passing test run. If the last
-   review is missing or stale, name `/anchor review <spec folder>` and stop.
-   If this host cannot start the reviewer, use a verified saved final line
-   if available. If a new review is required, report the blocker and ask for
-   that review on the current host. An unmet criterion must be fixed. For each
-   other Important finding, use the saved details or original report to
-   offer a fix or ask for the user's decision. If the finding is unclear,
-   request the report or a new review. After the final entry and its details,
-   record each explicitly accepted finding in report order as
-   `- Accepted <code hash> round <round> I1: <finding and user's reason>`.
-   Preserve matching decisions on retry. Never interpret approval to
-   publish as acceptance of a finding.
+1. On every run, including after a lost reply, restart or duplicate request,
+   reread `spec.md`, `plan.md`, `tasks.md` and `CLAUDE.md` and check current
+   revisions and status in each applicable repo. If any read or Git check
+   fails, explain the reason and exact retry steps, and stop. Resolve the
+   code repo, feature branch, intended base branch, publishing remote and
+   host. In a companion, publish only in the team's repo. Use its rules and
+   template. Stop on a detached head or the default branch. Inspect the
+   branch diff against the intended base and the status, including staged and
+   untracked paths. Identify the feature changes in that diff. An uncommitted
+   feature change requires a commit and a new final review. Leave unrelated
+   local work out, including an uncommitted lesson. Ask when its relationship
+   to the feature is unclear.
+2. Read the complete latest final entry under `Reviews` in `tasks.md`,
+   including its `Scope:`, any `Previous:` link, finding details and recorded
+   decisions. Old entries remain history. Never infer a clean review from a
+   passing test run. If `Reviews` ends with an unfinished partial entry, do
+   not overwrite it or publish: complete only an exact trailing prefix when
+   the verified original report is available and confirm its round and
+   location, otherwise stop, show what is incomplete, and request that report
+   or `/anchor review <spec folder>`. Require all tasks done and a clean
+   final review (`all tasks`, `full review`, or `focused review` on
+   `Brief path: Accelerated` linked back to a full base) covering the
+   committed work with intact prior review evidence. If the review is missing,
+   stale or leaves an unreviewed feature change or coverage gap, explain why,
+   name `/anchor review <spec folder>` and stop. If this host cannot start
+   the reviewer, use a verified saved final entry if available; if a new
+   review is required, report the blocker and ask for that review on a
+   supported host. Check `Blockers:` on the `Scope:` line and the blocker
+   classes: unmet criteria, regressions, security issues, data-loss risks and
+   missing required proof. Acceptance cannot waive a blocker. Never offer or
+   record acceptance for a blocker. If any blocker remains in the latest
+   final entry, explain why it blocks publication, name
+   `/anchor chart <finding>` and stop. For each non-blocking Important finding
+   without a matching decision, use the saved details or verified report to
+   offer `/anchor chart <finding>` or ask for the user's explicit decision and
+   reason for that finding. If a finding is unclear, request the report or
+   `/anchor review <spec folder>`. Require an explicit decision for every
+   non-blocking Important finding before asking to publish. Never interpret
+   approval to publish as acceptance of a finding. Reread `tasks.md` before
+   writing decisions; on a concurrent conflict in `tasks.md` or revisions,
+   stop and show the differences. If writing `tasks.md` fails, explain the
+   reason and exact retry steps, and stop. After the final entry and its
+   details, record each explicitly accepted non-blocking finding in ID order
+   as `- Accepted <code hash> round <round> I1: <finding and user's reason>`.
+   Preserve earlier entries and matching decisions on retry, and confirm the
+   round and `<spec folder>/tasks.md` under `Reviews` when saving decisions.
 3. Draft the PR from the actual changes. Include reading order, local test
    evidence, risk and rollback limits. In Testing, list each manual check
    from the plan's Test strategy. Give its observed result for this candidate,
    or mark it pending and say what remains to be checked. In a
    companion keep private paths, spec IDs and companion review history out of
-   the team PR. Show the destination, base, source branch, body, and the exact
-   bookkeeping diff to commit. Ask once for approval to commit that diff,
-   verify the candidate, push and create or update this PR. Tool permissions
-   still apply. If the user declines, stop.
-4. Commit only the approved review entry with its findings, dispositions
-   and Current work pointer, if needed. Isolate these from unrelated
-   edits. If they cannot be safely separated, stop. In a companion commit
+   the team PR. Show the destination, base, source branch, body, and any
+   pending bookkeeping diff to commit (or note when matching bookkeeping is
+   already committed). Ask once for approval to commit any pending bookkeeping
+   diff, verify the candidate, push and create or update this PR. Tool
+   permissions still apply. If the user declines, stop.
+4. Before committing pending bookkeeping, reread `tasks.md` and `CLAUDE.md`
+   and recheck repo heads. Commit only the approved review entry with its
+   findings, dispositions and Current work pointer when not yet committed.
+   Isolate these from unrelated edits; if concurrent edits conflict or cannot
+   be safely separated, stop and show the differences. If the commit fails,
+   explain the reason and exact retry steps, and stop. In a companion commit
    bookkeeping in the companion only. Then check the merge with
    `scripts/merge_check.py`, as "Checking the merge before the final review"
    in docs/workflow.md says. Stop where it says to stop, with no push. For a
@@ -49,11 +77,18 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    instructions and existing permissions. Check the runner uses only these
    temporary checkouts, including any absolute paths. Stop on a live path.
    Run `python3 scripts/pr_candidate.py verify specs/NNN-name` with the real
-   folder. Require exit 0. It checks the review, runs scripts/run-checks.sh
-   and prints the tested code SHA. Record it and the result in the PR body.
-   Clean up the temporary checkouts. On failure, leave publication pending.
-5. Recheck both original heads and the branch identity. If either input moved,
-   return to verification and show any scope change. Push the verified SHA to
+   folder. Require exit 0 before any push or PR creation or update. It checks
+   the review coverage, runs scripts/run-checks.sh and prints the tested code
+   SHA. Record it and the result in the PR body. Clean up the temporary
+   checkouts you created. If `snapshot` or `verify` fails, leave publication
+   blocked, report the exact refusal reason, and give exact retry steps (such
+   as `/anchor review <spec folder>` for missing, stale or altered coverage,
+   `/anchor chart <finding>` for a blocker or code fix, or fixing the failing
+   check or access issue and rerunning `/anchor pr <spec folder>`).
+5. Recheck both original heads, the branch identity and `tasks.md` before
+   pushing. If either input moved or `tasks.md` changed concurrently in
+   conflict, stop, show the differences and return to verification (showing
+   any scope change) before publishing. Push the verified SHA to
    the approved source branch with an explicit refspec and a normal push.
    Look up an open PR by head repo, head branch, base repo and base branch.
    Reuse it on retries. Create one only when none matches. For GitHub use

@@ -1,13 +1,29 @@
 Resolve the requested feature folder, or use "Spec:" in CLAUDE.md. For an
 interim review, pass the folder to the spec-review skill as usual. Only this
-outer action saves the review result. To retry a save with a verified report,
-recheck its original inputs and go straight to the save step. Never start
-another round just to finish saving. If the exact report is unavailable,
-stop and request it before completing a partial entry.
+outer action saves the review result.
 
-For a final review, check the status of the project and, in a companion, the
-team's repo. Commit feature inputs and earlier review history before a clean
-final review. If feature work is uncommitted, offer an interim review or stop
+Before starting or retrying a final review or save, reread the feature's
+`tasks.md` and check current revisions and status in the project and, in a
+companion, the team's repo. Include this check after a lost reply, restart or
+duplicate request. If reading any file or Git revision fails, explain the
+reason and exact retry steps, and stop.
+
+Inspect the end of `Reviews` in `tasks.md` before running a new round:
+- If `Reviews` ends with an unfinished final entry and you have the verified
+  original report for those revisions, recheck its inputs and go straight to
+  the save step to complete only that exact trailing prefix. If the exact
+  report is unavailable, stop, show what is incomplete, and request the
+  original report before completing the entry. Never start another round over
+  a partial entry or just to finish saving.
+- If `Reviews` already ends with a complete valid final entry (and any user
+  decisions after it) that covers the current candidate revisions with no
+  feature changes since those revisions, reuse that saved report instead of
+  starting a duplicate round. Preserve earlier entries and user decisions,
+  confirm the saved round and `<spec folder>/tasks.md` under `Reviews`, and
+  name the next step.
+
+For a new final review, commit feature inputs and earlier review history
+before dispatch. If feature work is uncommitted, offer an interim review or stop
 for the user to finish the work. Leave unrelated edits alone. If unsure, ask.
 Then check the merge with `scripts/merge_check.py`, as "Checking the merge
 before the final review" in docs/workflow.md says. Stop where it says to stop:
@@ -20,7 +36,9 @@ Use locked dependencies in the temporary checkouts when required. Check that
 the runner and imports resolve to those copies. Stop if they use live inputs.
 From the snapshot project run `python3 scripts/pr_candidate.py next-round
 specs/NNN-name` for the selected feature. Pass the number to the reviewer.
-Stop if the command fails or the snapshot differs from the checked inputs.
+If a check, snapshot or `next-round` command fails or the snapshot differs
+from the checked inputs, explain the reason and how to retry, remove any
+temporary checkouts you created, and stop.
 
 Use the application handling this request to select the reviewer. An installed
 CLI or the model name in the conversation does not identify the host.
@@ -42,7 +60,7 @@ project, code root and spec folder and request an interim review. Give the
 reviewer no chat history, summary or opinion. Wait for the report.
 
 If the host is unknown, the selected reviewer fails, or the report is missing,
-report the reason and stop without trying another host or model.
+report the reason and how to retry, and stop without trying another host or model.
 Save no review on failure. Remove the temporary checkouts you created.
 
 Show the whole report unchanged. Check the returned entry against its scope,
@@ -66,10 +84,15 @@ you save. If the answers keep the agreed scope, save the entry. If an answer
 changes the scope, save nothing. Name the next step, such as
 `/anchor brief <folder>` to change the spec, then request a new review.
 
-Save the exact dated line and all its finding details together in one edit
-at the end of Reviews in the original tasks.md. Reread it first. On retry
-of the same report, keep a complete matching entry even if user decisions
-follow it. Complete only an exact unfinished prefix at the end. If the
-entry conflicts or other review history changed during the run, stop and
-show the difference. Never replace earlier entries or user decisions.
-Leave the result uncommitted. Remove only the temporary checkouts you created.
+Before saving, reread `tasks.md` and recheck both original heads. Save the
+exact dated line and all its finding details together in one edit at the end of
+`Reviews` in the original `tasks.md`. On retry of the same verified report,
+keep a complete matching entry even if user decisions follow it. Complete only
+an exact unfinished prefix at the end. If the entry conflicts or other review
+history or revisions changed during the run, stop without editing and show the
+difference. Never replace earlier entries or user decisions. If writing
+`tasks.md` fails, explain the reason, keep the verified report in the reply,
+and give exact retry steps to finish saving without running another round.
+Confirm the saved round and `<spec folder>/tasks.md` under `Reviews` after
+saving, completing or reusing the entry. Leave the result uncommitted. Remove
+only the temporary checkouts you created.

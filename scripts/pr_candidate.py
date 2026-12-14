@@ -183,13 +183,8 @@ def check_entry(record, lines, latest, defined, successor_tasks, position):
     if (not legacy or any(seen.values())) and seen != expected:
         raise ValueError("finding details must match the review counts")
     if legacy and unmet:
-        # Older entries lack blocker IDs. Infer them only when each unmet
-        # criterion has a unique owner and every finding is accounted for.
-        ids = [cid for finding in findings.values() for cid in finding.criteria]
-        if len(ids) != unmet or len(set(ids)) != unmet:
-            raise ValueError("ambiguous older blockers: require a full review")
-        for finding in findings.values():
-            finding.blocker = True
+        # Older entries lack blocker IDs, so their blockers can't be verified.
+        raise ValueError(f"entry {position}: older entry with unmet criteria: require a full review")
     if blockers:
         if len(set(blockers)) != len(blockers) or any(int(b[1:]) > seen["I"] for b in blockers):
             raise ValueError("invalid blocker IDs")

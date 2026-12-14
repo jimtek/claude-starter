@@ -69,15 +69,13 @@ It holds only when all of these are true:
   details, check each decision or locate one completed task naming the
   earlier round and ID, such as `round 1 I1`, at the next reviewed revision.
   Verify its completion proof and cover all its criteria. If the round is
-  ambiguous or unmet criteria lack finding details, review the whole feature.
+  ambiguous or the older entry has unmet criteria, review the whole feature.
 If one of these fails, give the reason in the entry and review the whole
 feature.
 
 At every focused link, account for each Important finding separately.
-For an older all-tasks entry with unmet criteria, use the finding details
-only if each criterion belongs to one Important finding and their distinct
-criteria exactly account for the unmet count. Treat those findings as
-blockers. If ambiguous, review the whole feature. Check other blocker
+An older all-tasks entry with unmet criteria does not record its blockers.
+If a focused link builds on one, review the whole feature. Check other blocker
 classes against the original evidence even when the unmet count is zero.
 
 Require exactly one outcome for each preceding Important finding:

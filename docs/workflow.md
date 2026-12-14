@@ -159,7 +159,8 @@ stop and ask how to proceed. Preserve local work.
   Count older clean `all tasks` entries as full reviews. Use finding details
   when present. For a summary alone, check each decision or a completed task
   naming the round and ID at the next reviewed revision. If the round is
-  ambiguous or unmet criteria lack details, require a full review.
+  ambiguous or the older entry has unmet criteria, require a full review,
+  because that entry does not record its blockers.
   Reuse coverage only when all revisions and resolutions are verifiable.
   Locate proof in task completion commits
   (`git log -p -- <feature>/tasks.md`, which record the linked round, revision,

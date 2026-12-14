@@ -39,10 +39,9 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    source and result against the original finding. Reject missing proof,
    duplicates, unknown IDs and conflicts. Report the entry and finding on
    failure. General scope proof cannot substitute for a resolution.
-   For older all-tasks entries with unmet criteria, treat the Important
-   findings as blockers only when their known criteria do not overlap and
-   together account for the exact unmet count. If this is ambiguous, a
-   finding disappears or proof cannot be established,
+   An older all-tasks entry with unmet criteria cannot be the base of a
+   focused review, because it does not record its blockers. If a focused
+   review builds on one, a finding disappears or proof cannot be established,
    stop and request a fresh full review with `/anchor review <spec folder>`.
    Check `Blockers:` on the `Scope:` line and the blocker
    classes: unmet criteria, regressions, security issues, data-loss risks and

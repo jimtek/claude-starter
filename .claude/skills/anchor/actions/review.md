@@ -90,10 +90,10 @@ scope. Verify the proof source and result against the original problem.
 Reject unknown IDs, duplicates, conflicting outcomes and empty proof.
 General scope proof cannot close a finding. Keep resolutions out of the
 counts and check blocker classes even in older entries.
-For an older `all tasks` entry with unmet criteria, require disjoint, known
-criteria on the Important findings that together account for the exact
-unmet count. Treat them as blockers. If a link drops a finding, the match
-is ambiguous or the saved evidence cannot establish coverage,
+An older `all tasks` entry with unmet criteria cannot be the base of a
+focused review, because it does not record its blockers. If a link builds
+on one, drops a finding, the match is ambiguous or the saved evidence
+cannot establish coverage,
 stop without saving or reusing the report. Name the entry and finding.
 Explain the gap and request a fresh full review with
 `/anchor review <spec folder>`. On that retry, treat the broken chain

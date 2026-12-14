@@ -89,10 +89,16 @@ def split_reviews(text):
     return chunks[0], [line for line in section.splitlines() if line.strip()], heading + tail
 
 
+def review_entries(lines):
+    """Keep report boundaries even when an interim entry ends the history."""
+    dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
+    for start, stop in zip(dated, dated[1:] + [len(lines)]):
+        yield start, stop, FINAL.fullmatch(lines[start])
+
+
 def next_round(tasks):
     _, lines, _ = split_reviews(tasks)
-    for line in reversed(lines):
-        record = FINAL.fullmatch(line)
+    for _, _, record in reversed(list(review_entries(lines))):
         if record and (record["summary"] == "nothing to fix" or COUNTS.fullmatch(record["summary"])):
             return int(record["round"]) + 1
     return 1
@@ -312,19 +318,14 @@ class Evidence:
 
 def final_review(project, team, feature, tasks, evidence=None, *, sources_only=False):
     _, lines, _ = split_reviews(tasks)
-    dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
-    if not dated or not FINAL.fullmatch(lines[dated[-1]]):
-        raise ValueError("latest review must be clean and cover all tasks")
-
-    # Positions count final entries only. Interim reports can sit between them.
     finals = []
-    for start, stop in zip(dated, dated[1:] + [len(lines)]):
-        record = FINAL.fullmatch(lines[start])
-        if record:
+    for start, stop, record in review_entries(lines):
+        # Only interim task reports can be skipped when selecting a source.
+        # A damaged final still occupies its position and prevents reuse.
+        if record or not re.match(r"^- [^,]+, T[1-9]\d*(?:-T[1-9]\d*)?, round ", lines[start]):
             finals.append((start, stop, record))
-        elif re.match(r"^- [^,]+, (?:focused|full) review,", lines[start]):
-            # Never skip a damaged final header as though it were interim.
-            finals.append((start, stop, None))
+    if not finals or not finals[-1][2] or (not sources_only and finals[-1][1] != len(lines)):
+        raise ValueError("latest review must be clean and cover all tasks")
     last, _, candidate = finals[-1]
     path = feature + "/tasks.md"
     inherited = set()

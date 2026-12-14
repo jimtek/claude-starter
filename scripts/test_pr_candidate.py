@@ -996,6 +996,120 @@ class CandidateTests(unittest.TestCase):
         git(self.repo, "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit", "base")
         self.assertIn("changed since review: fix.py", self.verify(False).stderr)
 
+    def trusted_source(self):
+        source = self.root / "trusted"
+        init(source)
+        for path in ("scripts/merge_check.py", ".claude/skills/anchor/actions/pr.md",
+                     ".claude/skills/anchor/actions/review.md", ".claude/skills/spec-review/SKILL.md",
+                     ".claude/skills/anchor/diagrams.md", "docs/workflow.md"):
+            (source / path).parent.mkdir(parents=True, exist_ok=True)
+            (source / path).write_text("trusted instructions\n")
+        script = source / "scripts/pr_candidate.py"
+        script.write_text("raise SystemExit('old verifier executed')\n")
+        self.old_pin = commit(source)
+        self.selected = self.root / "selected"
+        script.write_text(SCRIPT.read_text() + f"\nPath({str(self.selected)!r}).write_text('pinned')\n")
+        self.pin = commit(source)
+        script.write_text("raise SystemExit('working copy executed')\n")
+        self.source = source
+
+    def pinned_call(self, action, argument, *, pin=None, worker=None, source=None):
+        args = [sys.executable, "-I", "-S", str(SCRIPT), "pinned", "--source", str(source or self.source)]
+        if pin != "":
+            args.extend(["--pin", self.pin if pin is None else pin])
+        if worker:
+            args.extend(["--worker", str(worker)])
+        return subprocess.run([*args, action, str(argument)], cwd=self.repo,
+                              text=True, capture_output=True)
+
+    def test_candidate_cannot_select_the_verifier(self):
+        """AC8: instructions and commands come from the host pin."""
+        self.trusted_source()
+        (self.repo / "scripts/pr_candidate.py").write_text("raise SystemExit('candidate ran')\n")
+        (self.repo / "json.py").write_text("raise SystemExit('candidate import')\n")
+        self.base = commit(self.repo)
+        self.record()
+        bundle = self.root / "workflow"
+        proc = self.pinned_call("prepare", bundle)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((bundle / ".claude/skills/anchor/actions/pr.md").read_text(),
+                         "trusted instructions\n")
+        self.assertEqual(bundle.stat().st_mode & 0o077, 0)
+        proc = self.pinned_call("snapshot", self.root / "snapshot")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["code_commit"], git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual(self.selected.read_text(), "pinned")
+        self.selected.unlink()
+        proc = self.pinned_call("next-round", FEATURE)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "2")
+        self.assertEqual(self.selected.read_text(), "pinned")
+
+    def test_missing_or_incompatible_pin_stops_verification(self):
+        """AC8: reject absent, moving, unavailable and incompatible trust inputs."""
+        self.trusted_source()
+        self.record()
+        worker = self.simulated_worker("pass")
+        for pin in ("", "HEAD", self.pin[:10], "0" * 40, self.old_pin):
+            with self.subTest(pin=pin):
+                proc = self.pinned_call("verify", FEATURE, pin=pin, worker=worker)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("pin", proc.stderr)
+                self.assertIn("retry", proc.stderr)
+                self.assertNotIn("old verifier executed", proc.stderr)
+                self.assertFalse((self.root / "request").exists())
+        proc = self.pinned_call("verify", FEATURE, source=self.repo, worker=worker)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("outside", proc.stderr)
+        proc = self.pinned_call("verify", FEATURE, worker=worker)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_pinned_verification_checks_the_exact_candidate(self):
+        """AC5, AC7, AC9: only an isolated pass for the reviewed pair can succeed."""
+        self.trusted_source()
+        marker = self.root / "local"
+        (self.repo / "scripts/pr_candidate.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+        self.check.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+        self.base = commit(self.repo)
+        self.record()
+        for companion in (False, True):
+            if companion:
+                team = self.root / "team"
+                init(team)
+                (team / "app").write_text("reviewed")
+                code = commit(team)
+                (self.repo / "docs").mkdir()
+                (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                project = commit(self.repo)
+                self.base = code
+                self.record(companion=", companion " + project)
+            else:
+                team = self.repo
+            for mode in (None, "failed", "wrong code", "dirty", "pass"):
+                with self.subTest(companion=companion, mode=mode):
+                    worker = self.simulated_worker(mode) if mode else None
+                    proc = self.pinned_call("verify", FEATURE, worker=worker)
+                    self.assertFalse(marker.exists())
+                    if mode != "pass":
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn("retry", proc.stderr)
+                        self.assertNotIn("Verified code commit", proc.stdout)
+                        continue
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    request = json.loads((self.root / "request").read_text())
+                    self.assertEqual(request["operation"], "verify")
+                    self.assertEqual(request["project_commit"], git(self.repo, "rev-parse", "HEAD"))
+                    self.assertEqual(request["code_commit"], git(team, "rev-parse", "HEAD"))
+                    self.assertEqual(proc.stdout.strip(), "Verified code commit " + request["code_commit"])
+                    self.assertTrue(self.selected.exists())
+        (self.root / "request").unlink(missing_ok=True)
+        (team / "app").write_text("unreviewed")
+        commit(team)
+        proc = self.pinned_call("verify", FEATURE, worker=self.simulated_worker("pass"))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("changed since review", proc.stderr)
+        self.assertFalse((self.root / "request").exists())
+
     def simulated_worker(self, mode):
         """Simulate the trusted host protocol, without OS isolation."""
         worker = self.root / "worker"

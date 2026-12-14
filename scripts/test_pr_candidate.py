@@ -177,6 +177,46 @@ class CandidateTests(unittest.TestCase):
         self.assertIn("restore", run.stderr)
         self.assertFalse((self.root / "request").exists())
 
+    def test_acceptance_requires_authenticated_user_decision(self):
+        self.trusted_source()
+        self.scoped_review(finding="optional note", accept=True)
+        event = self.report_event()
+        run = self.authenticated([event])
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("decision for I1", run.stderr)
+        event["decisions"] = {"I1": {"user": "owner", "reason": "user accepts the limitation"}}
+        self.assertEqual(self.authenticated([event]).returncode, 0)
+
+    def test_decision_cannot_move_between_reports(self):
+        self.trusted_source()
+        self.scoped_review(finding="optional note", accept=True)
+        event = self.report_event()
+        for key, user, reason in (("I2", "owner", "user accepts the limitation"),
+                                  ("I1", "", "user accepts the limitation"),
+                                  ("I1", "owner", "approve publication")):
+            event["decisions"] = {key: {"user": user, "reason": reason}}
+            run = self.authenticated([event])
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("decision for I1", run.stderr)
+
+    def test_renew_only_unverified_open_decisions(self):
+        self.trusted_source()
+        self.record(summary="0 unmet, 2 important, 0 pre-existing, 0 diagram, 0 nit\n"
+                    "  - I1 [AC1]: optional A\n  - I2 [AC1]: optional B")
+        lines = "".join(f"- Accepted {self.base} round 1 I{i}: scope {i}\n" for i in (1, 2))
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", lines + "## Later"))
+        commit(self.repo)
+        event = self.report_event()
+        event["decisions"] = {"I1": {"user": "owner", "reason": "scope 1"}}
+        run = self.authenticated([event])
+        self.assertIn("decision for I2", run.stderr)
+        self.assertNotIn("decision for I1", run.stderr)
+        event["decisions"]["I2"] = {"user": "owner", "reason": "scope 2"}
+        before = self.tasks.read_bytes()
+        for _ in range(2):
+            self.assertEqual(self.authenticated([event]).returncode, 0)
+        self.assertEqual(before, self.tasks.read_bytes())
+
     def configure_smoke(self, command):
         runner = SCRIPT.with_name("run-checks.sh").read_text()
         self.check.write_text(runner.replace("{{TEST_COMMAND}}", "python3 -B -m unittest")

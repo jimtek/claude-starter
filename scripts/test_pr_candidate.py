@@ -302,6 +302,39 @@ class CandidateTests(unittest.TestCase):
         commit(self.repo)
         return revision
 
+    def check_saved_evidence(self, code=None, companion=""):
+        self.record(companion=companion, summary=(
+            "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"
+            "  - I1 [AC1]: Limited support"))
+        evidence = f"- Evidence T2: Demo passed at {self.base}"
+        decision = f"- Accepted {self.base} round 1 I1: user accepts limited support"
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", evidence + "\n## Later"))
+        commit(self.repo)
+        self.assertIn("each important finding", self.verify(False).stderr)
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", decision + "\n## Later"))
+        commit(self.repo)
+        self.follow_up(self.base + companion, code=code)
+        self.verify(True)
+        self.tasks.write_text(self.tasks.read_text().replace("Demo passed", "Different result"))
+        commit(self.repo)
+        self.assertIn("review evidence changed", self.verify(False).stderr)
+
+    def test_saved_evidence_between_final_reviews(self):
+        self.accelerate()
+        self.check_saved_evidence()
+
+    def test_saved_evidence_between_companion_final_reviews(self):
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        code = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        self.accelerate()
+        companion = ", companion " + self.base
+        self.base = code
+        self.check_saved_evidence(code, companion)
+
     def test_standard_path_requires_full_review(self):
         (self.feature / "spec.md").write_text("Status: approved\n## Example\nBrief path: Accelerated\n")
         self.base = commit(self.repo)

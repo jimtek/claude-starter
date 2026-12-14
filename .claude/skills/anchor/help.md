@@ -154,8 +154,11 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   `Previous: entry K, round M, at <hashes>` matches the preceding final entry
   with round `M + 1` back to a `full review` or clean `all tasks` base, saved
   review history is unchanged, and every prior finding traces to verified
-  proof. Scope covers affected criteria for **evidence only** (unchanged spec
-  and code), the finding, fix, callers, dependencies and tests for a
+  proof. An older `all tasks` entry with unmet criteria cannot serve as a
+  base because it does not identify its blockers. Request a fresh full review
+  even if later entries describe fixes.
+  Scope covers affected criteria for **evidence only** (unchanged spec and
+  code), the finding, fix, callers, dependencies and tests for a
   **contained fix**, or every affected area for a **shared change**; missing,
   stale or uncertain coverage falls back to a `full review`. Every final review
   runs `scripts/run-checks.sh` in an isolated worker on the committed inputs.
@@ -186,6 +189,7 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   `Reviews`, and `- Accepted <code hash> round <round> I<N>: <reason>` lines
   for individual decisions. Use older `all tasks` finding details when present.
   For a summary, check matching decisions or linked tasks in `tasks.md`.
+  Even with zero unmet criteria, check the original evidence for blockers.
   Unmet criteria, regressions, security issues, data-loss risks and missing
   required proof are **blockers** (`Blockers:` on `Scope:`) and
   cannot be waived; other Important findings require individual user decisions.
@@ -320,7 +324,9 @@ Verification checks the latest clean `full review`, older `all tasks` entry, or
 Accelerated `focused review` chain back to a full base across every applicable
 repo, checks each finding's outcome as described under review, rejects
 unreviewed changes or altered review history, and runs
-`scripts/run-checks.sh` before any push or PR creation. Blockers (`Blockers:`
+`scripts/run-checks.sh` before any push or PR creation. If the chain relies
+on an older `all tasks` entry with unmet criteria, stop and request a fresh
+full review with `/anchor review <spec folder>`. Blockers (`Blockers:`
 on `Scope:`, or unmet criteria, regressions, security issues, data-loss risks
 and missing required proof) block publication and cannot be waived. Each
 non-blocking Important finding requires its own explicit

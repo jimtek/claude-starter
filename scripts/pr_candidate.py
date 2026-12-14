@@ -127,6 +127,9 @@ def check_entry(record, lines, latest):
     decisions = lines[start:]
     previous_id = 0
     for decision in decisions:
+        # A later review can cover readiness evidence saved after this entry.
+        if not latest and re.fullmatch(r"- Evidence T[1-9]\d*: \S.*", decision):
+            continue
         match = re.fullmatch(rf"- Accepted {code} round {round_no} I([1-9]\d*): \S.*", decision)
         if (not match or not previous_id < int(match[1]) <= expected["I"]
                 or "I" + match[1] in blockers):

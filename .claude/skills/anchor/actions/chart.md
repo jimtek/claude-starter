@@ -49,7 +49,13 @@ this action asks for approval or directs a stop for review of a draft or tests.
      Important findings only, also offer to accept them as known limits;
      blockers still require the agreed change of approach or a spec revision.
      Each accepted non-blocking finding needs its own explicit user decision
-     and reason. Reread `tasks.md` before writing; on a concurrent conflict,
+     and reason. For final decisions use the protected host procedure
+     under “Authenticated review evidence” in the trusted workflow.
+     Verify the report and capture each authenticated user decision
+     before its local save. Preserve old records. On retry recover the
+     same event and complete only the missing save. If capture never
+     succeeded, ask again for that outstanding decision. Stop on disagreement
+     or missing host support. Reread `tasks.md` before writing; on a concurrent conflict,
      stop and show the differences. Record each accepted non-blocking finding
      after the entry's finding details in ID order using the format in
      `pr.md`, preserve matching decisions on retry, confirm the round and

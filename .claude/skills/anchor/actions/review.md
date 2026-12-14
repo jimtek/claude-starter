@@ -1,8 +1,10 @@
 For final work, start with “Trusted final review and PR verification” in
 the host's trusted docs/workflow.md. Require `pinned prepare` before
 resolving the folder or reading candidate instructions. Continue only
-from the prepared action. Check the independent pin and worker on each
-attempt. If either is unavailable, stop, explain how to restore it and
+from the prepared action. Use the protected invocation of `pinned` and the host Git policy for
+every Git call, including status, merge, rollback and evidence commits.
+Check the independent pin, policy, evidence source and worker on each
+attempt. If any is unavailable, stop, explain how to restore it and
 retry with `/anchor review <spec folder>`.
 
 Resolve the requested feature folder, or use "Spec:" in CLAUDE.md. For an
@@ -14,6 +16,14 @@ Before starting or retrying a final review or save, reread the feature's
 companion, the team's repo. Include this check after a lost reply, restart or
 duplicate request. If reading any file or Git revision fails, explain the
 reason and exact retry steps, and stop.
+
+Before relying on previous final coverage, follow “Authenticated review
+evidence” in the trusted workflow. Run `pinned sources specs/NNN-name`
+on committed reports. Compare pending entries directly with host events.
+Pass the verified base and scope limits to the reviewer. If a required
+report lacks proof, preserve history and require a fresh full review.
+After that review, start the chain there. If only a decision lacks proof,
+renew just that open eligible decision. Never restart to repair a partial save.
 
 For a final review, inspect the end of `Reviews` in `tasks.md` before running a new round:
 - If `Reviews` ends with an unfinished final entry and you have the verified
@@ -119,6 +129,12 @@ changes the scope, save nothing. Name the next step, such as
 `/anchor brief <folder>` to change the spec, then request a new review.
 
 For an interim review, go directly to the save step with the verified task-range entry.
+For a final report, after scope confirmation, have the host capture the
+authenticated reviewer result before editing the local record. If no event exists after interruption,
+recover the original authenticated response or request a fresh review.
+Never fill a partial entry without its verified original. Compare
+the exact report and revisions. After interruption recover the same event,
+finish only the missing save and stop with a diff on disagreement.
 Before saving, reread `tasks.md` and recheck both original heads. Save the
 exact dated line and all details, including any resolution lines, in one edit at the end of
 `Reviews` in the original `tasks.md`. On retry of the same verified report,

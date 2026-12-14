@@ -5,6 +5,12 @@ files. Continue only from the prepared action, workflow and helpers.
 If the trusted source, pin or worker is unavailable, explain how to
 restore it and retry with `/anchor pr <spec folder>`. Do not publish.
 
+Use the protected invocation of `pinned`. Require the host Git policy
+for all Git operations from discovery through push, including bookkeeping
+and rollback. Require isolated hook results for the precise proposed
+update. Stop on refusal or changed inputs. Never grant a local diagnostic
+permission to publish.
+
 Feature: the arguments, or the current spec folder in CLAUDE.md. Open or
 update one PR. The user merges it.
 
@@ -36,6 +42,11 @@ update one PR. The user merges it.
    the reviewer, use a verified saved final entry if available; if a new
    review is required, report the blocker and ask for that review on a
    supported host.
+   Follow “Authenticated review evidence” in the trusted workflow.
+   Run `pinned sources specs/NNN-name` on committed reports. Compare
+   pending records directly with host events. Require a fresh full review
+   for an unverifiable required report. Only renew unverified decisions
+   for open eligible findings. Preserve original records.
    For a focused review, follow every link to the full base before asking
    to publish. Trace each Important finding by entry, revisions and ID.
    Require one outcome per finding in the entry named by `Previous:`:
@@ -61,7 +72,10 @@ update one PR. The user merges it.
    reason for that finding. If a finding is unclear, request the report or
    `/anchor review <spec folder>`. Require an explicit decision for every
    non-blocking Important finding before asking to publish. Never interpret
-   approval to publish as acceptance of a finding. Reread `tasks.md` before
+   approval to publish as acceptance of a finding. Before the local save,
+   have the host capture the authenticated decision first. Recover the
+   matching event on retry and complete only the missing save. If no
+   authenticated event exists, ask again for that outstanding decision. Reread `tasks.md` before
    writing decisions; on a concurrent conflict in `tasks.md` or revisions,
    stop and show the differences. If writing `tasks.md` fails, explain the
    reason and exact retry steps, and stop. After the final entry and its
@@ -100,13 +114,17 @@ update one PR. The user merges it.
    `pinned verify specs/NNN-name` with the real folder. Leave locked
    dependency setup and the full runner inside the worker. Require exit zero
    and the exact verified code hash on stdout. Ignore claims in the log.
+   Check every newly reachable commit against every parent. This includes
+   merged and reverted changes. Allow only approved bookkeeping in the
+   project. Keep the team revision fixed in a companion. On refusal report
+   the repository, commit and path and request a new review.
    Record the tested SHA and the result in the PR body. Clean up the temporary
    checkouts you created. If `snapshot` or `verify` fails, leave publication
    blocked, report the exact refusal reason, and give exact retry steps (such
    as `/anchor review <spec folder>` for missing, stale or altered coverage,
    `/anchor chart <finding>` for a blocker or code fix, or fixing the failing
    check or access issue and rerunning `/anchor pr <spec folder>`).
-5. Reread the independent source and pin, both original heads, the branch
+5. Recheck the destination, Git policy and authenticated records. Reread the independent source and pin, both original heads, the branch
    identity and review evidence in `tasks.md` before pushing. On any change since verification,
    stop, show the differences and return to fresh verification (showing
    any scope change) before publishing. Push the verified SHA to

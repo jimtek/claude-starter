@@ -22,6 +22,11 @@ Require exit zero and matching project and code commits. The worker
 installs locked dependencies and runs the full runner in fresh copies.
 Do not run candidate commands on the host. If the invocation or isolation
 is unavailable, explain how to restore it and retry. Return no clean entry.
+Use the trusted host Git policy for every Git read. Before selecting
+scope, require independently authenticated reports and decisions under
+“Authenticated review evidence”. If prior report proof is missing, review
+the whole feature. After a verified full review start there. Flag only
+outstanding eligible decisions for renewal. Preserve resolved findings.
 Select the scope under "Final review scope".
 
 Read `REVIEW.md`, then the folder's `spec.md`, `plan.md` and `tasks.md`.

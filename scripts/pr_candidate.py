@@ -458,6 +458,10 @@ def isolated_checks(project, team, operation, worker):
         raise ValueError(f"{error}. {retry}") from error
 
 
+def pinned(project, team, args):
+    raise NotImplementedError("pinned verification not implemented")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cmd = parser.add_subparsers(dest="command", required=True)
@@ -467,6 +471,12 @@ def main():
     checks = cmd.add_parser("isolated-checks")
     checks.add_argument("operation", choices=("review", "verify", "readiness", "merge"))
     checks.add_argument("--worker", type=Path)
+    trusted = cmd.add_parser("pinned")
+    trusted.add_argument("--source", type=Path)
+    trusted.add_argument("--pin")
+    trusted.add_argument("--worker", type=Path)
+    trusted.add_argument("action", choices=("prepare", "snapshot", "next-round", "verify", "isolated-checks"))
+    trusted.add_argument("argument")
     args = parser.parse_args()
     project = Path(os.fsdecode(git(".", "rev-parse", "--show-toplevel")).strip()).resolve()
     if args.command in ("verify", "next-round") and not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", args.feature):
@@ -475,7 +485,9 @@ def main():
         print(next_round(git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()))
         return
     team = team_repo(project)
-    if args.command == "isolated-checks":
+    if args.command == "pinned":
+        pinned(project, team, args)
+    elif args.command == "isolated-checks":
         print(json.dumps(isolated_checks(project, team, args.operation, args.worker)))
     elif args.command == "snapshot":
         print(json.dumps(snapshot(project, team, args.directory)))

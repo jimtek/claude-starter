@@ -47,10 +47,24 @@ Save no review on failure. Remove the temporary checkouts you created.
 
 Show the whole report unchanged. Check the returned entry against its scope,
 hashes, finding IDs, criteria and counts. Require the requested final round
-for a final review. For a clean line require all tasks covered, clean inputs,
-successful checks, unchanged snapshot heads and no tracked changes or new
-unignored files after the checks. Recheck both original heads. If these checks
-fail, report the reason and request another review.
+for a final review. For a clean entry require all tasks covered, directly or
+through linked earlier coverage, clean inputs, successful checks, unchanged
+snapshot heads and no tracked changes or new unignored files after the checks.
+Recheck both original heads. For a new final entry, also check its scope.
+Require `full review` for round 1 and when the committed spec header lacks
+exactly one `Brief path: Accelerated` line. Accept `focused review` only on
+that Accelerated path after an earlier final entry. Require one Scope line with
+criteria, reason, proof and blockers. Each blocker ID must name an Important
+finding of the entry. A focused entry needs one Previous line. It must name
+the position, round and hashes of the previous final entry exactly, and its
+own round must be one more. Each hash it names must be an ancestor of the
+snapshot commit in its repo. If these checks fail, report the reason and
+request another review.
+
+If the report has `Scope question:` lines, ask the user each question before
+you save. If the answers keep the agreed scope, save the entry. If an answer
+changes the scope, save nothing. Name the next step, such as
+`/anchor brief <folder>` to change the spec, then request a new review.
 
 Save the exact dated line and all its finding details together in one edit
 at the end of Reviews in the original tasks.md. Reread it first. On retry

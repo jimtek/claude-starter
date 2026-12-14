@@ -28,7 +28,16 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    name `/anchor review <spec folder>` and stop. If this host cannot start
    the reviewer, use a verified saved final entry if available; if a new
    review is required, report the blocker and ask for that review on a
-   supported host. Check `Blockers:` on the `Scope:` line and the blocker
+   supported host.
+   For a focused review, follow every link to the full base before asking
+   to publish. Match each earlier blocker to its finding in that round.
+   For each affected criterion, verify the next review's scope and proof of
+   resolution or follow the carried blocker. Check all criteria in a grouped
+   finding. A reused ID, acceptance or clean summary cannot clear a blocker.
+   If a blocker has neither verified resolution nor a matching open
+   finding, or its criteria cannot be established,
+   stop and request a fresh full review with `/anchor review <spec folder>`.
+   Check `Blockers:` on the `Scope:` line and the blocker
    classes: unmet criteria, regressions, security issues, data-loss risks and
    missing required proof. Acceptance cannot waive a blocker. Never offer or
    record acceptance for a blocker. If any blocker remains in the latest

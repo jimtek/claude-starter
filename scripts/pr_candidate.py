@@ -15,7 +15,7 @@ COUNTS = re.compile(r"(\d+) unmet, (\d+) important, (\d+) pre-existing, (\d+) di
 SCOPE = re.compile(r"  - Scope: (?P<criteria>AC[1-9]\d*(?:, AC[1-9]\d*)*)"
                    r" \| Reason: [^\s|][^|]* \| Proof: [^\s|][^|]*"
                    r" \| Blockers: (?P<blockers>none|I[1-9]\d*(?:, I[1-9]\d*)*)")
-FINDING = re.compile(r"  - ([IPDN])([1-9]\d*) \[(?:none|AC[1-9]\d*(?:, AC[1-9]\d*)*)\]: \S.*")
+FINDING = re.compile(r"  - ([IPDN])([1-9]\d*) \[(none|AC[1-9]\d*(?:, AC[1-9]\d*)*)\]: \S.*")
 
 
 def git(repo, *args):
@@ -88,17 +88,20 @@ def check_entry(record, lines, latest, defined):
     """Earlier findings can be resolved in a later round."""
     kind, round_no, code, _, summary = record.groups()
     legacy = kind == "all tasks"
+    unmet = 0
     expected = dict.fromkeys("IPDN", 0)
     if summary != "nothing to fix":
         counts = COUNTS.fullmatch(summary)
         # One Important finding can account for several unmet criteria.
         if not counts or (int(counts[1]) and (latest or not int(counts[2]))):
             raise ValueError("unmet criterion or invalid review summary")
+        unmet = int(counts[1])
         expected = dict(zip("IPDN", map(int, counts.groups()[1:])))
     # Older summaries have no details. A new block must account for every finding.
     start = 1
     blockers = []
-    inherited = set()
+    blocked = set()
+    covered = set()
     if not legacy:
         scope = SCOPE.fullmatch(lines[start]) if start < len(lines) else None
         if not scope:
@@ -124,6 +127,8 @@ def check_entry(record, lines, latest, defined):
         detail = FINDING.fullmatch(lines[start])
         if not detail or int(detail[2]) != seen[detail[1]] + 1:
             raise ValueError("invalid finding details")
+        if detail[1] + detail[2] in blockers:
+            blocked.update(detail[3].split(", "))
         seen[detail[1]] += 1
         start += 1
     if (not legacy or any(seen.values())) and seen != expected:
@@ -133,6 +138,8 @@ def check_entry(record, lines, latest, defined):
             raise ValueError("invalid blocker IDs")
         if latest:
             raise ValueError("resolve every blocker before publication")
+    if blocked - defined or unmet > len(blocked):
+        raise ValueError("unresolved blocker without verifiable criteria: require a full review")
     decisions = lines[start:]
     previous_id = 0
     for decision in decisions:
@@ -146,7 +153,7 @@ def check_entry(record, lines, latest, defined):
         previous_id = int(match[1])
     if latest and len(decisions) != expected["I"]:
         raise ValueError("each important finding needs its recorded user decision")
-    return link, inherited
+    return link, covered, blocked
 
 
 def check_history(repo, path, reviewed, target, prior, final_lines):
@@ -177,6 +184,7 @@ def final_review(project, team, feature, tasks):
     last, _, candidate = finals[-1]
     path = feature + "/tasks.md"
     inherited = set()
+    next_accounted = set()
     for index in reversed(range(len(finals))):
         start, stop, record = finals[index]
         kind, number, code, companion, _ = record.groups()
@@ -190,13 +198,19 @@ def final_review(project, team, feature, tasks):
             header = re.split(r"(?m)^##+[ \t]", spec, maxsplit=1)[0]
             if header.splitlines().count("Brief path: Accelerated") != 1:
                 raise ValueError("focused review requires the Accelerated path")
-        link, omitted = check_entry(record, lines[start:stop], start == last, defined)
+        link, covered, blocked = check_entry(record, lines[start:stop], start == last, defined)
         # Walking backwards, every ID omitted by the next focused review
         # must already exist here. Check this even at a legacy full base.
         missing = inherited - defined
         if missing:
             raise ValueError("focused review scope: missing " + ", ".join(sorted(missing)))
-        inherited = omitted
+        # Each blocker needs a new review of its criteria or an explicit
+        # carry in the immediate successor. Finding numbers restart each round.
+        dropped = blocked - next_accounted
+        if dropped:
+            raise ValueError("unresolved blocker in focused review: " + ", ".join(sorted(dropped)))
+        next_accounted = covered | blocked
+        inherited = defined - covered
         if link is None:
             break
         if not index:

@@ -79,6 +79,17 @@ own round must be one more. Each hash it names must be an ancestor of the
 snapshot commit in its repo. If these checks fail, report the reason and
 request another review.
 
+Before saving or reusing a focused review, follow each link to the full base.
+Match each earlier blocker to its finding in that round. For every affected
+criterion, check the next review's scope and verify its proof against the
+original finding and revisions. The report must carry each unresolved or
+unverified blocker in its findings and `Blockers:`. Check every criterion
+in a grouped finding. A repeated ID, acceptance or clean summary proves no
+resolution. If a link drops a blocker or its criteria cannot be established,
+stop without saving or reusing the report. Explain the gap and request a
+fresh full review with `/anchor review <spec folder>`. On that retry,
+treat the broken chain as invalid. Skip reuse and request full coverage.
+
 If the final review report has `Scope question:` lines, ask the user each question before
 you save. If the answers keep the agreed scope, save the entry. If an answer
 changes the scope, save nothing. Name the next step, such as

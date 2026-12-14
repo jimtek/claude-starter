@@ -91,7 +91,8 @@ def check_entry(record, lines, latest):
     expected = dict.fromkeys("IPDN", 0)
     if summary != "nothing to fix":
         counts = COUNTS.fullmatch(summary)
-        if not counts or (latest and int(counts[1])) or int(counts[1]) > int(counts[2]):
+        # One Important finding can account for several unmet criteria.
+        if not counts or (int(counts[1]) and (latest or not int(counts[2]))):
             raise ValueError("unmet criterion or invalid review summary")
         expected = dict(zip("IPDN", map(int, counts.groups()[1:])))
     # Older summaries have no details. A new block must account for every finding.

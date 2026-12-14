@@ -8,9 +8,13 @@ import subprocess
 import sys
 
 HASH = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
-FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, all tasks, round ([1-9]\d*), at ({HASH})"
-                   rf"(?:, companion ({HASH}))?, clean: (.+)")
+FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, (all tasks|full review|focused review),"
+                   rf" round (?P<round>[1-9]\d*), at ({HASH})"
+                   rf"(?:, companion ({HASH}))?, clean: (?P<summary>.+)")
 COUNTS = re.compile(r"(\d+) unmet, (\d+) important, (\d+) pre-existing, (\d+) diagram, (\d+) nit")
+SCOPE = re.compile(r"  - Scope: AC[1-9]\d*(?:, AC[1-9]\d*)*"
+                   r" \| Reason: [^\s|][^|]* \| Proof: [^\s|][^|]*"
+                   r" \| Blockers: (none|I[1-9]\d*(?:, I[1-9]\d*)*)")
 FINDING = re.compile(r"  - ([IPDN])([1-9]\d*) \[(?:none|AC[1-9]\d*(?:, AC[1-9]\d*)*)\]: \S.*")
 
 
@@ -75,8 +79,8 @@ def next_round(tasks):
     _, lines, _ = split_reviews(tasks)
     for line in reversed(lines):
         record = FINAL.fullmatch(line)
-        if record and (record[4] == "nothing to fix" or COUNTS.fullmatch(record[4])):
-            return int(record[1]) + 1
+        if record and (record["summary"] == "nothing to fix" or COUNTS.fullmatch(record["summary"])):
+            return int(record["round"]) + 1
     return 1
 
 
@@ -86,7 +90,10 @@ def final_review(tasks):
     record = FINAL.fullmatch(lines[dated[-1]]) if dated else None
     if not record:
         raise ValueError("latest review must be clean and cover all tasks")
-    round_no, code, companion, summary = record.groups()
+    kind, round_no, code, companion, summary = record.groups()
+    if kind == "focused review":
+        raise ValueError("focused review requires verified prior coverage")
+    legacy = kind == "all tasks"
     expected = dict.fromkeys("IPDN", 0)
     if summary != "nothing to fix":
         counts = COUNTS.fullmatch(summary)
@@ -95,6 +102,14 @@ def final_review(tasks):
         expected = dict(zip("IPDN", map(int, counts.groups()[1:])))
     # Older summaries have no details. A new block must account for every finding.
     start = dated[-1] + 1
+    blockers = []
+    if not legacy:
+        scope = SCOPE.fullmatch(lines[start]) if start < len(lines) else None
+        if not scope:
+            raise ValueError("invalid or missing review scope, reason, proof or blockers")
+        if scope[1] != "none":
+            blockers = scope[1].split(", ")
+        start += 1
     seen = dict.fromkeys(expected, 0)
     while start < len(lines) and lines[start].startswith("  - "):
         detail = FINDING.fullmatch(lines[start])
@@ -102,8 +117,12 @@ def final_review(tasks):
             raise ValueError("invalid finding details")
         seen[detail[1]] += 1
         start += 1
-    if any(seen.values()) and seen != expected:
+    if (not legacy or any(seen.values())) and seen != expected:
         raise ValueError("finding details must match the review counts")
+    if blockers:
+        if len(set(blockers)) != len(blockers) or any(int(b[1:]) > seen["I"] for b in blockers):
+            raise ValueError("invalid blocker IDs")
+        raise ValueError("resolve every blocker before publication")
     decisions = lines[start:]
     if len(decisions) != expected["I"] or any(
             not re.fullmatch(rf"- Accepted {code} round {round_no} I{n}: \S.*", line)

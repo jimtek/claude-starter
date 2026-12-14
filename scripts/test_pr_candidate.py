@@ -638,6 +638,88 @@ class CandidateTests(unittest.TestCase):
                     self.finding_entry(code, 6, complete, proof="all export results")
                 self.verify(True)
 
+    def test_focused_review_resolves_blocker_without_criteria(self):
+        """AC5: reviewed proof resolves a blocker that affects no criterion."""
+        full = "AC1, AC2, AC3, AC5"
+        notes = "[none]: Release notes missing"
+        export = "[AC2]: Export fails"
+        fixed = "I1 [none]: release notes added"
+        both = (notes, export)
+        # (findings, blockers, unmet, accepted, resolutions, expected refusal)
+        cases = {
+            "resolved": ((notes,), "I1", 0, (), (fixed,), None),
+            "with named blocker": (both, "I1, I2", 1, (), (fixed, "I2 [AC2]: export passed"), None),
+            "dropped": ((notes,), "I1", 0, (), (), ("entry 1", "I1", "missing resolution")),
+            "waived": ((notes,), "I1", 0, (1,), (fixed,), ("entry 1", "I1", "cannot accept a blocker")),
+            "criteria changed": ((notes,), "I1", 0, (), ("I1 [AC2]: release notes added",),
+                                 ("entry 1", "I1", "criteria changed")),
+            "no proof": ((notes,), "I1", 0, (), ("I1 [none]:   ",), ("entry 1", "I1", "missing proof")),
+            "named blocker dropped": (both, "I1, I2", 1, (), (fixed,), ("entry 1", "I2", "missing resolution")),
+            "unmet without criteria": ((notes,), "I1", 1, (), (fixed,), ("full review",)),
+            "unmet beyond criteria": (both, "I1, I2", 2, (), (fixed, "I2 [AC2]: export passed"), ("full review",)),
+            "unknown criterion": (("[AC9]: Import fails",), "I1", 1, (), ("I1 [AC9]: import passed",),
+                                  ("full review",)),
+        }
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                findings, blockers, unmet, accepted, resolved, refusal = cases[case]
+                first = self.finding_entry(code, 1, full, findings=findings, blockers=blockers,
+                                           unmet=unmet, accepted=accepted)
+                (self.repo / "result").write_text("Release notes added\n")
+                commit(self.repo)
+                self.finding_entry(code, 2, "AC2", first, proof="release check resolves I1",
+                                   resolved=resolved)
+                if refusal:
+                    error = self.verify(False).stderr
+                    for detail in refusal:
+                        self.assertIn(detail, error)
+                    self.finding_entry(code, 3, full, proof="all release results")
+                self.verify(True)
+
+    def test_focused_chain_preserves_blocker_without_criteria(self):
+        """AC3, AC5: every focused link keeps a blocker that affects no criterion."""
+        full = "AC1, AC2, AC3, AC5"
+        notes = "[none]: Release notes missing"
+        export = "[AC2]: Export fails"
+        fixed = "I1 [none]: release notes added"
+        # (first findings, first blockers, unmet, second resolutions, second carry,
+        #  second blockers, third resolutions, expected refusal)
+        cases = {
+            "carry then resolve": ((notes,), "I1", 0, (), (notes,), "I1", (fixed,), None),
+            "resolve in middle": ((notes,), "I1", 0, (fixed,), (), "none", (), None),
+            "with named blocker": ((notes, export), "I1, I2", 1, ("I2 [AC2]: export passed",),
+                                   (notes,), "I1", (fixed,), None),
+            "dropped in middle": ((notes,), "I1", 0, (), (), "none", (), ("entry 1", "I1", "missing resolution")),
+            "blocker removed": ((notes,), "I1", 0, (), (notes,), "none", (fixed,),
+                                ("entry 1", "I1", "changed blocker")),
+            "criteria changed": ((notes,), "I1", 0, (), ("[AC2]: Release notes missing",), "I1",
+                                 ("I1 [AC2]: release notes added",), ("entry 1", "I1", "missing resolution")),
+            "named blocker dropped": ((notes, export), "I1, I2", 1, (), (notes,), "I1", (fixed,),
+                                      ("entry 1", "I2", "missing resolution")),
+        }
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                findings, blockers, unmet, middle, carry, carried, last, refusal = cases[case]
+                first = self.finding_entry(code, 1, full, findings=findings, blockers=blockers, unmet=unmet)
+                (self.repo / "result").write_text("AC2 export passed\n")
+                commit(self.repo)
+                second = self.finding_entry(code, 2, "AC2", first, carry, proof="export check",
+                                            resolved=middle, blockers=carried)
+                if carried != "none":
+                    # A carried blocker prevents publication until a later link resolves it.
+                    self.assertIn("resolve every blocker", self.verify(False).stderr)
+                (self.repo / "result").write_text("Release notes added\n")
+                commit(self.repo)
+                self.finding_entry(code, 3, "AC2", second, proof="release check resolves I1",
+                                   position=2, resolved=last)
+                if refusal:
+                    # A later focused review cannot repair the gap. A full review can.
+                    error = self.verify(False).stderr
+                    for detail in refusal:
+                        self.assertIn(detail, error)
+                    self.finding_entry(code, 4, full, proof="all release results")
+                self.verify(True)
+
     def check_saved_evidence(self, code=None, companion=""):
         self.record(companion=companion, summary=(
             "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"

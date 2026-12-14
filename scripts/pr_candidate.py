@@ -1,5 +1,6 @@
 """Prepare clean checkouts and verify a reviewed candidate. Never publishes."""
 import argparse
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ COUNTS = re.compile(r"(\d+) unmet, (\d+) important, (\d+) pre-existing, (\d+) di
 SCOPE = re.compile(r"  - Scope: (?P<criteria>AC[1-9]\d*(?:, AC[1-9]\d*)*)"
                    r" \| Reason: [^\s|][^|]* \| Proof: [^\s|][^|]*"
                    r" \| Blockers: (?P<blockers>none|I[1-9]\d*(?:, I[1-9]\d*)*)")
-FINDING = re.compile(r"  - ([IPDN])([1-9]\d*) \[(none|AC[1-9]\d*(?:, AC[1-9]\d*)*)\]: \S.*")
+FINDING = re.compile(r"  - ([IPDN])([1-9]\d*) \[(none|AC[1-9]\d*(?:, AC[1-9]\d*)*)\]: (\S.*)")
 
 
 def git(repo, *args):
@@ -84,7 +85,30 @@ def next_round(tasks):
     return 1
 
 
-def check_entry(record, lines, latest, defined):
+@dataclass
+class Finding:
+    criteria: frozenset
+    description: str
+    blocker: bool
+    accepted: bool = False
+
+
+def older_resolution(tasks, round_no, key, defined):
+    """A summary-only review can have its evidence in a linked task."""
+    sections = re.split(r"(?m)^## ", tasks)
+    links = [task for task in sections if re.match(r"T\d+: ", task)
+             and re.search(rf"\bround {round_no} {key}\b", task)]
+    if len(links) == 1 and "- Done: yes" in links[0].splitlines():
+        criteria = re.findall(r"(?m)^- Criteria: (AC\d+(?:, AC\d+)*)$", links[0])
+        if len(criteria) == 1:
+            ids = frozenset(criteria[0].split(", "))
+            if ids <= defined:
+                # No description to match. The next scope must cover all IDs.
+                return Finding(ids, "", False)
+    raise ValueError(f"missing or ambiguous older important finding {key}: require a full review")
+
+
+def check_entry(record, lines, latest, defined, successor_tasks):
     """Earlier findings can be resolved in a later round."""
     kind, round_no, code, _, summary = record.groups()
     legacy = kind == "all tasks"
@@ -97,10 +121,10 @@ def check_entry(record, lines, latest, defined):
             raise ValueError("unmet criterion or invalid review summary")
         unmet = int(counts[1])
         expected = dict(zip("IPDN", map(int, counts.groups()[1:])))
-    # Older summaries have no details. A new block must account for every finding.
+    # Some older summaries have no details.
     start = 1
     blockers = []
-    blocked = set()
+    findings = {}
     covered = set()
     if not legacy:
         scope = SCOPE.fullmatch(lines[start]) if start < len(lines) else None
@@ -127,33 +151,77 @@ def check_entry(record, lines, latest, defined):
         detail = FINDING.fullmatch(lines[start])
         if not detail or int(detail[2]) != seen[detail[1]] + 1:
             raise ValueError("invalid finding details")
-        if detail[1] + detail[2] in blockers:
-            blocked.update(detail[3].split(", "))
+        if detail[1] == "I":
+            key = "I" + detail[2]
+            criteria = frozenset(detail[3].split(", "))
+            findings[key] = Finding(criteria, detail[4], key in blockers)
         seen[detail[1]] += 1
         start += 1
     if (not legacy or any(seen.values())) and seen != expected:
         raise ValueError("finding details must match the review counts")
+    if legacy and unmet:
+        # Older entries lack blocker IDs. Infer them only when each unmet
+        # criterion has a unique owner and every finding is accounted for.
+        ids = [cid for finding in findings.values() for cid in finding.criteria]
+        if len(ids) != unmet or len(set(ids)) != unmet:
+            raise ValueError("ambiguous older blockers: require a full review")
+        for finding in findings.values():
+            finding.blocker = True
     if blockers:
         if len(set(blockers)) != len(blockers) or any(int(b[1:]) > seen["I"] for b in blockers):
             raise ValueError("invalid blocker IDs")
         if latest:
             raise ValueError("resolve every blocker before publication")
+    blocked = {cid for f in findings.values() if f.blocker for cid in f.criteria}
     if blocked - defined or unmet > len(blocked):
         raise ValueError("unresolved blocker without verifiable criteria: require a full review")
     decisions = lines[start:]
     previous_id = 0
+    accepted = set()
     for decision in decisions:
         # A later review can cover readiness evidence saved after this entry.
         if not latest and re.fullmatch(r"- Evidence T[1-9]\d*: \S.*", decision):
             continue
         match = re.fullmatch(rf"- Accepted {code} round {round_no} I([1-9]\d*): \S.*", decision)
-        if (not match or not previous_id < int(match[1]) <= expected["I"]
-                or "I" + match[1] in blockers):
+        if not match or not previous_id < int(match[1]) <= expected["I"]:
             raise ValueError("each important finding needs its recorded user decision")
         previous_id = int(match[1])
-    if latest and len(decisions) != expected["I"]:
+        key = "I" + match[1]
+        accepted.add(key)
+        finding = findings.get(key)
+        if finding:
+            if finding.blocker:
+                raise ValueError("cannot accept a blocker")
+            finding.accepted = True
+    if latest and len(accepted) != expected["I"]:
         raise ValueError("each important finding needs its recorded user decision")
-    return link, covered, blocked
+    if not findings and len(accepted) != expected["I"]:
+        for number in range(1, expected["I"] + 1):
+            key = f"I{number}"
+            if key not in accepted:
+                findings[key] = older_resolution(successor_tasks, round_no, key, defined)
+    return link, covered, findings
+
+
+def check_successor(record, findings, scope, successor):
+    """Match carries within this link only. IDs restart on every review."""
+    carried = set()
+    for key, finding in findings.items():
+        if finding.accepted:
+            continue
+        matches = [number for number, item in successor.items()
+                   if item.criteria == finding.criteria and item.description == finding.description]
+        label = "unresolved blocker" if finding.blocker else "unresolved important finding"
+        context = f"{label} {key} from round {record['round']}"
+        if matches:
+            if (len(matches) != 1 or matches[0] in carried
+                    or (finding.blocker and not successor[matches[0]].blocker)):
+                raise ValueError(f"{context}: ambiguous carry or changed blocker, require a full review")
+            carried.add(matches[0])
+            continue
+        missing = finding.criteria - scope
+        if missing:
+            raise ValueError(f"{context}: missing " + ", ".join(sorted(missing)))
 
 
 def check_history(repo, path, reviewed, target, prior, final_lines):
@@ -184,7 +252,8 @@ def final_review(project, team, feature, tasks):
     last, _, candidate = finals[-1]
     path = feature + "/tasks.md"
     inherited = set()
-    next_accounted = set()
+    successor = None
+    successor_tasks = ""
     for index in reversed(range(len(finals))):
         start, stop, record = finals[index]
         kind, number, code, companion, _ = record.groups()
@@ -198,18 +267,19 @@ def final_review(project, team, feature, tasks):
             header = re.split(r"(?m)^##+[ \t]", spec, maxsplit=1)[0]
             if header.splitlines().count("Brief path: Accelerated") != 1:
                 raise ValueError("focused review requires the Accelerated path")
-        link, covered, blocked = check_entry(record, lines[start:stop], start == last, defined)
+        if kind == "all tasks" and any(old and old["round"] == number for _, _, old in finals[:index]):
+            # A task naming just the round and ID cannot distinguish these entries.
+            successor_tasks = ""
+        link, covered, findings = check_entry(record, lines[start:stop], start == last,
+                                              defined, successor_tasks)
         # Walking backwards, every ID omitted by the next focused review
         # must already exist here. Check this even at a legacy full base.
         missing = inherited - defined
         if missing:
             raise ValueError("focused review scope: missing " + ", ".join(sorted(missing)))
-        # Each blocker needs a new review of its criteria or an explicit
-        # carry in the immediate successor. Finding numbers restart each round.
-        dropped = blocked - next_accounted
-        if dropped:
-            raise ValueError("unresolved blocker in focused review: " + ", ".join(sorted(dropped)))
-        next_accounted = covered | blocked
+        if successor is not None:
+            check_successor(record, findings, *successor)
+        successor = covered, findings
         inherited = defined - covered
         if link is None:
             break
@@ -234,7 +304,9 @@ def final_review(project, team, feature, tasks):
         if companion:
             git(project, "merge-base", "--is-ancestor", before, after)
         for rev, position in ((before, previous_start), (after, start)):
-            _, saved, _ = split_reviews(git(project, "show", rev + ":" + path).decode())
+            prefix, saved, _ = split_reviews(git(project, "show", rev + ":" + path).decode())
+            if rev == after:
+                successor_tasks = prefix
             if saved != lines[:position]:
                 raise ValueError("review evidence changed between rounds")
         check_history(project, path, before, after, lines[:previous_start], lines[:start])

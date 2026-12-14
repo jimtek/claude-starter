@@ -65,11 +65,28 @@ It holds only when all of these are true:
 - The saved entries and their details did not change after each review.
 - You can trace each earlier finding to a linked task and its completion
   commit, saved evidence or an explicit user decision, and you verified
-  that proof. An older entry has no finding lines. Then take its findings
-  from the tasks that name its round and finding IDs. Its clean marker
-  is valid with findings.
+  that proof. Use older finding lines when present. For a summary without
+  details, check each decision or locate one completed task naming the
+  earlier round and ID, such as `round 1 I1`, at the next reviewed revision.
+  Verify its completion proof and cover all its criteria. If the round is
+  ambiguous or unmet criteria lack finding details, review the whole feature.
 If one of these fails, give the reason in the entry and review the whole
 feature.
+
+At every focused link, account for each Important finding separately.
+For an older all-tasks entry with unmet criteria, use the finding details
+only if each criterion belongs to one Important finding and their distinct
+criteria exactly account for the unmet count. Treat those findings as
+blockers. If ambiguous, review the whole feature. Check other blocker
+classes against the original evidence even when the unmet count is zero.
+
+For a resolution, include every affected criterion in scope and identify
+the original finding and verified result in Proof. For an open finding,
+copy its criteria and description unchanged into the new entry. Renumber
+it in report order and keep blockers in Blockers. Put its earlier round
+and ID in the report outside the copied line. Never merge two carries
+because they share a criterion. If the match is unclear, review the whole
+feature. Honor only individual decisions for eligible findings.
 
 When the earlier coverage holds, read `git log` and `git diff` from each
 reviewed revision to the supplied commit in every applicable repo. Classify

@@ -30,12 +30,15 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    review is required, report the blocker and ask for that review on a
    supported host.
    For a focused review, follow every link to the full base before asking
-   to publish. Match each earlier blocker to its finding in that round.
-   For each affected criterion, verify the next review's scope and proof of
-   resolution or follow the carried blocker. Check all criteria in a grouped
-   finding. A reused ID, acceptance or clean summary cannot clear a blocker.
-   If a blocker has neither verified resolution nor a matching open
-   finding, or its criteria cannot be established,
+   to publish. Trace each Important finding by entry, revisions and ID.
+   Honor only its own eligible decision. Otherwise check the next review's
+   scope and proof of resolution for all affected criteria or follow one
+   matching carry with unchanged criteria and description. Preserve blocker
+   status. Neither a reused ID nor a shared criterion establishes a match.
+   For older all-tasks entries with unmet criteria, treat the Important
+   findings as blockers only when their known criteria do not overlap and
+   together account for the exact unmet count. If this is ambiguous, a
+   finding disappears or proof cannot be established,
    stop and request a fresh full review with `/anchor review <spec folder>`.
    Check `Blockers:` on the `Scope:` line and the blocker
    classes: unmet criteria, regressions, security issues, data-loss risks and

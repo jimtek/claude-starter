@@ -80,12 +80,16 @@ snapshot commit in its repo. If these checks fail, report the reason and
 request another review.
 
 Before saving or reusing a focused review, follow each link to the full base.
-Match each earlier blocker to its finding in that round. For every affected
-criterion, check the next review's scope and verify its proof against the
-original finding and revisions. The report must carry each unresolved or
-unverified blocker in its findings and `Blockers:`. Check every criterion
-in a grouped finding. A repeated ID, acceptance or clean summary proves no
-resolution. If a link drops a blocker or its criteria cannot be established,
+Trace every Important finding by entry, revisions and ID. Honor an explicit
+decision only for its own non-blocking finding. Otherwise verify the next
+review's proof against the original problem and every affected criterion
+in scope, or match one carried finding by unchanged description and criteria.
+Keep each carried blocker in `Blockers:`. A shared criterion or reused ID
+does not prove resolution. Check the blocker classes even in older entries.
+For an older `all tasks` entry with unmet criteria, require disjoint, known
+criteria on the Important findings that together account for the exact
+unmet count. Treat them as blockers. If a link drops a finding, the match
+is ambiguous or the saved evidence cannot establish coverage,
 stop without saving or reusing the report. Explain the gap and request a
 fresh full review with `/anchor review <spec folder>`. On that retry,
 treat the broken chain as invalid. Skip reuse and request full coverage.

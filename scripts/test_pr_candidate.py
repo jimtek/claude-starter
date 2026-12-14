@@ -1155,6 +1155,58 @@ class CandidateTests(unittest.TestCase):
         self.follow_up(self.base)
         self.assertIn("scope", self.verify(False).stderr)
 
+    def test_review_transitions_across_boundaries(self):
+        """AC5: restoring a report must not conceal an earlier rewrite."""
+        full = "AC1, AC2, AC3, AC5"
+        cases = [(linked, change) for linked in (True, False)
+                 for change in ("truncate", "replace", "reorder", "delete")]
+        for code, (linked, change) in self.finding_histories(cases):
+            with self.subTest(team=bool(code), linked=linked, change=change):
+                before = self.tasks.read_text()
+                first = self.finding_entry(code, 1, full)
+                saved = self.tasks.read_text()
+                header, scope = saved.split("## Reviews\n")[1].strip().split("\n## Later")[0].splitlines()
+                changes = {
+                    "truncate": saved.replace(scope, ""),
+                    "replace": saved.replace("export checks", "other proof"),
+                    "reorder": saved.replace(header + "\n" + scope, scope + "\n" + header),
+                    "delete": before,
+                }
+                self.tasks.write_text(changes[change])
+                bad = commit(self.repo)
+                self.tasks.write_text(saved)
+                commit(self.repo)
+                if linked:
+                    self.finding_entry(code, 2, "AC1", first)
+                self.assertIn(bad, self.verify(False).stderr)
+
+    def test_review_progress_on_merge_parents(self):
+        """AC5, AC7: compare the merge to both parents, not parallel siblings."""
+        full = "AC1, AC2, AC3, AC5"
+        cases = [(linked, drop) for linked in (True, False) for drop in (True, False)]
+        for code, (linked, drop) in self.finding_histories(cases):
+            with self.subTest(team=bool(code), linked=linked, drop=drop):
+                base = git(self.repo, "rev-parse", "HEAD")
+                first = self.finding_entry(code, 1, full)
+                report = git(self.repo, "rev-parse", "HEAD")
+                saved = self.tasks.read_bytes()
+                git(self.repo, "checkout", "-q", "--detach", base)
+                pointer = self.repo / "CLAUDE.md"
+                pointer.write_text(pointer.read_text().replace("/anchor review", "/anchor pr"))
+                commit(self.repo)
+                strategy = ("-s", "ours") if drop else ()
+                git(self.repo, "-c", "commit.gpgsign=false", "merge", "-q", *strategy, report, "-m", "join")
+                merge = git(self.repo, "rev-parse", "HEAD")
+                if drop:
+                    self.tasks.write_bytes(saved)
+                    commit(self.repo)
+                if linked:
+                    self.finding_entry(code, 2, "AC1", first)
+                if drop:
+                    self.assertIn(merge, self.verify(False).stderr)
+                    self.finding_entry(code, 3 if linked else 2, full)
+                self.verify(True)
+
     def test_removed_report_between_reviews_requires_new_base(self):
         """AC5, AC7: a restored report cannot hide a gap in its history."""
         self.trusted_source()

@@ -1,6 +1,7 @@
 """Prepare clean checkouts and verify a reviewed candidate. Never publishes."""
 import argparse
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -264,7 +265,34 @@ def check_history(repo, path, reviewed, target, prior, final_lines):
             raise ValueError("committed review evidence changed since review")
 
 
-def final_review(project, team, feature, tasks):
+@dataclass
+class Evidence:
+    """Read-only export of authenticated events supplied by the host."""
+    identity: str
+    events: list
+
+    @classmethod
+    def load(cls, args):
+        if args.identity is None and args.evidence is None:
+            return None
+        if not args.identity or not args.evidence or not args.evidence.is_file():
+            raise ValueError("restore trusted evidence and repository identity and retry")
+        events = json.loads(args.evidence.read_bytes())
+        if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+            raise ValueError("restore trusted evidence and retry")
+        return cls(args.identity, events)
+
+    def check(self, feature, position, lines):
+        end = next((i for i in range(1, len(lines)) if not lines[i].startswith("  - ")), len(lines))
+        digest = hashlib.sha256("\n".join(lines[:end]).encode()).hexdigest()
+        key = dict(identity=self.identity, feature=feature, position=position)
+        matches = [event for event in self.events
+                   if all(event.get(k) == v for k, v in key.items())]
+        if len(matches) != 1 or matches[0].get("report") != digest or not matches[0].get("reviewer"):
+            raise ValueError(f"entry {position}: unverified report, require a fresh full review")
+
+
+def final_review(project, team, feature, tasks, evidence=None, *, sources_only=False):
     _, lines, _ = split_reviews(tasks)
     dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
     if not dated or not FINAL.fullmatch(lines[dated[-1]]):
@@ -287,6 +315,14 @@ def final_review(project, team, feature, tasks):
     for index in reversed(range(len(finals))):
         start, stop, record = finals[index]
         kind, number, code, companion, _ = record.groups()
+        if evidence:
+            evidence.check(feature, index + 1, lines[start:stop])
+        if sources_only:
+            if kind != "focused review":
+                return
+            if not index or finals[index - 1][2] is None:
+                raise ValueError("missing previous report, require a full review")
+            continue
         if (team != project) != bool(companion):
             raise ValueError("review must identify the correct code and companion commits")
         defined = set()
@@ -409,7 +445,7 @@ def clean(repo):
         raise ValueError("verification needs a clean snapshot")
 
 
-def verify(project, team, feature, *, worker=None):
+def verify(project, team, feature, *, worker=None, evidence=None):
     revisions = {repo: head(repo) for repo in (project, team)}
     for repo in revisions:
         clean(repo)
@@ -422,7 +458,7 @@ def verify(project, team, feature, *, worker=None):
     items = [s for s in sections if re.match(r"T\d+:", s)]
     if not items or any(re.findall(r"(?m)^- Done: (.*)$", task) != ["yes"] for task in items):
         raise ValueError("every task must be done")
-    code, companion, additions = final_review(project, team, feature, tasks)
+    code, companion, additions = final_review(project, team, feature, tasks, evidence)
     if companion:
         check_delta(team, code)
     check_delta(project, companion or code, feature, additions)
@@ -489,6 +525,7 @@ def isolated_checks(project, team, operation, worker):
 
 
 PIN_PROTOCOL = 1
+EVIDENCE_PROTOCOL = 1
 WORKFLOW_FILES = (
     "scripts/pr_candidate.py", "scripts/merge_check.py", "docs/workflow.md",
     ".claude/skills/anchor/actions/pr.md", ".claude/skills/anchor/actions/review.md",
@@ -506,8 +543,10 @@ def pinned(project, team, args):
     if not args.source or not args.source.is_absolute() or not outside(args.source.resolve()):
         raise ValueError("retry with an absolute trusted source outside both repositories")
     source = args.source.resolve()
-    if args.identity or args.evidence:
-        raise NotImplementedError("authenticated review sources")
+    authenticated = args.identity is not None or args.evidence is not None or args.action == "sources"
+    if authenticated and (not args.identity or not args.evidence or not args.evidence.is_absolute()
+                          or not outside(args.evidence.resolve())):
+        raise ValueError("restore independent evidence and identity and retry")
     pin = args.pin or ""
     if not re.fullmatch(HASH, pin):
         raise ValueError("missing or invalid pin: retry with the full trusted commit ID")
@@ -527,6 +566,8 @@ def pinned(project, team, args):
     script = files["scripts/pr_candidate.py"]
     if f"PIN_PROTOCOL = {PIN_PROTOCOL}".encode() not in script.splitlines():
         raise ValueError("incompatible pin: retry with a trusted revision supporting isolated verification")
+    if authenticated and b"EVIDENCE_PROTOCOL = 1" not in script.splitlines():
+        raise ValueError("incompatible evidence pin: restore a compatible trusted pin and retry")
     if args.action == "prepare":
         target = Path(args.argument).resolve()
         if not outside(target):
@@ -546,6 +587,8 @@ def pinned(project, team, args):
         if args.action == "verify":
             command[0] = "verify-isolated"
         command.extend(["--worker", args.worker])
+    if authenticated and args.action in ("sources", "verify"):
+        command.extend(["--identity", args.identity, "--evidence", str(args.evidence)])
     with tempfile.TemporaryDirectory() as directory:
         verifier = Path(directory).resolve() / "pr_candidate.py"
         if not outside(verifier):
@@ -568,13 +611,18 @@ def main():
     isolated = cmd.add_parser("verify-isolated")
     isolated.add_argument("feature")
     isolated.add_argument("--worker", type=Path, required=True)
+    sources = cmd.add_parser("sources")
+    sources.add_argument("feature")
+    for action in (sources, isolated):
+        action.add_argument("--identity")
+        action.add_argument("--evidence", type=Path)
     trusted = cmd.add_parser("pinned")
     trusted.add_argument("--source", type=Path)
     trusted.add_argument("--identity")
     trusted.add_argument("--evidence", type=Path)
     trusted.add_argument("--pin")
     trusted.add_argument("--worker", type=Path)
-    trusted.add_argument("action", choices=("prepare", "snapshot", "next-round", "verify", "isolated-checks"))
+    trusted.add_argument("action", choices=("prepare", "sources", "snapshot", "next-round", "verify", "isolated-checks"))
     trusted.add_argument("argument")
     args = parser.parse_args()
     if args.command == "pinned":
@@ -595,7 +643,14 @@ def main():
     if args.command == "pinned":
         pinned(project, team, args)
     elif args.command == "verify-isolated":
-        verify(project, team, args.feature, worker=args.worker)
+        verify(project, team, args.feature, worker=args.worker, evidence=Evidence.load(args))
+    elif args.command == "sources":
+        evidence = Evidence.load(args)
+        if not evidence:
+            raise ValueError("restore independent evidence and retry")
+        tasks = git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()
+        final_review(project, team, args.feature, tasks, evidence, sources_only=True)
+        print("Verified review sources")
     elif args.command == "isolated-checks":
         print(json.dumps(isolated_checks(project, team, args.operation, args.worker)))
     elif args.command == "snapshot":

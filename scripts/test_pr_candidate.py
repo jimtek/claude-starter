@@ -217,6 +217,33 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(self.authenticated([event]).returncode, 0)
         self.assertEqual(before, self.tasks.read_bytes())
 
+    def protected_call(self, *policy):
+        return subprocess.run([sys.executable, "-I", "-S", str(SCRIPT), "protected",
+                               "--source", str(self.source), "--pin", self.pin,
+                               "--identity", "project", "--evidence", str(self.root / "events"),
+                               *policy, "snapshot", str(self.root / "trial")],
+                              cwd=self.repo, text=True, capture_output=True)
+
+    def test_host_git_requires_trusted_policy(self):
+        self.trusted_source()
+        for args in ((), ("--git-policy", "relative")):
+            run = self.protected_call(*args)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("restore trusted Git policy", run.stderr)
+            self.assertFalse((self.root / "trial").exists())
+
+    def test_host_policy_precedes_repository_discovery(self):
+        self.trusted_source()
+        policy = self.root / "policy"
+        policy.write_text('#!/bin/sh\necho "$@" >> "' + str(self.root / "calls") + '"\nexec git "$@"\n')
+        policy.chmod(0o700)
+        run = self.protected_call("--git-policy", str(policy))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertIn("rev-parse --show-toplevel", calls[0])
+        self.assertTrue(any("clone " in call for call in calls))
+        self.assertTrue(any("checkout " in call for call in calls))
+
     def configure_smoke(self, command):
         runner = SCRIPT.with_name("run-checks.sh").read_text()
         self.check.write_text(runner.replace("{{TEST_COMMAND}}", "python3 -B -m unittest")

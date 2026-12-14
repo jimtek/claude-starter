@@ -408,21 +408,30 @@ def verify(project, team, feature):
     print("Verified code commit " + revisions[team])
 
 
+def isolated_checks(project, team, operation, worker):
+    raise NotImplementedError("isolated checks not implemented")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cmd = parser.add_subparsers(dest="command", required=True)
     cmd.add_parser("snapshot").add_argument("directory", type=Path)
     cmd.add_parser("verify").add_argument("feature")
     cmd.add_parser("next-round").add_argument("feature")
+    checks = cmd.add_parser("isolated-checks")
+    checks.add_argument("operation", choices=("review", "verify", "readiness", "merge"))
+    checks.add_argument("--worker", type=Path)
     args = parser.parse_args()
     project = Path(os.fsdecode(git(".", "rev-parse", "--show-toplevel")).strip()).resolve()
-    if args.command != "snapshot" and not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", args.feature):
+    if args.command in ("verify", "next-round") and not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", args.feature):
         raise ValueError("expected specs/NNN-name")
     if args.command == "next-round":
         print(next_round(git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()))
         return
     team = team_repo(project)
-    if args.command == "snapshot":
+    if args.command == "isolated-checks":
+        print(json.dumps(isolated_checks(project, team, args.operation, args.worker)))
+    elif args.command == "snapshot":
         snapshot(project, team, args.directory)
     else:
         verify(project, team, args.feature)

@@ -8,7 +8,7 @@ companion, the team's repo. Include this check after a lost reply, restart or
 duplicate request. If reading any file or Git revision fails, explain the
 reason and exact retry steps, and stop.
 
-Inspect the end of `Reviews` in `tasks.md` before running a new round:
+For a final review, inspect the end of `Reviews` in `tasks.md` before running a new round:
 - If `Reviews` ends with an unfinished final entry and you have the verified
   original report for those revisions, recheck its inputs and go straight to
   the save step to complete only that exact trailing prefix. If the exact
@@ -79,11 +79,12 @@ own round must be one more. Each hash it names must be an ancestor of the
 snapshot commit in its repo. If these checks fail, report the reason and
 request another review.
 
-If the report has `Scope question:` lines, ask the user each question before
+If the final review report has `Scope question:` lines, ask the user each question before
 you save. If the answers keep the agreed scope, save the entry. If an answer
 changes the scope, save nothing. Name the next step, such as
 `/anchor brief <folder>` to change the spec, then request a new review.
 
+For an interim review, go directly to the save step with the verified task-range entry.
 Before saving, reread `tasks.md` and recheck both original heads. Save the
 exact dated line and all its finding details together in one edit at the end of
 `Reviews` in the original `tasks.md`. On retry of the same verified report,

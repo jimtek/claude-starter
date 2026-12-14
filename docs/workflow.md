@@ -12,7 +12,7 @@ local feature-stage handoffs. Setup, publication and release retain their own ap
 | `/anchor spec-feature <feature or folder>` | `specs/NNN-name/spec.md` (standard or Accelerated path) | feature spec |
 | `/anchor plan-feature` | `plan.md`, then `tasks.md` | each in turn |
 | `/anchor build-feature T1` (per task) | a diagram and failing tests, then code; or check proof on unchanged code | the diagram and tests, or proof |
-| `/anchor spec-review` | dated review entry with scope, proof, blockers and finding details | scope questions and non-blocking decisions |
+| `/anchor spec-review` | dated entry with findings for the interim task range or final review scope | final scope questions and non-blocking decisions |
 | `/anchor open-pr` | verified coverage and commit, PR and CI result | publication (never waives findings) |
 | `/anchor retro` (after merge) | `docs/lessons-learned.md` | each lesson |
 
@@ -157,7 +157,8 @@ stop and ask how to proceed. Preserve local work.
   individual `- Accepted ...` decision and user reason (or a fix); approval to
   publish never counts as acceptance. From round 3 on (interim or final),
   identify the common cause of remaining Important findings and propose one
-  change of approach instead of separate point fixes. Keep agreed deferrals
+  change of approach instead of separate point fixes. Interim reviews save the
+  verified task-range entry directly. For a final review, keep agreed deferrals
   (`Out of scope` in `spec.md`, `Later` in `tasks.md` and prior decisions)
   deferred unless they expose a material risk (wrong result, lost data,
   security hole or stuck user). Ask `Scope question:` lines before saving
@@ -413,7 +414,7 @@ rules override the other files. What each command writes:
 | `/anchor spec-feature` | spec and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor plan-feature` | plan, tasks and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |
-| `/anchor spec-review` | append the dated review entry, `Scope:`, any `Previous:` link and finding details to `tasks.md`, uncommitted, and confirm the round and location | read committed code and Git history in a clean snapshot for a final review |
+| `/anchor spec-review` | append the dated review entry and findings, including final `Scope:` and any `Previous:` link to `tasks.md`, uncommitted, and confirm the round and location | read committed code and Git history in a clean snapshot for a final review |
 | `/anchor open-pr` | commit the approved review entry, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify linked coverage and checks in a clean snapshot, then publish the verified feature branch; return to the paused branch after consent |
 | `/anchor handoff` | `docs/handoff.md` | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |

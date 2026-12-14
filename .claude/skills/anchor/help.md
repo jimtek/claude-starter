@@ -166,12 +166,13 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   `tasks.md`). Unmet criteria, regressions, security issues, data-loss risks
   and missing required proof are **blockers** (`Blockers:` on `Scope:`) and
   cannot be waived; other Important findings require individual user decisions.
-  Agreed deferrals stay deferred unless they expose a material risk;
+  In a final review, agreed deferrals stay deferred unless they expose a material risk;
   `Scope question:` lines pause before saving consequential scope changes. Next
   steps: `/anchor chart <finding>` for blockers or fixes, `/anchor build <task>`
   for open tasks or a stale `plan.md` diagram, `/anchor brief <spec folder>`
   for spec changes, or `/anchor pr <spec folder>` when coverage is clean and
-  decided.
+  decided. Interim reviews report high-impact findings for a task range and
+  save the verified entry directly.
 - **Retries and guidance changes:** Rereads `tasks.md` and revisions after a
   lost reply, restart or duplicate request; reuses a complete matching entry
   (preserving trailing decisions), completes only an exact unfinished trailing

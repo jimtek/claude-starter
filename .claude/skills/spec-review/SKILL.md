@@ -41,8 +41,8 @@ to a linked task and its completion commit (`git log -p -- <feature>/tasks.md`),
 saved evidence or explicit decision. Read the completion commit's message:
 it records the task's proof. Report each resolution and the proof you
 verified, including checks at unchanged code. Distinguish unresolved and
-unverified items. Report each of them again as a finding of this review.
-Name its earlier round and ID, and keep a blocker in Blockers. Do not infer
+unverified items. In a final review, report each unresolved or unverified item
+again, name its earlier round and ID, and keep a blocker in Blockers. Do not infer
 acceptance from silence or a repeated round number. Leave old summaries
 intact. Don't repeat a decided finding unless the evidence no longer holds.
 
@@ -89,6 +89,8 @@ If the classification is uncertain, choose the wider scope. Run all
 required checks on every final review.
 
 ## Deferred cases and scope questions
+Apply this section only to final reviews. For an interim review, report
+high-impact findings in the task range and return the entry for saving.
 The spec's "Out of scope" section, "Later" in `tasks.md` and recorded user
 decisions can defer a case. Don't report a deferred case as a finding of
 any kind, and don't ask about it, unless it now exposes a material risk: a
@@ -137,7 +139,7 @@ the returned entry.
   couldn't confirm as "unconfirmed", with a test that would show it.
 - Look for the same problem everywhere else, such as in every similar action.
   Report it once, listing every place.
-- Group related findings that have one cause or one fix into one finding.
+- In a final review, group related findings that have one cause or one fix into one finding.
   Give each Nit one short line.
 
 ## Report
@@ -159,13 +161,13 @@ not check. If this is round 3 or later and there are
 still Important findings, say what they have in common and suggest a change of
 approach, not more separate fixes.
 
-These Important findings are blockers: an unmet criterion, a regression, a
+In a final review, these Important findings are blockers: an unmet criterion, a regression, a
 security issue, a data-loss risk and missing required proof. They block
 publication until they are fixed. Mark each one "Blocker".
 
 For each Important finding, say how likely it is, whether it loses data and how
 the user recovers. Then give the owner three choices: fix it, change the approach
-or accept it as a known limit. Recommend one. For a blocker, give only the first
+or accept it as a known limit. Recommend one. For a final-review blocker, give only the first
 two choices: acceptance can't waive a blocker. Other Important findings need an
 explicit user decision.
 

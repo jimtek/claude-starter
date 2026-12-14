@@ -20,7 +20,9 @@ exit status. An empty selection cannot pass. For an unexplained failure, offer
    approval order and that every criterion has a task. If it fails, stop and
    say why.
    Preserve earlier review entries, including finding details and decisions.
-2. If the task has a test commit, go to step 8. If its tests are written but
+2. On either brief path, if the approved task only runs existing checks
+   on unchanged code and adds no tests, follow "Verification only" below.
+   If the task has a test commit, go to step 8. If its tests are written but
    not committed, go to step 6.
 3. Run the relevant existing checks for a baseline. Stop on a failure. For
    new behavior with no existing test, record that gap and proceed to red.
@@ -100,3 +102,18 @@ then. For a setup task, draw what happens when the proof runs.
 - **Tests only:** write the tests, then show each one can fail by breaking the code
   in a temporary copy outside the repo. Stop for my review. Commit the tests,
   record the hash and continue at step 9.
+
+## Verification only
+Check local rules first. If they require a team commit for unchanged code,
+stop and ask how to resolve the conflict. Apply the scoped approval to the
+proof. Leave "Test commit: none" and skip steps 3–10.
+
+Run the task's required checks now, even if another task follows. Follow
+"Final review readiness" in docs/workflow.md for the tested revision,
+live checks and retries. Accept a pass on the first run. If a check fails
+or cannot run, leave "Done: no". Report the revision, blocker and exact
+retry command. Do not start a review.
+
+On success, continue at step 11, including full readiness on the last task.
+Record the criteria, revision, observations and any linked finding and
+resolution in the progress commit. In a companion, commit only there.

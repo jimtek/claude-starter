@@ -262,6 +262,11 @@ Details: `docs/interviews.md`.
 - Keep scratch files outside the repo, where the linter can't read them.
 - To run only one task's or criterion's tests, type `/anchor test-feature T2` or
   `/anchor test-feature 001-AC5`.
+- A verification-only task runs existing checks on unchanged code. Follow
+  "Verification only" in the build action, even for a nonfinal task.
+  A passing check needs no forced failure. Save proof in the progress
+  commit only. If the task adds tests or changes code, use the usual build
+  steps instead.
 - A setup task has no failing test. It's proved by a check you approve first,
   run before and after. A task isn't done while part of its plan is missing.
 - Tests with random data, timers or concurrency run 20 times before the commit.

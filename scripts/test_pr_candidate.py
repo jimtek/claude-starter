@@ -232,6 +232,62 @@ class CandidateTests(unittest.TestCase):
         self.verify(True)
         self.assertEqual(self.invoke("next-round", FEATURE).stdout.strip(), "3")
 
+    def scoped_review(self, blockers="none", finding="", accept=False,
+                      detail="  - Scope: AC1 | Reason: initial review | Proof: demo test"):
+        summary = "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit" if finding else "nothing to fix"
+        lines = [f"- 2026-12-08, full review, round 1, at {self.base}, clean: {summary}"]
+        if detail:
+            lines.append(f"{detail} | Blockers: {blockers}")
+        if finding:
+            lines.append(f"  - I1 [AC1]: {finding}")
+        if accept:
+            lines.append(f"- Accepted {self.base} round 1 I1: user accepts the limitation")
+        self.tasks.write_text("Status: approved\n\n## T1: Demo\n- Done: yes\n\n## Reviews\n\n"
+                              + "\n".join(lines) + "\n\n## Later\n")
+        return commit(self.repo)
+
+    def test_new_final_entries_advance_the_round(self):
+        self.scoped_review()
+        result = self.invoke("next-round", FEATURE)
+        self.assertEqual(result.stdout.strip(), "2", result.stderr)
+        prior = self.base
+        revision = git(self.repo, "rev-parse", "HEAD")
+        follow_up = (f"- 2026-12-09, focused review, round 2, at {revision}, clean: nothing to fix\n"
+                     "  - Scope: AC1 | Reason: new proof | Proof: demo test | Blockers: none\n"
+                     f"  - Previous: entry 1, round 1, at {prior}\n")
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", follow_up + "## Later"))
+        commit(self.repo)
+        self.assertIn("focused review", self.verify(False).stderr)
+        interim = f"- 2026-12-09, T1, round 8, at {revision}: 1 nit\n"
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", interim + "## Later"))
+        commit(self.repo)
+        result = self.invoke("next-round", FEATURE)
+        self.assertEqual(result.stdout.strip(), "3", result.stderr)
+
+    def test_complete_new_full_review_passes(self):
+        candidate = self.scoped_review()
+        self.assertEqual(self.verify(True).stdout.strip(), "Verified code commit " + candidate)
+
+    def test_blockers_cannot_be_accepted(self):
+        self.scoped_review(blockers="I1", finding="Regression in demo", accept=True)
+        self.assertIn("blocker", self.verify(False).stderr)
+
+    def test_new_full_review_needs_individual_decisions(self):
+        self.scoped_review(finding="Limited support")
+        self.assertIn("each important finding", self.verify(False).stderr)
+        self.tasks.write_text(self.tasks.read_text().replace(
+            "## Later", f"- Accepted {self.base} round 1 I1: user accepts limited support\n## Later"))
+        commit(self.repo)
+        self.verify(True)
+
+    def test_new_full_review_requires_scope_and_proof(self):
+        self.scoped_review(detail="  - Scope: AC1 | Reason: initial review")
+        self.assertIn("scope", self.verify(False).stderr)
+
+    def test_blocker_must_name_a_reported_important_finding(self):
+        self.scoped_review(blockers="I2", finding="Regression in demo")
+        self.assertIn("invalid blocker", self.verify(False).stderr)
+
     def test_repeated_legacy_rounds_survive_a_new_review(self):
         self.record()
         self.base = self.record()

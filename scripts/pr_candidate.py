@@ -12,9 +12,9 @@ FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, (all tasks|full review|focused 
                    rf" round (?P<round>[1-9]\d*), at ({HASH})"
                    rf"(?:, companion ({HASH}))?, clean: (?P<summary>.+)")
 COUNTS = re.compile(r"(\d+) unmet, (\d+) important, (\d+) pre-existing, (\d+) diagram, (\d+) nit")
-SCOPE = re.compile(r"  - Scope: AC[1-9]\d*(?:, AC[1-9]\d*)*"
+SCOPE = re.compile(r"  - Scope: (?P<criteria>AC[1-9]\d*(?:, AC[1-9]\d*)*)"
                    r" \| Reason: [^\s|][^|]* \| Proof: [^\s|][^|]*"
-                   r" \| Blockers: (none|I[1-9]\d*(?:, I[1-9]\d*)*)")
+                   r" \| Blockers: (?P<blockers>none|I[1-9]\d*(?:, I[1-9]\d*)*)")
 FINDING = re.compile(r"  - ([IPDN])([1-9]\d*) \[(?:none|AC[1-9]\d*(?:, AC[1-9]\d*)*)\]: \S.*")
 
 
@@ -84,7 +84,7 @@ def next_round(tasks):
     return 1
 
 
-def check_entry(record, lines, latest):
+def check_entry(record, lines, latest, spec):
     """Earlier findings can be resolved in a later round."""
     kind, round_no, code, _, summary = record.groups()
     legacy = kind == "all tasks"
@@ -102,8 +102,17 @@ def check_entry(record, lines, latest):
         scope = SCOPE.fullmatch(lines[start]) if start < len(lines) else None
         if not scope:
             raise ValueError("invalid or missing review scope, reason, proof or blockers")
-        if scope[1] != "none":
-            blockers = scope[1].split(", ")
+        if kind == "full review":
+            defined = set(re.findall(r"(?m)^- (AC[0-9]+):", spec))
+            covered = set(scope["criteria"].split(", "))
+            unknown = covered - defined
+            missing = defined - covered
+            if unknown:
+                raise ValueError("full review scope: unknown " + ", ".join(sorted(unknown)))
+            if missing:
+                raise ValueError("full review scope: missing " + ", ".join(sorted(missing)))
+        if scope["blockers"] != "none":
+            blockers = scope["blockers"].split(", ")
         start += 1
     link = None
     if kind == "focused review":
@@ -173,12 +182,14 @@ def final_review(project, team, feature, tasks):
         kind, number, code, companion, _ = record.groups()
         if (team != project) != bool(companion):
             raise ValueError("review must identify the correct code and companion commits")
-        if kind == "focused review":
+        spec = None
+        if kind != "all tasks":
             spec = git(project, "show", f"{companion or code}:{feature}/spec.md").decode()
+        if kind == "focused review":
             header = re.split(r"(?m)^##+[ \t]", spec, maxsplit=1)[0]
             if header.splitlines().count("Brief path: Accelerated") != 1:
                 raise ValueError("focused review requires the Accelerated path")
-        link = check_entry(record, lines[start:stop], start == last)
+        link = check_entry(record, lines[start:stop], start == last, spec)
         if link is None:
             break
         if not index:

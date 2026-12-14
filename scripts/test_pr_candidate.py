@@ -996,6 +996,132 @@ class CandidateTests(unittest.TestCase):
         git(self.repo, "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit", "base")
         self.assertIn("changed since review: fix.py", self.verify(False).stderr)
 
+    def simulated_worker(self, mode):
+        """Simulate the trusted host protocol, without OS isolation."""
+        worker = self.root / "worker"
+        worker.write_text(f"""#!/usr/bin/env python3
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+mode = {mode!r}
+root = Path(__file__).parent
+request = json.load(sys.stdin)
+(root / "request").write_text(json.dumps(request))
+project = Path(request["project"])
+code = Path(request["code"])
+def head(path):
+    return subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+
+result = dict(run_id=request["run_id"], operation=request["operation"],
+              project_commit=head(project), code_commit=head(code),
+              isolated=True, clean=True, status="passed")
+if mode == "missing":
+    sys.exit(0)
+if mode == "interrupted":
+    sys.exit(1)
+if mode == "stale":
+    result["run_id"] = (root / "previous").read_text()
+if mode == "wrong project":
+    result["project_commit"] = (root / "old-project").read_text()
+if mode == "wrong code":
+    result["code_commit"] = "0" * 40
+if mode == "reported dirty":
+    result["clean"] = False
+if mode == "dirty":
+    (code / "unexpected").write_text("changed")
+if mode == "moved":
+    subprocess.run(["git", "checkout", "-q", "--detach", "HEAD^"], cwd=project, check=True)
+if mode == "not isolated":
+    result["isolated"] = False
+if mode == "failed":
+    print("Verified code commit " + head(code), file=sys.stderr)
+    result["status"] = "failed"
+if mode == "wrong operation":
+    result["operation"] = "merge"
+print(json.dumps(result))
+if mode == "nonzero":
+    sys.exit(1)
+""")
+        worker.chmod(0o755)
+        return worker
+
+    def worker_run(self, mode, operation="verify"):
+        proc = self.invoke("isolated-checks", operation, "--worker", self.simulated_worker(mode))
+        log = self.root / "request"
+        self.assertTrue(log.exists(), proc.stderr)
+        request = json.loads(log.read_text())
+        log.unlink()
+        self.assertEqual(request["operation"], operation)
+        self.assertTrue(request["run_id"])
+        for key in ("project", "code"):
+            path = Path(request[key])
+            self.assertFalse(path.exists(), f"snapshot left behind: {path}")
+        return proc, request
+
+    def test_missing_isolation_stops_before_setup(self):
+        """009-AC9: no fallback to a candidate command."""
+        marker = self.root / "ran"
+        self.check.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        commit(self.repo)
+        for args in ((), ("--worker", self.root / "missing"), ("--worker", self.check)):
+            with self.subTest(args=args):
+                proc = self.invoke("isolated-checks", "review", *args)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("isolation unavailable", proc.stderr)
+                self.assertIn("retry", proc.stderr)
+                self.assertFalse(marker.exists())
+
+    def test_worker_failure_cannot_report_success(self):
+        """009-AC9: a successful message cannot override a failed process."""
+        for mode in ("nonzero", "missing", "interrupted", "not isolated", "failed", "wrong operation"):
+            with self.subTest(mode=mode):
+                proc, _ = self.worker_run(mode)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("retry", proc.stderr)
+                self.assertEqual(proc.stdout, "")
+
+    def test_worker_result_matches_this_run_in_both_layouts(self):
+        """009-AC5, AC7: require clean matching revisions for each fresh run."""
+        self.record()
+        for companion in (False, True):
+            if companion:
+                team = self.root / "team"
+                init(team)
+                (team / "app").write_text("ready")
+                commit(team)
+                (self.repo / "docs").mkdir()
+                (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                commit(self.repo)
+            else:
+                team = self.repo
+            proc, request = self.worker_run("pass", "review")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(request["project"] != request["code"], companion)
+            self.assertEqual(request["project_commit"], git(self.repo, "rev-parse", "HEAD"))
+            self.assertEqual(request["code_commit"], git(team, "rev-parse", "HEAD"))
+            (self.root / "previous").write_text(request["run_id"])
+            for mode in ("stale", "dirty", "moved", "reported dirty", "wrong code"):
+                with self.subTest(companion=companion, mode=mode):
+                    proc, _ = self.worker_run(mode, "review")
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("retry", proc.stderr)
+            if companion:
+                (self.root / "old-project").write_text(request["project_commit"])
+                (self.repo / "proof").write_text("new proof")
+                commit(self.repo)
+                proc, current = self.worker_run("wrong project")
+                self.assertEqual(request["code_commit"], current["code_commit"])
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("retry", proc.stderr)
+            proc, fresh = self.worker_run("pass")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotEqual(fresh["run_id"], request["run_id"])
+            self.assertEqual(json.loads(proc.stdout), {
+                "project_commit": git(self.repo, "rev-parse", "HEAD"),
+                "code_commit": git(team, "rev-parse", "HEAD")})
+
     def test_snapshot_keeps_the_git_hook_setting(self):
         git(self.repo, "config", "core.hooksPath", ".githooks")
         proc = self.invoke("snapshot", str(self.root / "trial"))

@@ -14,7 +14,7 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    local work out, including an uncommitted lesson. Ask when its relationship
    to the feature is unclear.
 2. Read the complete latest final entry under `Reviews` in `tasks.md`,
-   including its `Scope:`, any `Previous:` link, finding details and recorded
+   including `Scope:`, any `Previous:` and `Resolved` lines, findings and recorded
    decisions. Old entries remain history. Never infer a clean review from a
    passing test run. If `Reviews` ends with an unfinished partial entry, do
    not overwrite it or publish: complete only an exact trailing prefix when
@@ -31,10 +31,14 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    supported host.
    For a focused review, follow every link to the full base before asking
    to publish. Trace each Important finding by entry, revisions and ID.
-   Honor only its own eligible decision. Otherwise check the next review's
-   scope and proof of resolution for all affected criteria or follow one
-   matching carry with unchanged criteria and description. Preserve blocker
-   status. Neither a reused ID nor a shared criterion establishes a match.
+   Require one outcome per finding in the entry named by `Previous:`:
+   its own eligible decision, a single carry with unchanged criteria,
+   description and blocker status, or a separate `Resolved I1 [AC2]: ...`
+   line after `Previous:` and before current findings. Match the prior ID
+   and criteria. Check every affected criterion in scope and verify the
+   source and result against the original finding. Reject missing proof,
+   duplicates, unknown IDs and conflicts. Report the entry and finding on
+   failure. General scope proof cannot substitute for a resolution.
    For older all-tasks entries with unmet criteria, treat the Important
    findings as blockers only when their known criteria do not overlap and
    together account for the exact unmet count. If this is ambiguous, a
@@ -71,7 +75,7 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    permissions still apply. If the user declines, stop.
 4. Before committing pending bookkeeping, reread `tasks.md` and `CLAUDE.md`
    and recheck repo heads. Commit only the approved review entry with its
-   findings, dispositions and Current work pointer when not yet committed.
+   resolutions, findings, dispositions and Current work pointer when not yet committed.
    Isolate these from unrelated edits; if concurrent edits conflict or cannot
    be safely separated, stop and show the differences. If the commit fails,
    explain the reason and exact retry steps, and stop. In a companion commit

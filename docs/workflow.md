@@ -137,11 +137,31 @@ stop and ask how to proceed. Preserve local work.
   - `- YYYY-MM-DD, full review|focused review, round N, at <full code hash>[, companion <full companion hash>], clean: nothing to fix|<counts>`
   - `  - Scope: <criteria> | Reason: <why this scope> | Proof: <verified evidence> | Blockers: none|<IDs>`
   - `  - Previous: entry K, round M, at <full code hash>[, companion <full companion hash>]` (focused reviews only)
+  - `  - Resolved I1 [AC2]: T3 export test found the missing column` (one per resolution in a focused review)
   - `  - <ID> [<criteria or none>]: <problem, location and evidence needed>` (`I`, `P`, `D`, `N` numbered from 1)
-  Older clean `all tasks` entries have no detail lines; count them as full
-  reviews, trace their findings through linked tasks in `tasks.md`, and reuse
-  them on Accelerated only when every subsequent revision and resolution is
-  verifiable. Locate proof in task completion commits
+  Before saving, reusing or asking to publish, trace each focused link.
+  For each Important finding in the entry identified by `Previous:`, require
+  exactly one outcome. Honor its own eligible decision, carry the finding
+  with unchanged criteria, description and blocker status, or verify a
+  separate `Resolved` line. On each resolution line, use the preceding ID
+  and original criteria. Include all those criteria in scope. Give the
+  proof source and observed result. Check it against the original problem.
+
+  Count and number current findings from 1 in report order. For example,
+  if I1 and I2 both affect AC2, resolving I1 leaves I2 open. If I2 is the
+  only remaining blocker and the only Important finding, carry it as I1
+  and write `Blockers: I1`. Give its prior round and ID in the report
+  outside the copied line. General scope proof cannot close either finding.
+  For missing, conflicting, duplicate or unknown links, identify the entry
+  and finding. Preserve history and request a fresh full review with
+  `/anchor review <spec folder>`. A later focused review cannot fill a gap.
+
+  Count older clean `all tasks` entries as full reviews. Use finding details
+  when present. For a summary alone, check each decision or a completed task
+  naming the round and ID at the next reviewed revision. If the round is
+  ambiguous or unmet criteria lack details, require a full review.
+  Reuse coverage only when all revisions and resolutions are verifiable.
+  Locate proof in task completion commits
   (`git log -p -- <feature>/tasks.md`, which record the linked round, revision,
   finding ID, resolution, tested hashes and observed results, including
   verification-only tasks on unchanged code), `- Evidence T<N>: ...` lines
@@ -414,8 +434,8 @@ rules override the other files. What each command writes:
 | `/anchor spec-feature` | spec and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor plan-feature` | plan, tasks and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |
-| `/anchor spec-review` | append the dated review entry and findings, including final `Scope:` and any `Previous:` link to `tasks.md`, uncommitted, and confirm the round and location | read committed code and Git history in a clean snapshot for a final review |
-| `/anchor open-pr` | commit the approved review entry, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify linked coverage and checks in a clean snapshot, then publish the verified feature branch; return to the paused branch after consent |
+| `/anchor spec-review` | append the dated review entry and findings, including final `Scope:`, any `Previous:` link and resolution lines to `tasks.md`, uncommitted, and confirm the round and location | read committed code and Git history in a clean snapshot for a final review |
+| `/anchor open-pr` | commit the approved review entry, resolutions, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify linked coverage and checks in a clean snapshot, then publish the verified feature branch; return to the paused branch after consent |
 | `/anchor handoff` | `docs/handoff.md` | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |
 | `/anchor diagnose`, `/anchor feedback`, `/anchor explain`, `/anchor security-review` | nothing | nothing |

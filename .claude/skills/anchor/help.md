@@ -137,7 +137,7 @@ Examples:
 Check finished work against its spec in a fresh context with no chat history.
 Looks for unmet criteria, bugs, regressions, security and data-loss risks,
 missing tests, code written only for tests, and stale diagrams. Saves the
-dated entry, `Scope:`, any `Previous:` link and finding details under `Reviews`
+dated entry, `Scope:`, any `Previous:` link, resolutions and findings under `Reviews`
 in `tasks.md` (uncommitted) and confirms the round and location.
 
     /anchor spec-review [spec folder]
@@ -159,12 +159,26 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   **contained fix**, or every affected area for a **shared change**; missing,
   stale or uncertain coverage falls back to a `full review`. Every final review
   runs `scripts/run-checks.sh` in a clean snapshot.
+- **Focused resolutions.** At each link, check every Important finding in
+  the entry named by `Previous:`. Require exactly one outcome. Keep its own
+  eligible decision, carry it with the same description, criteria and blocker
+  status, or record its verified resolution directly after `Previous:` and
+  before new findings. Each resolution uses the prior ID, all original
+  criteria in scope, a proof source and an observed result. For example,
+  `  - Resolved I1 [AC2]: T3 export test found the missing column`.
+  This resolves only I1. A second finding on AC2 needs its own outcome.
+  Count only current findings. Renumber carries in report order. If the
+  old I2 is the only remaining Important finding, it becomes I1. If it
+  blocks publication, write `Blockers: I1`. Give its earlier round and ID
+  outside the copied line. If a link is missing or ambiguous,
+  preserve the records and run `/anchor review <spec folder>` for a full review.
 - **Proof, blockers and next steps:** Locate proof in task completion commits
   (`git log -p -- <feature>/tasks.md`), `- Evidence T<N>: ...` lines under
   `Reviews`, and `- Accepted <code hash> round <round> I<N>: <reason>` lines
-  (older `all tasks` entries trace findings through linked tasks in
-  `tasks.md`). Unmet criteria, regressions, security issues, data-loss risks
-  and missing required proof are **blockers** (`Blockers:` on `Scope:`) and
+  for individual decisions. Use older `all tasks` finding details when present.
+  For a summary, check matching decisions or linked tasks in `tasks.md`.
+  Unmet criteria, regressions, security issues, data-loss risks and missing
+  required proof are **blockers** (`Blockers:` on `Scope:`) and
   cannot be waived; other Important findings require individual user decisions.
   In a final review, agreed deferrals stay deferred unless they expose a material risk;
   `Scope question:` lines pause before saving consequential scope changes. Next
@@ -272,9 +286,10 @@ Example:
     /anchor handoff the export test is flaky, start there
 
 ## open-pr / pr
-Verify complete final review coverage and checks on a clean snapshot, show the
-proposed PR and any pending bookkeeping diff, then publish after approval. Run
-it again to update the same PR or check its current CI status.
+Check review coverage and each finding's outcome. Show the proposed PR
+and any pending bookkeeping diff. After approval, commit the approved
+records and verify the candidate in a clean snapshot before publishing.
+Run the action again to update the same PR or check its current CI status.
 
     /anchor open-pr [spec folder]
 
@@ -284,7 +299,8 @@ the team receives only its own PR.
 
 Verification checks the latest clean `full review`, older `all tasks` entry, or
 Accelerated `focused review` chain back to a full base across every applicable
-repo, rejects unreviewed changes or altered review history, and runs
+repo, checks each finding's outcome as described under review, rejects
+unreviewed changes or altered review history, and runs
 `scripts/run-checks.sh` before any push or PR creation. Blockers (`Blockers:`
 on `Scope:`, or unmet criteria, regressions, security issues, data-loss risks
 and missing required proof) block publication and cannot be waived. Each

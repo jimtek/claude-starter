@@ -80,13 +80,18 @@ criteria exactly account for the unmet count. Treat those findings as
 blockers. If ambiguous, review the whole feature. Check other blocker
 classes against the original evidence even when the unmet count is zero.
 
-For a resolution, include every affected criterion in scope and identify
-the original finding and verified result in Proof. For an open finding,
-copy its criteria and description unchanged into the new entry. Renumber
-it in report order and keep blockers in Blockers. Put its earlier round
-and ID in the report outside the copied line. Never merge two carries
-because they share a criterion. If the match is unclear, review the whole
-feature. Honor only individual decisions for eligible findings.
+Require exactly one outcome for each preceding Important finding:
+- Verify its resolution against the original problem. Include every affected
+  criterion in scope and give it a separate Resolved line as shown below.
+  General scope proof alone cannot close a finding.
+- Carry it forward with the same criteria, description and blocker status.
+  Renumber it in report order. Give the earlier round and ID outside the
+  copied line. Never combine two carries because they share a criterion.
+- Honor the user's recorded decision for that non-blocking finding.
+
+Check these outcomes at every saved link and in your new focused entry.
+If one is missing, ambiguous or inconsistent, give the entry and ID and
+review the whole feature. Do not repair a gap by editing earlier records.
 
 When the earlier coverage holds, read `git log` and `git diff` from each
 reviewed revision to the supplied commit in every applicable repo. Classify
@@ -214,6 +219,7 @@ for a full scope and `focused review` for a focused scope:
     - YYYY-MM-DD, focused review, round 2, at <full code hash>, companion <full companion hash>, clean: 1 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit
       - Scope: AC3 | Reason: <why this scope> | Proof: <what you verified> | Blockers: I1
       - Previous: entry 1, round 1, at <full code hash>, companion <full companion hash>
+      - Resolved I2 [AC3]: T4 retry test preserved both exports
       - I1 [AC3]: <problem, location and evidence needed to verify a fix>
 
 The review is in a companion when the supplied code root differs from the
@@ -229,6 +235,16 @@ has none:
 
       - Previous: entry K, round M, at <full code hash>, companion <full companion hash>
 
+The examples are independent. In the second example the previous entry
+had I2 on AC3. In a focused review, put one line per verified resolution
+after Previous and before the new findings. Use the ID and exact criteria
+of the Important finding in that previous entry, even if IDs now repeat.
+Give the proof source and observed result. Use [none] for a finding with
+no criteria. Omit these lines when nothing was resolved. Exclude them
+from the finding counts and current blocker IDs.
+
+      - Resolved I1 [AC1, AC2]: T3 export tests found both required columns
+
 Give the counts in this order:
 `0 unmet, 2 important, 0 pre-existing, 1 diagram, 1 nit`.
 Count unmet criteria separately as well as under Important. Number Important
@@ -237,8 +253,8 @@ A partial review or one run against live uncommitted inputs uses the old
 format without the clean marker. For an interim companion review, give
 both current hashes and note any uncommitted inputs in the entry.
 
-After the dated line, and after the Scope and Previous lines of a clean final
-entry, include one plain text line per reported finding.
+Include one plain text line per reported finding after the dated line and
+any Scope, Previous and Resolved lines.
 Start each line with two spaces, a dash and a space. Number each kind from
 1 in report order (I Important, P Pre-existing, D Diagram, N Nit). Count
 only listed findings. Give the affected criteria in brackets, or [none]
@@ -252,7 +268,7 @@ a fix. For example, the following line belongs to its dated review.
 Keep user decisions out of the returned entry. Return one entry. Before you
 return it, compare it with the examples: the header, the companion part, the
 counts against the finding lines, the criteria in brackets on each finding
-line and the Previous line of a focused review.
+line and the Previous and Resolved lines of a focused review.
 
 Name the next step, as an exact command: `/anchor chart <finding>` for a finding to
 fix, `/anchor build <task>` for a stale diagram in `plan.md`,

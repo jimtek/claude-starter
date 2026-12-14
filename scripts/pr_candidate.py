@@ -16,7 +16,9 @@ COUNTS = re.compile(r"(\d+) unmet, (\d+) important, (\d+) pre-existing, (\d+) di
 SCOPE = re.compile(r"  - Scope: (?P<criteria>AC[1-9]\d*(?:, AC[1-9]\d*)*)"
                    r" \| Reason: [^\s|][^|]* \| Proof: [^\s|][^|]*"
                    r" \| Blockers: (?P<blockers>none|I[1-9]\d*(?:, I[1-9]\d*)*)")
-FINDING = re.compile(r"  - ([IPDN])([1-9]\d*) \[(none|AC[1-9]\d*(?:, AC[1-9]\d*)*)\]: (\S.*)")
+CRITERIA = r"none|AC[1-9]\d*(?:, AC[1-9]\d*)*"
+FINDING = re.compile(rf"  - ([IPDN])([1-9]\d*) \[({CRITERIA})\]: (\S.*)")
+RESOLUTION = re.compile(rf"  - Resolved (I[1-9]\d*) \[({CRITERIA})\]: (\S.*)")
 
 
 def git(repo, *args):
@@ -108,7 +110,7 @@ def older_resolution(tasks, round_no, key, defined):
     raise ValueError(f"missing or ambiguous older important finding {key}: require a full review")
 
 
-def check_entry(record, lines, latest, defined, successor_tasks):
+def check_entry(record, lines, latest, defined, successor_tasks, position):
     """Earlier findings can be resolved in a later round."""
     kind, round_no, code, _, summary = record.groups()
     legacy = kind == "all tasks"
@@ -141,11 +143,28 @@ def check_entry(record, lines, latest, defined, successor_tasks):
             blockers = scope["blockers"].split(", ")
         start += 1
     link = None
+    resolutions = {}
     if kind == "focused review":
         if start >= len(lines) or not lines[start].startswith("  - Previous: "):
             raise ValueError("missing previous entry for focused review")
         link = lines[start]
         start += 1
+        # Each ID belongs to Previous, even if this entry reuses it.
+        while start < len(lines) and lines[start].startswith("  - Resolved "):
+            line = lines[start]
+            match = RESOLUTION.fullmatch(line)
+            if not match:
+                target = line.split()[2:3]
+                key = target[0] if target and re.fullmatch(r"I[0-9]+", target[0]) else "?"
+                raise ValueError(f"entry {position - 1} {key}: invalid resolution or missing proof")
+            key = match[1]
+            ids = match[2].split(", ")
+            if key in resolutions:
+                raise ValueError(f"entry {position - 1} {key}: duplicate resolution")
+            if len(set(ids)) != len(ids):
+                raise ValueError(f"entry {position - 1} {key}: duplicate resolution criteria")
+            resolutions[key] = frozenset(ids)
+            start += 1
     seen = dict.fromkeys(expected, 0)
     while start < len(lines) and lines[start].startswith("  - "):
         detail = FINDING.fullmatch(lines[start])
@@ -191,7 +210,7 @@ def check_entry(record, lines, latest, defined, successor_tasks):
         finding = findings.get(key)
         if finding:
             if finding.blocker:
-                raise ValueError("cannot accept a blocker")
+                raise ValueError(f"entry {position} {key}: cannot accept a blocker")
             finding.accepted = True
     if latest and len(accepted) != expected["I"]:
         raise ValueError("each important finding needs its recorded user decision")
@@ -200,26 +219,36 @@ def check_entry(record, lines, latest, defined, successor_tasks):
             key = f"I{number}"
             if key not in accepted:
                 findings[key] = older_resolution(successor_tasks, round_no, key, defined)
-    return link, covered, findings
+    return link, covered, findings, resolutions
 
 
-def check_successor(record, findings, scope, successor):
-    """Match carries within this link only. IDs restart on every review."""
+def check_successor(position, findings, scope, successor, resolutions):
+    """Require one outcome per finding in the preceding final entry."""
+    for key in resolutions:
+        if key not in findings:
+            raise ValueError(f"entry {position} {key}: unknown resolution target")
+
     carried = set()
     for key, finding in findings.items():
-        if finding.accepted:
-            continue
         matches = [number for number, item in successor.items()
                    if item.criteria == finding.criteria and item.description == finding.description]
         label = "unresolved blocker" if finding.blocker else "unresolved important finding"
-        context = f"{label} {key} from round {record['round']}"
+        context = f"entry {position}: {label} {key}"
+        if sum((finding.accepted, bool(matches), key in resolutions)) > 1:
+            raise ValueError(f"{context}: conflicting outcomes")
+        if finding.accepted:
+            continue
         if matches:
             if (len(matches) != 1 or matches[0] in carried
-                    or (finding.blocker and not successor[matches[0]].blocker)):
+                    or finding.blocker != successor[matches[0]].blocker):
                 raise ValueError(f"{context}: ambiguous carry or changed blocker, require a full review")
             carried.add(matches[0])
             continue
-        missing = finding.criteria - scope
+        if key not in resolutions:
+            raise ValueError(f"{context}: missing resolution, require a full review")
+        if resolutions[key] != finding.criteria:
+            raise ValueError(f"{context}: resolution criteria changed")
+        missing = finding.criteria - scope - {"none"}
         if missing:
             raise ValueError(f"{context}: missing " + ", ".join(sorted(missing)))
 
@@ -270,16 +299,16 @@ def final_review(project, team, feature, tasks):
         if kind == "all tasks" and any(old and old["round"] == number for _, _, old in finals[:index]):
             # A task naming just the round and ID cannot distinguish these entries.
             successor_tasks = ""
-        link, covered, findings = check_entry(record, lines[start:stop], start == last,
-                                              defined, successor_tasks)
+        link, covered, findings, resolutions = check_entry(
+            record, lines[start:stop], start == last, defined, successor_tasks, index + 1)
         # Walking backwards, every ID omitted by the next focused review
         # must already exist here. Check this even at a legacy full base.
         missing = inherited - defined
         if missing:
             raise ValueError("focused review scope: missing " + ", ".join(sorted(missing)))
         if successor is not None:
-            check_successor(record, findings, *successor)
-        successor = covered, findings
+            check_successor(index + 1, findings, *successor)
+        successor = covered, findings, resolutions
         inherited = defined - covered
         if link is None:
             break

@@ -80,19 +80,24 @@ snapshot commit in its repo. If these checks fail, report the reason and
 request another review.
 
 Before saving or reusing a focused review, follow each link to the full base.
-Trace every Important finding by entry, revisions and ID. Honor an explicit
-decision only for its own non-blocking finding. Otherwise verify the next
-review's proof against the original problem and every affected criterion
-in scope, or match one carried finding by unchanged description and criteria.
-Keep each carried blocker in `Blockers:`. A shared criterion or reused ID
-does not prove resolution. Check the blocker classes even in older entries.
+For each Important finding in the entry named by `Previous:`, require
+exactly one outcome. Check its own eligible decision, one matching carry
+with unchanged description, criteria and blocker status, or a line such as
+`  - Resolved I1 [AC2]: T3 export test found the missing column`.
+Resolution lines follow `Previous:` and precede new findings. Match each ID
+and its criteria to that preceding entry. Require all affected criteria in
+scope. Verify the proof source and result against the original problem.
+Reject unknown IDs, duplicates, conflicting outcomes and empty proof.
+General scope proof cannot close a finding. Keep resolutions out of the
+counts and check blocker classes even in older entries.
 For an older `all tasks` entry with unmet criteria, require disjoint, known
 criteria on the Important findings that together account for the exact
 unmet count. Treat them as blockers. If a link drops a finding, the match
 is ambiguous or the saved evidence cannot establish coverage,
-stop without saving or reusing the report. Explain the gap and request a
-fresh full review with `/anchor review <spec folder>`. On that retry,
-treat the broken chain as invalid. Skip reuse and request full coverage.
+stop without saving or reusing the report. Name the entry and finding.
+Explain the gap and request a fresh full review with
+`/anchor review <spec folder>`. On that retry, treat the broken chain
+as invalid. Skip reuse and request full coverage.
 
 If the final review report has `Scope question:` lines, ask the user each question before
 you save. If the answers keep the agreed scope, save the entry. If an answer
@@ -101,7 +106,7 @@ changes the scope, save nothing. Name the next step, such as
 
 For an interim review, go directly to the save step with the verified task-range entry.
 Before saving, reread `tasks.md` and recheck both original heads. Save the
-exact dated line and all its finding details together in one edit at the end of
+exact dated line and all details, including any resolution lines, in one edit at the end of
 `Reviews` in the original `tasks.md`. On retry of the same verified report,
 keep a complete matching entry even if user decisions follow it. Complete only
 an exact unfinished prefix at the end. If the entry conflicts or other review

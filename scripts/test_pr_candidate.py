@@ -335,6 +335,39 @@ class CandidateTests(unittest.TestCase):
         self.base = code
         self.check_saved_evidence(code, companion)
 
+    def check_resolved_grouped_finding(self, code=None):
+        self.accelerate()
+        revision = f"{code}, companion {self.base}" if code else self.base
+        prior = (f"- 2026-12-08, full review, round 1, at {revision}, clean: "
+                 "2 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"
+                 "  - Scope: AC1, AC2 | Reason: initial review | Proof: demo checks | Blockers: I1\n"
+                 "  - I1 [AC1, AC2]: Both required checks lack proof\n")
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", prior + "## Later"))
+        commit(self.repo)
+        self.assertIn("unmet criterion", self.verify(False).stderr)
+        (self.repo / "result").write_text("AC1 and AC2 demo checks passed\n")
+        commit(self.repo)
+        successor = git(self.repo, "rev-parse", "HEAD")
+        reviewed = f"{code}, companion {successor}" if code else successor
+        follow_up = (f"- 2026-12-09, focused review, round 2, at {reviewed}, clean: nothing to fix\n"
+                     "  - Scope: AC1, AC2 | Reason: resolved I1 | Proof: result | Blockers: none\n"
+                     f"  - Previous: entry 1, round 1, at {revision}\n")
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", follow_up + "## Later"))
+        commit(self.repo)
+        self.verify(True)
+
+    def test_resolved_grouped_finding_covers_two_unmet_criteria(self):
+        self.check_resolved_grouped_finding()
+
+    def test_resolved_grouped_finding_in_companion(self):
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        code = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        self.check_resolved_grouped_finding(code)
+
     def test_standard_path_requires_full_review(self):
         (self.feature / "spec.md").write_text("Status: approved\n## Example\nBrief path: Accelerated\n")
         self.base = commit(self.repo)

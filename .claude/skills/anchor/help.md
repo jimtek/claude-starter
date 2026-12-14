@@ -36,6 +36,12 @@ two outcomes under the draft, Claude asks which you expect. It checks only
 inputs that your request or your answers name. It then applies the project’s
 workflow approval policy to the spec.
 
+The current interview is the default. Request the Accelerated path for a
+short brief with the main behavior, recovery, deferred work and expected
+approval stops. The choice applies only to this feature. Say "Return to the
+current path" during the brief to switch back and keep your answers.
+Approving the brief still leads to planning under the project rules.
+
     /anchor spec-feature [feature or spec folder]
 
 - `feature or spec folder` (optional): a few words about a new feature, or a
@@ -46,6 +52,7 @@ workflow approval policy to the spec.
 Examples:
 
     /anchor spec-feature let users export invoices as CSV
+    /anchor brief Export filtered rows. Use the Accelerated path for this feature.
     /anchor spec-feature 001-export-invoices
 
 ## plan-feature / chart

@@ -14,7 +14,8 @@ this action asks for approval or directs a stop for review of a draft or tests.
      step and ask me to approve. After I say yes, do its approval step. After
      the one in `setup.md`, stop: its pull request must be merged first. After
      the one in `adopt.md`, go on.
-2. If the argument identifies an existing feature folder, continue that spec.
+2. Read a request to switch paths separately from the feature name or folder.
+   If the argument identifies an existing feature folder, continue that spec.
    A named merged feature may exist only on the default branch. For a
    different target, follow “Switching features for a fix” in docs/workflow.md
    before editing. In the selected checkout, return an approved spec and its
@@ -35,12 +36,26 @@ this action asks for approval or directs a stop for review of a draft or tests.
    | 4 | Acceptance criteria | how I know that the work is done and that it works when something goes wrong, including save, load and delete rules and the quality of content that you write | "Acceptance criteria" and "When things go wrong" |
    | 5 | Review and approve | the finished spec, steps 6 to 8; no new topics | nothing new |
 
-   Use the same flow for every request, small or large:
+   Select the interview for this feature before asking questions. Apply a
+   switch request on any reply, including at draft review.
+   - Start new features on the current path. Resume an existing draft on the
+     Accelerated path only with one exact `Brief path: Accelerated` line above
+     the first section in its own `spec.md`. Ignore examples and other specs.
+   - Only my explicit request for the Accelerated path selects it. Save that
+     line below Approval. A plain approval or "build it" never switches paths.
+     To return to the current path, remove the line. Keep answers on either
+     switch, check for gaps again and show the revised brief before approval.
+     Use the save rules below. This choice grants no permissions.
+   - On the Accelerated path apply "Accelerated path" in docs/interviews.md
+     in place of the exhaustive part 4 questions and failure examples in
+     step 6. Use the five parts to identify only gaps that affect the outcome.
+
+   On both paths:
    - Fill parts 1 to 4 in `spec.md` with the facts in my request and, if
      continuing, in the spec. A continued spec includes answers saved before a
      session stopped and sections filled with older parts. Don't ask about
      those facts again.
-   - Ask for everything that is still missing in one chat message, grouped by
+   - Ask for everything missing within the selected scope in one message, grouped by
      part. Name the parts that are already filled. Don't guess an answer. If
      nothing is missing, go to step 6.
    - After my answers, ask again only about a gap that changes the spec. If the
@@ -76,11 +91,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
    workspace administrator are different people, who counts as the “owner”?
    Record the agreed meaning under “Behavior”. Use it in each affected criterion.
 
-   In part 4, first list every action that saves, loads or deletes data, from
-   part 1. Ask for one rule that covers them all in the cases under "When things
-   go wrong" in `spec.md`, then ask only about actions that need a different one.
+   On the current path, start part 4 with every action from part 1 that saves,
+   loads or deletes data. Ask for one rule to cover them all under "When things
+   go wrong" in `spec.md`, then ask only about exceptions.
 
-   For each action that saves data, ask what the user sees when the save is
+   On that path, for each save, ask what the user sees when the save is
    confirmed, when it is refused and when its result is unknown, such as after a
    lost reply.
 
@@ -90,8 +105,9 @@ this action asks for approval or directs a stop for review of a draft or tests.
 6. Finish `spec.md` with the behavior settled in step 5. Leave `plan.md` and
    `tasks.md` alone. Give each behavior one criterion that a test can pass or
    fail, and list its examples under it rather than as more criteria. Give
-   every action from part 4 its failure examples, not only the main one. Give
-   content a quality criterion. No implementation detail, and no words like
+   every action from part 4 its failure examples on the current path. On the
+   Accelerated path use the failure scope in docs/interviews.md in place of
+   the template's full list. Give content a quality criterion. No implementation detail, and no words like
    "fast" or "easy" without a measure.
    Before showing the draft, start with “When things go wrong” and check the
    criteria for a case where the same input permits two observable results.
@@ -105,8 +121,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
    Read `.claude/skills/anchor/diagrams.md`. If a sequence helps explain the
    behavior, draw it under "Sequence", otherwise write "None". When you revise a
    spec, correct its sequence to match the criteria.
-7. Show the whole spec and its sequence. Resolve outstanding questions before
-   approval. If I ask for a change, make it and show the whole spec again.
+7. Show the whole spec and its sequence. On the Accelerated path include the
+   impact preview in docs/interviews.md. On the current path mention that I
+   can say "Use the Accelerated path for this feature" for a shorter brief.
+   Resolve outstanding questions before approval. After a change, repeat this
+   step with the revised scope.
 8. With a valid decision for this scope, set `Status: approved` and commit. If
    the commit fails, unstage the files that you staged for it, so that no
    approved version stays staged. Then set `Status: draft` and

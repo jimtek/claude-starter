@@ -84,7 +84,7 @@ def next_round(tasks):
     return 1
 
 
-def check_entry(record, lines, latest, spec):
+def check_entry(record, lines, latest, defined):
     """Earlier findings can be resolved in a later round."""
     kind, round_no, code, _, summary = record.groups()
     legacy = kind == "all tasks"
@@ -98,19 +98,18 @@ def check_entry(record, lines, latest, spec):
     # Older summaries have no details. A new block must account for every finding.
     start = 1
     blockers = []
+    inherited = set()
     if not legacy:
         scope = SCOPE.fullmatch(lines[start]) if start < len(lines) else None
         if not scope:
             raise ValueError("invalid or missing review scope, reason, proof or blockers")
-        if kind == "full review":
-            defined = set(re.findall(r"(?m)^- (AC[0-9]+):", spec))
-            covered = set(scope["criteria"].split(", "))
-            unknown = covered - defined
-            missing = defined - covered
-            if unknown:
-                raise ValueError("full review scope: unknown " + ", ".join(sorted(unknown)))
-            if missing:
-                raise ValueError("full review scope: missing " + ", ".join(sorted(missing)))
+        covered = set(scope["criteria"].split(", "))
+        unknown = covered - defined
+        if unknown:
+            raise ValueError(f"{kind} scope: unknown " + ", ".join(sorted(unknown)))
+        inherited = defined - covered
+        if kind == "full review" and inherited:
+            raise ValueError("full review scope: missing " + ", ".join(sorted(inherited)))
         if scope["blockers"] != "none":
             blockers = scope["blockers"].split(", ")
         start += 1
@@ -147,7 +146,7 @@ def check_entry(record, lines, latest, spec):
         previous_id = int(match[1])
     if latest and len(decisions) != expected["I"]:
         raise ValueError("each important finding needs its recorded user decision")
-    return link
+    return link, inherited
 
 
 def check_history(repo, path, reviewed, target, prior, final_lines):
@@ -177,19 +176,27 @@ def final_review(project, team, feature, tasks):
             finals.append((start, stop, None))
     last, _, candidate = finals[-1]
     path = feature + "/tasks.md"
+    inherited = set()
     for index in reversed(range(len(finals))):
         start, stop, record = finals[index]
         kind, number, code, companion, _ = record.groups()
         if (team != project) != bool(companion):
             raise ValueError("review must identify the correct code and companion commits")
-        spec = None
-        if kind != "all tasks":
+        defined = set()
+        if kind != "all tasks" or start != last:
             spec = git(project, "show", f"{companion or code}:{feature}/spec.md").decode()
+            defined = set(re.findall(r"(?m)^- (AC[0-9]+):", spec))
         if kind == "focused review":
             header = re.split(r"(?m)^##+[ \t]", spec, maxsplit=1)[0]
             if header.splitlines().count("Brief path: Accelerated") != 1:
                 raise ValueError("focused review requires the Accelerated path")
-        link = check_entry(record, lines[start:stop], start == last, spec)
+        link, omitted = check_entry(record, lines[start:stop], start == last, defined)
+        # Walking backwards, every ID omitted by the next focused review
+        # must already exist here. Check this even at a legacy full base.
+        missing = inherited - defined
+        if missing:
+            raise ValueError("focused review scope: missing " + ", ".join(sorted(missing)))
+        inherited = omitted
         if link is None:
             break
         if not index:

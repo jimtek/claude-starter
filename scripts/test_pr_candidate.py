@@ -36,8 +36,8 @@ class CandidateTests(unittest.TestCase):
         init(self.repo)
         self.feature = self.repo / FEATURE
         self.feature.mkdir(parents=True)
-        for name in ("spec", "plan"):
-            (self.feature / (name + ".md")).write_text("Status: approved\n")
+        (self.feature / "plan.md").write_text("Status: approved\n")
+        (self.feature / "spec.md").write_text("Status: approved\n\n## Acceptance criteria\n- AC1: Demo works.\n")
         self.tasks = self.feature / "tasks.md"
         self.tasks.write_text("Status: approved\n\n## T1: Demo\n- Done: yes\n\n## Reviews\n\n## Later\n")
         self.check = self.repo / "scripts/run-checks.sh"
@@ -288,8 +288,53 @@ class CandidateTests(unittest.TestCase):
         self.scoped_review(blockers="I2", finding="Regression in demo")
         self.assertIn("invalid blocker", self.verify(False).stderr)
 
-    def accelerate(self):
-        (self.feature / "spec.md").write_text("Status: approved\nBrief path: Accelerated\n\n## Problem\n")
+    def check_full_scope(self, focused):
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        original = self.base
+        ids = [f"AC{i}" for i in range(1, 8)]
+        complete = ", ".join(ids)
+        spec = self.feature / "spec.md"
+        path = "Brief path: Accelerated\n" if focused else ""
+        header = f"Status: approved\n{path}\n## Acceptance criteria\n"
+        for code in (None, commit(team)):
+            for criteria, scope, error in (
+                    (ids, "AC1", "missing AC2"),
+                    (ids, "AC99", "unknown AC99"),
+                    (ids, complete + ", AC99", "unknown AC99"),
+                    ([], "AC1", "unknown AC1"),
+                    (ids, complete, None)):
+                with self.subTest(companion=bool(code), criteria=criteria, scope=scope):
+                    git(self.repo, "checkout", "-q", "--detach", original)
+                    if code:
+                        (self.repo / "docs").mkdir()
+                        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                    spec.write_text(header + "".join(f"- {cid}: Demo result.\n" for cid in criteria))
+                    reviewed = commit(self.repo)
+                    self.base = code or reviewed
+                    companion = f", companion {reviewed}" if code else ""
+                    self.record(scope="full review", companion=companion, summary=(
+                        f"nothing to fix\n  - Scope: {scope} | Reason: initial review | Proof: demo | Blockers: none"))
+                    if focused:
+                        # The base must match the old criteria, even when the new spec differs.
+                        spec.write_text(header + "- AC1: Revised result.\n- AC2: Demo result.\n")
+                        commit(self.repo)
+                        self.follow_up(self.base + companion, code=code)
+                    if error:
+                        self.assertIn(error, self.verify(False).stderr)
+                    else:
+                        self.verify(True)
+
+    def test_full_review_matches_reviewed_spec(self):
+        self.check_full_scope(focused=False)
+
+    def test_focused_base_matches_reviewed_spec(self):
+        self.check_full_scope(focused=True)
+
+    def accelerate(self, extra=""):
+        (self.feature / "spec.md").write_text("Status: approved\nBrief path: Accelerated\n\n"
+                                              "## Acceptance criteria\n- AC1: Demo works.\n" + extra)
         self.base = commit(self.repo)
 
     def follow_up(self, previous, number=2, code=None, entry=None, linked_round=None):
@@ -336,7 +381,7 @@ class CandidateTests(unittest.TestCase):
         self.check_saved_evidence(code, companion)
 
     def check_resolved_grouped_finding(self, code=None):
-        self.accelerate()
+        self.accelerate("- AC2: Demo checks pass.\n")
         revision = f"{code}, companion {self.base}" if code else self.base
         prior = (f"- 2026-12-08, full review, round 1, at {revision}, clean: "
                  "2 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"

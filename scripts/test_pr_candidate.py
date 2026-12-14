@@ -1155,6 +1155,30 @@ class CandidateTests(unittest.TestCase):
         self.follow_up(self.base)
         self.assertIn("scope", self.verify(False).stderr)
 
+    def test_removed_report_between_reviews_requires_new_base(self):
+        """AC5, AC7: a restored report cannot hide a gap in its history."""
+        self.trusted_source()
+        full = "AC1, AC2, AC3, AC5"
+        for code, _ in self.finding_histories((None,)):
+            with self.subTest(team=bool(code)):
+                before = self.tasks.read_bytes()
+                first = self.finding_entry(code, 1, full)
+                event = self.report_event()
+                saved = self.tasks.read_bytes()
+                self.tasks.write_bytes(before)
+                deletion = commit(self.repo)
+                self.tasks.write_bytes(saved)
+                commit(self.repo)
+                self.finding_entry(code, 2, "AC1", first)
+                refused = self.authenticated([event, self.report_event(2)])
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(str(self.repo), refused.stderr)
+                self.assertIn(deletion, refused.stderr)
+                self.assertIn("review evidence changed", refused.stderr)
+                self.finding_entry(code, 3, full)
+                fresh = self.authenticated([self.report_event(3)])
+                self.assertEqual(fresh.returncode, 0, fresh.stderr)
+
     def test_rewritten_proof_between_rounds_blocks_reuse(self):
         self.accelerate()
         self.scoped_review()

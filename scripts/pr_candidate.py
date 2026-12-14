@@ -385,7 +385,7 @@ def clean(repo):
         raise ValueError("verification needs a clean snapshot")
 
 
-def verify(project, team, feature):
+def verify(project, team, feature, *, worker=None):
     revisions = {repo: head(repo) for repo in (project, team)}
     for repo in revisions:
         clean(repo)
@@ -402,7 +402,13 @@ def verify(project, team, feature):
     if companion:
         check_delta(team, code)
     check_delta(project, companion or code, feature, additions)
-    subprocess.run(["scripts/run-checks.sh"], cwd=project, check=True)
+    if worker is None:
+        # Legacy local diagnostics. Only the pinned command can authorize publication.
+        subprocess.run(["scripts/run-checks.sh"], cwd=project, check=True)
+    else:
+        checked = isolated_checks(project, team, "verify", worker)
+        if checked != {"project_commit": revisions[project], "code_commit": revisions[team]}:
+            raise ValueError("isolated checks ran on a different candidate")
     for repo, rev in revisions.items():
         clean(repo)
         if head(repo) != rev:
@@ -458,8 +464,70 @@ def isolated_checks(project, team, operation, worker):
         raise ValueError(f"{error}. {retry}") from error
 
 
+PIN_PROTOCOL = 1
+WORKFLOW_FILES = (
+    "scripts/pr_candidate.py", "scripts/merge_check.py", "docs/workflow.md",
+    ".claude/skills/anchor/actions/pr.md", ".claude/skills/anchor/actions/review.md",
+    ".claude/skills/anchor/diagrams.md", ".claude/skills/spec-review/SKILL.md",
+)
+
+
 def pinned(project, team, args):
-    raise NotImplementedError("pinned verification not implemented")
+    """Only the host supplies this launcher, its source, the full pin and the worker."""
+    def outside(path):
+        return all(path != repo and repo not in path.parents for repo in (project, team))
+
+    if not (sys.flags.isolated and sys.flags.no_site) or not outside(Path(__file__).resolve()):
+        raise ValueError("retry with python3 -I -S and a trusted launcher outside both repositories")
+    if not args.source or not args.source.is_absolute() or not outside(args.source.resolve()):
+        raise ValueError("retry with an absolute trusted source outside both repositories")
+    source = args.source.resolve()
+    pin = args.pin or ""
+    if not re.fullmatch(HASH, pin):
+        raise ValueError("missing or invalid pin: retry with the full trusted commit ID")
+    try:
+        resolved = git(source, "rev-parse", "--verify", pin + "^{commit}").decode().strip()
+        if resolved != pin:
+            raise ValueError("pin must be the full commit ID")
+        paths = WORKFLOW_FILES if args.action == "prepare" else WORKFLOW_FILES[:1]
+        files = {}
+        for path in paths:
+            entry = git(source, "ls-tree", pin, "--", path)
+            if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+                raise ValueError("missing or invalid pinned file: " + path)
+            files[path] = git(source, "cat-file", "blob", pin + ":" + path)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"cannot verify pin: {error}. Restore the trusted source and retry") from error
+    script = files["scripts/pr_candidate.py"]
+    if f"PIN_PROTOCOL = {PIN_PROTOCOL}".encode() not in script.splitlines():
+        raise ValueError("incompatible pin: retry with a trusted revision supporting isolated verification")
+    if args.action == "prepare":
+        target = Path(args.argument).resolve()
+        if not outside(target):
+            raise ValueError("retry in a new directory outside both repositories")
+        target.mkdir(mode=0o700)
+        for path, content in files.items():
+            dest = target / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(content)
+        print(target)
+        return
+
+    command = [args.action, args.argument]
+    if args.action in ("verify", "isolated-checks"):
+        if not args.worker:
+            raise ValueError("isolation unavailable: supply the trusted worker and retry")
+        if args.action == "verify":
+            command[0] = "verify-isolated"
+        command.extend(["--worker", args.worker])
+    with tempfile.TemporaryDirectory() as directory:
+        verifier = Path(directory).resolve() / "pr_candidate.py"
+        if not outside(verifier):
+            raise ValueError("retry with a private temporary directory outside the candidate")
+        verifier.write_bytes(script)
+        result = subprocess.run([sys.executable, "-I", "-S", verifier, *command], cwd=project)
+        if result.returncode:
+            raise ValueError("pinned command failed: correct the reported problem and retry")
 
 
 def main():
@@ -471,6 +539,9 @@ def main():
     checks = cmd.add_parser("isolated-checks")
     checks.add_argument("operation", choices=("review", "verify", "readiness", "merge"))
     checks.add_argument("--worker", type=Path)
+    isolated = cmd.add_parser("verify-isolated")
+    isolated.add_argument("feature")
+    isolated.add_argument("--worker", type=Path, required=True)
     trusted = cmd.add_parser("pinned")
     trusted.add_argument("--source", type=Path)
     trusted.add_argument("--pin")
@@ -478,8 +549,16 @@ def main():
     trusted.add_argument("action", choices=("prepare", "snapshot", "next-round", "verify", "isolated-checks"))
     trusted.add_argument("argument")
     args = parser.parse_args()
+    if args.command == "pinned":
+        # Ignore repository selection, replacement objects and config inherited from the caller.
+        for name in list(os.environ):
+            if name.startswith("GIT_"):
+                del os.environ[name]
+        os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_CONFIG_NOSYSTEM="1",
+                          GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file",
+                          GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
     project = Path(os.fsdecode(git(".", "rev-parse", "--show-toplevel")).strip()).resolve()
-    if args.command in ("verify", "next-round") and not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", args.feature):
+    if hasattr(args, "feature") and not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", args.feature):
         raise ValueError("expected specs/NNN-name")
     if args.command == "next-round":
         print(next_round(git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()))
@@ -487,6 +566,8 @@ def main():
     team = team_repo(project)
     if args.command == "pinned":
         pinned(project, team, args)
+    elif args.command == "verify-isolated":
+        verify(project, team, args.feature, worker=args.worker)
     elif args.command == "isolated-checks":
         print(json.dumps(isolated_checks(project, team, args.operation, args.worker)))
     elif args.command == "snapshot":

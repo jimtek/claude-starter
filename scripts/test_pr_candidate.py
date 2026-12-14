@@ -183,6 +183,56 @@ class CandidateTests(unittest.TestCase):
                 result = self.authenticated([fresh])
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_same_id_on_distinct_reports(self):
+        """AC3, AC5: even the same reason and ID require two host decisions."""
+        self.trusted_source()
+        for code, _ in self.finding_histories((None,)):
+            with self.subTest(team=bool(code)):
+                first = self.finding_entry(code, 1, "AC1, AC2, AC3, AC5",
+                                           findings=("[AC1]: Filename",), accepted=(1,))
+                old = self.report_event()
+                old["decisions"] = {"I1": {"user": "owner", "reason": "limited release"}}
+                second = self.finding_entry(code, 2, "AC1", first,
+                                            findings=("[AC1]: File suffix",), accepted=(1,))
+                new = self.report_event(2)
+                self.assertNotEqual(first, second)
+                self.assertNotEqual(old["report"], new["report"])
+                for action in ("sources", "verify"):
+                    for event, error in ((new, "decision for I1"),
+                                         (dict(old, position=2), "unverified report"),
+                                         (dict(new, decisions={"I1": {"user": "owner", "reason": "publish"}}),
+                                          "decision for I1")):
+                        run = self.authenticated([old, event], action=action)
+                        self.assertNotEqual(run.returncode, 0)
+                        self.assertIn("entry 2:", run.stderr)
+                        self.assertIn(error, run.stderr)
+                    approved = dict(new, decisions={"I1": {"user": "owner", "reason": "limited release"}})
+                    run = self.authenticated([old, approved], action=action)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_renew_open_decision_beside_resolution(self):
+        """AC7: resolve a blocker and renew only the remaining eligible finding."""
+        self.trusted_source()
+        for code, _ in self.finding_histories((None,)):
+            with self.subTest(team=bool(code)):
+                first = self.finding_entry(code, 1, "AC1, AC2, AC3, AC5",
+                                           findings=("[AC2]: Missing column", "[AC1]: Filename"),
+                                           accepted=(2,), blockers="I1")
+                original = self.report_event()
+                self.finding_entry(code, 2, "AC2", first, resolved=("I1 [AC2]: Column verified",))
+                current = self.report_event(2)
+                before = self.tasks.read_bytes()
+                for action in ("sources", "verify"):
+                    run = self.authenticated([original, current], action=action)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("entry 1: verify the user decision for I2", run.stderr)
+                    self.assertNotIn("decision for I1", run.stderr)
+                    renewed = dict(original, decisions={"I2": {"user": "owner", "reason": "limited release"}})
+                    for _ in range(2):
+                        run = self.authenticated([renewed, current], action=action)
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(self.tasks.read_bytes(), before)
+
     def test_verified_legacy_base_and_fresh_fallback(self):
         self.trusted_source()
         self.accelerate()

@@ -93,7 +93,7 @@ stop and ask how to proceed. Preserve local work.
 
 ## Reviews
 - What was reviewed must be what gets merged. If behavior, tests or configuration
-  changed after the commit on the last "Reviews" line, run `/anchor spec-review` again
+  changed after the last dated review, run `/anchor spec-review` again
   before publishing the new revision. A clean final review covers the whole feature.
 - Run `/anchor spec-review` after every 5 tasks and again when all are done, so a
   mistake is found before later tasks copy it. It looks for bugs the spec doesn't
@@ -101,9 +101,17 @@ stop and ask how to proceed. Preserve local work.
 - `REVIEW.md` says what matters in this project. `/code-review` doesn't load it by
   itself, so CLAUDE.md points to it.
 - A fix covers every place with the same problem, not only the one reported.
-- Each review adds a line under "Reviews" in `tasks.md`. From round 3, an interim review
-  covers only what changed since the last one. If round 3 still has important
-  findings, stop fixing them one by one and look for their common cause.
+- Save each dated result and its findings together under "Reviews" in
+  `tasks.md`. Each feature has its own final rounds. Start at 1 and add 1
+  to the last clean all-tasks round, even after a fix or a new task. Leave
+  repeated numbers in older records alone. Interim reviews focus on
+  high-impact findings and have their own rounds. From interim round 3,
+  check changes and affected callers. If important findings persist in
+  round 3, look for their common cause.
+- When planning follow-up work, keep the user's decisions about deferred
+  or dismissed findings with the linked task or in "Later" before the next
+  review. Include the original round, revision, ID and reason. Keep the
+  separate acceptance rules in the PR action for Important findings.
 - A review also compares the diagrams with the spec and the code.
 - For changes to logins, permissions, private data or untrusted input, the
   reviewer recommends `/anchor security-review` with the affected target.
@@ -116,6 +124,37 @@ and distinguishes confirmed findings, concerns already addressed, proposed
 behavior changes and claims that need more evidence. Use the suggested
 `/anchor diagnose` command to investigate an uncertain claim. Triage leaves
 the repositories and the review threads unchanged.
+
+### Final review readiness
+
+Use this check on both paths before closing the last task and again after
+the merge check for a final review. The second pass covers direct requests,
+resumed sessions and changes since build.
+
+1. Read the approved plan's Test strategy. Match each required check,
+   including live scenarios, to its task, observed result and tested revision.
+   Read task progress commits with `git log -p -- <feature>/tasks.md`.
+   Reuse proof only if the relevant code, tests, configuration and expected
+   behavior still match. List manual checks the plan allows to wait separately.
+   Keep the full review runner for the reviewer.
+2. Run missing or stale required checks within the approved scope. Use
+   disposable data. Never substitute a fixture for a required live check.
+   If a check fails, lacks authorization or cannot run, stop before marking
+   the task done or starting the reviewer. Report the check, revision,
+   blocker and exact retry command. For sign-in, have the user sign in
+   on the host and repeat the same build or review. Consume no final round.
+3. At build, record the check, observed result and pending items in the
+   task progress commit. Name the task and the tested code revision. For
+   changes tested before commit, identify the implementation commit itself
+   as the tested revision after confirming it contains the tested inputs.
+   For a finding, include its ID, resolution and proof. An evidence-only
+   task can refer to unchanged code.
+4. If review supplies new proof, test the committed candidate in isolation.
+   Save the result and tested hash under "Reviews" as `- Evidence T2: ...`
+   before the dated review. Get approval for this evidence commit unless
+   already authorized. Preserve earlier entries. On a blocked run, keep the
+   reason and retry instructions in the status report. On retry, recheck
+   the candidate before dispatch. Never count a blocker as a pass.
 
 ## Checking the merge before the final review
 
@@ -466,8 +505,9 @@ medium task `--criterion 001-AC1 --focused-test test_sort_by_name`. For actual
 workflow records pass `--feature specs/001-feature --task T1`. Preview the
 product and test paths before starting, then verify predicted bookkeeping against
 the actual diff before each commit. For a review appended under Reviews, pass
-`--review-line` with the exact line from the independent report. If its source
-cannot be verified, ask. Keep unrelated changes outside the task.
+`--review-line` with the exact dated line from the independent report. The
+single-line exception does not cover finding details. Assess the entire
+change. If its source cannot be verified, ask. Keep unrelated changes outside the task.
 
 The output includes `risk` for paths, `effective_risk`, and `approval`. Require
 `automatic` plus a complete, current assessment to advance automatically.

@@ -16,12 +16,13 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    If this host cannot start the reviewer, use a verified saved final line
    if available. If a new review is required, report the blocker and ask for
    that review on the current host. An unmet criterion must be fixed. For each
-   other Important finding, use the original report to offer a fix or ask for
-   the user's decision. If its identity or text is unavailable in a new
-   session, request the report or a new review. Under
-   the final line record each explicitly accepted finding in report order as
+   other Important finding, use the saved details or original report to
+   offer a fix or ask for the user's decision. If the finding is unclear,
+   request the report or a new review. After the final entry and its details,
+   record each explicitly accepted finding in report order as
    `- Accepted <code hash> round <round> I1: <finding and user's reason>`.
-   Never interpret approval to publish as acceptance of a finding.
+   Preserve matching decisions on retry. Never interpret approval to
+   publish as acceptance of a finding.
 3. Draft the PR from the actual changes. Include reading order, local test
    evidence, risk and rollback limits. In Testing, list each manual check
    from the plan's Test strategy. Give its observed result for this candidate,
@@ -31,8 +32,8 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    bookkeeping diff to commit. Ask once for approval to commit that diff,
    verify the candidate, push and create or update this PR. Tool permissions
    still apply. If the user declines, stop.
-4. Commit only the approved review line, dispositions and Current work pointer,
-   if needed. Isolate the approved hunks from unrelated staged and unstaged
+4. Commit only the approved review entry with its findings, dispositions
+   and Current work pointer, if needed. Isolate these from unrelated
    edits. If they cannot be safely separated, stop. In a companion commit
    bookkeeping in the companion only. Then check the merge with
    `scripts/merge_check.py`, as "Checking the merge before the final review"

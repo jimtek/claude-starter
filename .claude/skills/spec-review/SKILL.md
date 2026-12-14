@@ -22,17 +22,26 @@ the whole feature on every clean final review, including rounds 3 and later.
 Read `REVIEW.md`, then the folder's `spec.md`, `plan.md` and `tasks.md`.
 
 ## What to cover
-Use the lines under "Reviews" in `tasks.md`:
-- **New tasks are done:** review the tasks done since the last line, as round 1.
-  Once every task is done, review the whole feature instead, as "all tasks".
-- **The same tasks again, after fixes:** add 1 to the round. In round 2, review
-  them again in full. For interim reviews from round 3, review only what changed since the commit on
-  the last line, plus the code that calls it or that it calls.
-- **Anything else changed since the last line:** review that change the same way,
-  even if no task lists it. Report a change to behavior, tests or configuration
-  that has no task as a finding.
+For a final review use the supplied final round. Check it against the last
+dated "all tasks" entry marked clean under Reviews. Start at 1 if absent,
+otherwise add 1 to that entry's round. Ignore interim entries, evidence,
+decisions and task changes when counting. Report a mismatch and stop.
+Review the whole feature every time. Check every required result against
+the plan and candidate. List permitted pending manual checks separately.
 
-Don't repeat a finding that was already reported and decided.
+For an interim review focus on high-impact problems, especially blockers
+for a criterion. Start new tasks at interim round 1. For the same tasks
+increment the last interim round. From round 3 cover changes and affected
+callers. Use a task range even when all tasks are done. Report behavior,
+tests or configuration changes without a task in either kind of review.
+
+Trace prior findings by dated entry, revisions, ID and criteria. Match each
+to a linked task and its completion commit (`git log -p -- <feature>/tasks.md`),
+saved evidence or explicit decision. Report each resolution and the proof
+you verified, including checks at unchanged code. Distinguish unresolved
+and unverified items. Do not infer acceptance from silence or a repeated
+round number. Leave old summaries intact. Don't repeat a decided finding
+unless the evidence no longer holds.
 
 ## What to check
 1. **Criteria:** for each, which code meets it and which test proves it.
@@ -102,7 +111,7 @@ and the reason. Keep the findings, review line and normal next step. A high
 risk rating alone or a copy edit in a sensitive file does not warrant this
 recommendation. Leave starting the security review to the user.
 
-End with the line to add under "Reviews" in `tasks.md`, using today's date and
+Give the entry to add under "Reviews" in `tasks.md`, using today's date and
 the current commit:
 
     - YYYY-MM-DD, T1-T5, round 1, at <hash>: 2 important, 1 diagram, 1 nit
@@ -117,7 +126,21 @@ this order: `0 unmet, 2 important, 0 pre-existing, 1 diagram, 1 nit`.
 Count unmet criteria separately as well as under Important. Number Important
 findings I1, I2 and so on in report order. Use the real round and counts.
 A partial review or one run against live uncommitted inputs uses the old
-format without the clean marker.
+format without the clean marker. For an interim companion review, give
+both current hashes and note any uncommitted inputs in the entry.
+
+After either dated line, include one plain text line per reported finding.
+Start each line with two spaces, a dash and a space. Number each kind from
+1 in report order (I Important, P Pre-existing, D Diagram, N Nit). Count
+only listed findings. Give the affected criteria in brackets, or [none]
+if none apply. State the problem, location and evidence needed to verify
+a fix. For example, the following line belongs to its dated review.
+
+```text
+  - I1 [AC1, AC2]: Missing live results for both export flows in the test plan
+```
+
+Keep user decisions out of the returned entry.
 
 Name the next step, as an exact command: `/anchor chart <finding>` for a finding to
 fix, `/anchor build <task>` for a stale diagram in `plan.md`,

@@ -19,7 +19,7 @@ exit status. An empty selection cannot pass. For an unexplained failure, offer
    for `tasks.md` and go on. Then run `scripts/check-starter.sh`. It also checks the
    approval order and that every criterion has a task. If it fails, stop and
    say why.
-   If the last review's line isn't under "Reviews" in `tasks.md`, add it.
+   Preserve earlier review entries, including finding details and decisions.
 2. If the task has a test commit, go to step 8. If its tests are written but
    not committed, go to step 6.
 3. Run the relevant existing checks for a baseline. Stop on a failure. For
@@ -74,17 +74,19 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
       "Done: no" and the label as it is. Show me the spec's line and the code's,
       and stop. Never change the spec to match the code.
     - Once every message matches, set the label to "Implemented behavior".
-11. Compare the result with the task and the rest of its part of `plan.md`. If
-    anything is missing or different, leave "Done: no", tell me what and why, and
-    stop: I decide whether to do it or change the plan. Otherwise set "Done: yes",
+11. On the last task, follow "Final review readiness" in docs/workflow.md
+    first. Check the main flows of a user interface with temporary data.
+    Give steps for permitted manual checks still pending.
+    Compare the result with the task and its part of `plan.md`. If anything
+    required is missing or different, leave "Done: no", tell me why and stop.
+    For a review fix, record the linked finding, resolution and observed proof
+    in the progress commit. If ready, set "Done: yes",
     set "Task:" in CLAUDE.md to the first task that isn't done, or none, and
     commit: `NNN T1: implement ...`, or `NNN T1: update sequence` if only the
     diagram changed. Show me the sequence if it changed since I approved it, and
-    say what changed. If this was the last task and the feature has a user
-    interface, check its main flows in the running app with temporary data. If
-    you can't, give me the steps to check by hand. Tell me the results.
-    Stop. Name the next step: `/anchor review` when every task is
-    done or 5 tasks are done since the last line under "Reviews", otherwise
+    say what changed. Report check results and pending manual work separately.
+    Stop. Name the next step: `/anchor review <specs/NNN-name>` when every task is
+    done or 5 tasks are done since the last dated review, otherwise
     `/anchor build` with the next task, such as `/anchor build T2`.
 
 ## Tasks without a failing test

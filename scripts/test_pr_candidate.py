@@ -105,6 +105,63 @@ class CandidateTests(unittest.TestCase):
         for _ in range(2):
             self.assertIn(head, self.verify(True).stdout)
 
+    def change_next(self, reviewed, new):
+        p = self.repo / "CLAUDE.md"
+        text = f"## Current work\n- Task: none\n- Next: {reviewed}\n"
+        if p.read_text() != text:
+            p.write_text(text)
+            self.base = commit(self.repo)
+        self.record()
+        p.write_text(f"## Current work\n- Task: none\n- Next: {new}\n")
+        commit(self.repo)
+
+    def assert_next_refused(self, reviewed, new):
+        self.change_next(reviewed, new)
+        self.assertIn("Next:", self.verify(False).stderr)
+
+    def test_next_with_feature_folder_can_become_bare_pr(self):
+        self.change_next("/anchor review " + FEATURE, "/anchor pr")
+        self.verify(True)
+
+    def test_next_with_feature_folder_can_become_retro_with_feature_folder(self):
+        self.change_next("/anchor review " + FEATURE, "/anchor retro " + FEATURE)
+        self.verify(True)
+
+    def test_bare_next_can_become_pr_with_feature_folder(self):
+        self.change_next("/anchor review", "/anchor pr " + FEATURE)
+        self.verify(True)
+
+    def test_bare_next_can_become_bare_retro(self):
+        self.change_next("/anchor review", "/anchor retro")
+        self.verify(True)
+
+    def test_next_with_free_text_is_refused_by_name(self):
+        self.assert_next_refused("/anchor review " + FEATURE, "/anchor retro, after the user merges")
+
+    def test_next_with_other_feature_folder_is_refused_by_name(self):
+        self.assert_next_refused("/anchor review " + FEATURE, "/anchor retro specs/005-other")
+
+    def test_reviewed_next_with_other_feature_folder_is_refused_by_name(self):
+        self.assert_next_refused("/anchor review specs/005-other", "/anchor pr")
+
+    def test_next_with_malformed_folder_is_refused_by_name(self):
+        self.assert_next_refused("/anchor review " + FEATURE, "/anchor retro specs/001")
+
+    def test_next_changed_to_literal_accepted_is_refused_by_name(self):
+        self.assert_next_refused("/anchor review " + FEATURE, "ACCEPTED")
+
+    def test_next_changed_from_literal_accepted_is_refused_by_name(self):
+        self.assert_next_refused("ACCEPTED", "/anchor pr")
+
+    def test_unchanged_next_with_other_feature_folder_is_accepted(self):
+        p = self.repo / "CLAUDE.md"
+        p.write_text("## Current work\n- Task: T1\n- Next: /anchor review specs/005-other\n")
+        self.base = commit(self.repo)
+        self.record()
+        p.write_text(p.read_text().replace("- Task: T1", "- Task: none"))
+        commit(self.repo)
+        self.verify(True)
+
     def test_revised_criterion_requires_review(self):
         self.record()
         (self.feature / "spec.md").write_text("Status: approved\nAC1: new behavior\n")

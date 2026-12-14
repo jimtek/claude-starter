@@ -106,15 +106,19 @@ def check_delta(repo, reviewed, feature=None, additions=None):
         old, new = blobs
         if path == "CLAUDE.md":
             # Only compare progress inside the existing Current work section.
-            def mask(text):
+            def mask(text, next_line=rf"- Next: /anchor (?:review|pr|retro)(?: {re.escape(feature)})?"):
                 before, header, rest = text.partition("\n## Current work\n")
                 if text.startswith("## Current work\n"):
                     before, header, rest = "", "## Current work\n", text[len("## Current work\n"):]
                 section, following, tail = rest.partition("\n## ")
-                section = re.sub(r"(?m)^- Next: /anchor (?:review|pr|retro)$", "- Next:", section)
                 section = re.sub(r"(?m)^- Task: (?:none|T[1-9]\d*)$", "- Task:", section)
-                return before + header + section + following + tail
+                # None is not text, so no line in CLAUDE.md can equal a hidden Next line.
+                lines = [None if re.fullmatch(next_line, line) else line for line in section.split("\n")]
+                return before, header, lines, following, tail
             if mask(old) != mask(new):
+                # Equal once every Next line is hidden: the Next line alone caused the difference.
+                if mask(old, "- Next:.*") == mask(new, "- Next:.*"):
+                    raise ValueError('the "Next:" line in Current work changed since review')
                 raise ValueError("project instructions changed since review")
         else:
             prefix, prior, tail = split_reviews(old)

@@ -21,8 +21,11 @@ class Stop(Exception):
     """A reason to stop. The message goes to the user."""
 
 
+GIT = "git"
+
+
 def git(*args):
-    run = subprocess.run(["git", *args], capture_output=True)
+    run = subprocess.run([GIT, *args], capture_output=True)
     return run.returncode, run.stdout, run.stderr.decode().strip()
 
 
@@ -276,9 +279,17 @@ def main(argv=None):
         action.add_argument("--git-policy", type=Path)
         action.add_argument("--expected-head")
     args = parser.parse_args(argv)
-    if args.git_policy:
-        raise NotImplementedError("trusted Git operations")
+    global GIT
     try:
+        if args.git_policy or args.expected_head:
+            policy = args.git_policy
+            if (not policy or not policy.is_absolute() or not policy.is_file()
+                    or Path.cwd() in policy.resolve().parents or not os.access(policy, os.X_OK)):
+                raise Stop("Restore trusted Git policy outside the checkout and retry.")
+            GIT = str(policy.resolve())
+            code, revision, error = git("rev-parse", "HEAD")
+            if code or revision.decode().strip() != args.expected_head:
+                raise Stop("The head changed. Check the inputs again before retrying.")
         code, out, error = git("rev-parse", "--show-toplevel")
         if code:
             raise Stop(f"Not in a Git repo: {error}")
@@ -287,7 +298,7 @@ def main(argv=None):
             print(json.dumps(merge(args.base_sha, args.next)))
             return 0
         print(json.dumps(check(args.base, args.remote, args.current_work)))
-    except Stop as stop:
+    except (Stop, OSError) as stop:
         print(f"merge_check: {stop}", file=sys.stderr)
         return 1
     return 0

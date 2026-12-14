@@ -29,8 +29,11 @@ def criterion_ids(text):
     return frozenset() if text == "none" else frozenset(text.split(", "))
 
 
+GIT = "git"
+
+
 def git(repo, *args):
-    return subprocess.check_output(["git", "-C", repo, *args])
+    return subprocess.check_output([GIT, "-C", repo, *args])
 
 
 def head(repo):
@@ -64,12 +67,12 @@ def snapshot(project, team, target):
         dest = target / "tree" / repo.relative_to(base)
         dest.parent.mkdir(parents=True, exist_ok=True)
         revision = head(repo)
-        subprocess.run(["git", "clone", "-q", "--no-checkout", "--no-local", "--", repo, dest], check=True)
+        subprocess.run([GIT, "clone", "-q", "--no-checkout", "--no-local", "--", repo, dest], check=True)
         git(dest, "fetch", "-q", "--no-tags", "origin", revision)
         git(dest, "checkout", "-q", "--detach", revision)
         git(dest, "remote", "remove", "origin")
         # A clone doesn't copy this setting, and check-starter.sh needs it.
-        hooks = subprocess.run(["git", "-C", repo, "config", "--local", "core.hooksPath"],
+        hooks = subprocess.run([GIT, "-C", repo, "config", "--local", "core.hooksPath"],
                                capture_output=True, text=True)
         if hooks.returncode == 0:
             git(dest, "config", "core.hooksPath", hooks.stdout.strip())
@@ -478,7 +481,7 @@ def verify(project, team, feature, *, worker=None, evidence=None):
         check_delta(team, code)
     check_delta(project, companion or code, feature, additions)
     if worker is None:
-        # Legacy local diagnostics. Only the pinned command can authorize publication.
+        # Legacy local diagnostics. Only protected host verification authorizes publication.
         subprocess.run(["scripts/run-checks.sh"], cwd=project, check=True)
     else:
         checked = isolated_checks(project, team, "verify", worker)
@@ -541,6 +544,7 @@ def isolated_checks(project, team, operation, worker):
 
 PIN_PROTOCOL = 1
 EVIDENCE_PROTOCOL = 1
+GIT_POLICY_PROTOCOL = 1
 WORKFLOW_FILES = (
     "scripts/pr_candidate.py", "scripts/merge_check.py", "docs/workflow.md",
     ".claude/skills/anchor/actions/pr.md", ".claude/skills/anchor/actions/review.md",
@@ -581,6 +585,10 @@ def pinned(project, team, args):
     script = files["scripts/pr_candidate.py"]
     if f"PIN_PROTOCOL = {PIN_PROTOCOL}".encode() not in script.splitlines():
         raise ValueError("incompatible pin: retry with a trusted revision supporting isolated verification")
+    if args.command == "protected":
+        if (not authenticated or not outside(Path(GIT))
+                or b"GIT_POLICY_PROTOCOL = 1" not in script.splitlines()):
+            raise ValueError("restore trusted Git policy, independent evidence and compatible pin")
     if authenticated and b"EVIDENCE_PROTOCOL = 1" not in script.splitlines():
         raise ValueError("incompatible evidence pin: restore a compatible trusted pin and retry")
     if args.action == "prepare":
@@ -609,6 +617,8 @@ def pinned(project, team, args):
         if not outside(verifier):
             raise ValueError("retry with a private temporary directory outside the candidate")
         verifier.write_bytes(script)
+        if args.command == "protected":
+            command[:0] = ["--host-git", GIT]
         result = subprocess.run([sys.executable, "-I", "-S", verifier, *command], cwd=project)
         if result.returncode:
             raise ValueError("pinned command failed: correct the reported problem and retry")
@@ -616,6 +626,8 @@ def pinned(project, team, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    global GIT
+    parser.add_argument("--host-git", type=Path)
     cmd = parser.add_subparsers(dest="command", required=True)
     cmd.add_parser("snapshot").add_argument("directory", type=Path)
     cmd.add_parser("verify").add_argument("feature")
@@ -641,9 +653,13 @@ def main():
     trusted.add_argument("action", choices=("prepare", "sources", "snapshot", "next-round", "verify", "isolated-checks"))
     trusted.add_argument("argument")
     args = parser.parse_args()
-    if args.command == "protected":
-        raise NotImplementedError("trusted Git operations")
-    if args.command == "pinned":
+    if args.command == "protected" or args.host_git:
+        policy = args.git_policy if args.command == "protected" else args.host_git
+        if (not policy or not policy.is_absolute() or not policy.is_file()
+                or Path.cwd() in policy.resolve().parents or not os.access(policy, os.X_OK)):
+            raise ValueError("restore trusted Git policy outside the candidate and retry")
+        GIT = str(policy.resolve())
+    if args.command in ("pinned", "protected"):
         # Ignore repository selection, replacement objects and config inherited from the caller.
         for name in list(os.environ):
             if name.startswith("GIT_"):
@@ -658,7 +674,7 @@ def main():
         print(next_round(git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()))
         return
     team = team_repo(project)
-    if args.command == "pinned":
+    if args.command in ("pinned", "protected"):
         pinned(project, team, args)
     elif args.command == "verify-isolated":
         verify(project, team, args.feature, worker=args.worker, evidence=Evidence.load(args))

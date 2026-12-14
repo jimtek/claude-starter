@@ -506,6 +506,8 @@ def pinned(project, team, args):
     if not args.source or not args.source.is_absolute() or not outside(args.source.resolve()):
         raise ValueError("retry with an absolute trusted source outside both repositories")
     source = args.source.resolve()
+    if args.identity or args.evidence:
+        raise NotImplementedError("authenticated review sources")
     pin = args.pin or ""
     if not re.fullmatch(HASH, pin):
         raise ValueError("missing or invalid pin: retry with the full trusted commit ID")
@@ -568,6 +570,8 @@ def main():
     isolated.add_argument("--worker", type=Path, required=True)
     trusted = cmd.add_parser("pinned")
     trusted.add_argument("--source", type=Path)
+    trusted.add_argument("--identity")
+    trusted.add_argument("--evidence", type=Path)
     trusted.add_argument("--pin")
     trusted.add_argument("--worker", type=Path)
     trusted.add_argument("action", choices=("prepare", "snapshot", "next-round", "verify", "isolated-checks"))

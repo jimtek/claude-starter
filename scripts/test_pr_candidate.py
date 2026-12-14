@@ -637,6 +637,41 @@ class CandidateTests(unittest.TestCase):
                 self.finding_entry(code, 6, complete, proof="all export results")
                 self.verify(True)
 
+    def test_older_entry_with_unmet_criteria_requires_full_review(self):
+        """AC5, AC7: no focused review builds on an older entry with unmet criteria."""
+        complete = "AC1, AC2, AC3, AC5"
+        export = "[AC2]: Export fails"
+        notes = "[none]: Release notes missing"
+        # (older findings, unmet, accepted, focused scope, resolutions, refused)
+        cases = {
+            "unmet with [none], accepted": ((export, notes), 1, (2,), "AC2",
+                                            ("I1 [AC2]: export passed",), True),
+            "unmet with [none], undecided": ((export, notes), 1, (), "AC2",
+                                             ("I1 [AC2]: export passed", "I2 [none]: notes added"), True),
+            "grouped unmet": (("[AC3, AC5]: Missing both export checks",), 2, (), "AC3, AC5",
+                              ("I1 [AC3, AC5]: both export checks passed",), True),
+            "no unmet": (("[AC2]: Export uses local time",), 0, (), "AC2",
+                         ("I1 [AC2]: export uses UTC",), False),
+            "nothing to fix": ((), 0, (), "AC2", (), False),
+        }
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                findings, unmet, accepted, scope, resolved, refused = cases[case]
+                base = self.finding_entry(code, 4, None, findings=findings, unmet=unmet, accepted=accepted)
+                if not findings:
+                    # A clean older entry can still be the reviewed candidate.
+                    self.verify(True)
+                (self.repo / "result").write_text("Export passed\n")
+                commit(self.repo)
+                self.finding_entry(code, 5, scope, base, proof="result resolves round 4",
+                                   resolved=resolved)
+                if refused:
+                    error = self.verify(False).stderr
+                    for detail in ("entry 1", "require a full review"):
+                        self.assertIn(detail, error)
+                    self.finding_entry(code, 6, complete, proof="all export results")
+                self.verify(True)
+
     def test_focused_review_resolves_blocker_without_criteria(self):
         """AC5: reviewed proof resolves a blocker that affects no criterion."""
         full = "AC1, AC2, AC3, AC5"

@@ -632,10 +632,9 @@ class CandidateTests(unittest.TestCase):
                 scope = "AC3" if case == "partial" else "AC3, AC5"
                 self.finding_entry(code, 5, scope, base, proof="result resolves round 4 I1",
                                    resolved=("I1 [AC3, AC5]: both export checks passed",))
-                if case != "resolved":
-                    reason = {"partial": "AC5", "waiver": "accept", "ambiguous": "full review"}
-                    self.assertIn(reason[case], self.verify(False).stderr)
-                    self.finding_entry(code, 6, complete, proof="all export results")
+                # An older entry with unmet criteria never supports a focused review.
+                self.assertIn("require a full review", self.verify(False).stderr)
+                self.finding_entry(code, 6, complete, proof="all export results")
                 self.verify(True)
 
     def test_focused_review_resolves_blocker_without_criteria(self):

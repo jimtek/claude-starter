@@ -21,6 +21,11 @@ FINDING = re.compile(rf"  - ([IPDN])([1-9]\d*) \[({CRITERIA})\]: (\S.*)")
 RESOLUTION = re.compile(rf"  - Resolved (I[1-9]\d*) \[({CRITERIA})\]: (\S.*)")
 
 
+def criterion_ids(text):
+    """The saved word "none" means a finding affects no criterion."""
+    return frozenset() if text == "none" else frozenset(text.split(", "))
+
+
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args])
 
@@ -163,7 +168,7 @@ def check_entry(record, lines, latest, defined, successor_tasks, position):
                 raise ValueError(f"entry {position - 1} {key}: duplicate resolution")
             if len(set(ids)) != len(ids):
                 raise ValueError(f"entry {position - 1} {key}: duplicate resolution criteria")
-            resolutions[key] = frozenset(ids)
+            resolutions[key] = criterion_ids(match[2])
             start += 1
     seen = dict.fromkeys(expected, 0)
     while start < len(lines) and lines[start].startswith("  - "):
@@ -172,8 +177,7 @@ def check_entry(record, lines, latest, defined, successor_tasks, position):
             raise ValueError("invalid finding details")
         if detail[1] == "I":
             key = "I" + detail[2]
-            criteria = frozenset(detail[3].split(", "))
-            findings[key] = Finding(criteria, detail[4], key in blockers)
+            findings[key] = Finding(criterion_ids(detail[3]), detail[4], key in blockers)
         seen[detail[1]] += 1
         start += 1
     if (not legacy or any(seen.values())) and seen != expected:
@@ -248,7 +252,7 @@ def check_successor(position, findings, scope, successor, resolutions):
             raise ValueError(f"{context}: missing resolution, require a full review")
         if resolutions[key] != finding.criteria:
             raise ValueError(f"{context}: resolution criteria changed")
-        missing = finding.criteria - scope - {"none"}
+        missing = finding.criteria - scope
         if missing:
             raise ValueError(f"{context}: missing " + ", ".join(sorted(missing)))
 

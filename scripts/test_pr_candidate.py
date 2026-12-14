@@ -288,6 +288,151 @@ class CandidateTests(unittest.TestCase):
         self.scoped_review(blockers="I2", finding="Regression in demo")
         self.assertIn("invalid blocker", self.verify(False).stderr)
 
+    def accelerate(self):
+        (self.feature / "spec.md").write_text("Status: approved\nBrief path: Accelerated\n\n## Problem\n")
+        self.base = commit(self.repo)
+
+    def follow_up(self, previous, number=2, code=None, entry=None, linked_round=None):
+        project = git(self.repo, "rev-parse", "HEAD")
+        revision = f"{code}, companion {project}" if code else project
+        lines = (f"- 2026-12-09, focused review, round {number}, at {revision}, clean: nothing to fix\n"
+                 "  - Scope: AC1 | Reason: new proof | Proof: demo result | Blockers: none\n"
+                 f"  - Previous: entry {entry or number-1}, round {linked_round or number-1}, at {previous}\n")
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", lines + "## Later"))
+        commit(self.repo)
+        return revision
+
+    def test_standard_path_requires_full_review(self):
+        (self.feature / "spec.md").write_text("Status: approved\n## Example\nBrief path: Accelerated\n")
+        self.base = commit(self.repo)
+        self.scoped_review()
+        self.follow_up(self.base)
+        self.assertIn("Accelerated", self.verify(False).stderr)
+
+    def test_verifiable_older_base_supports_follow_up(self):
+        self.accelerate()
+        self.record()
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        self.record()
+        self.follow_up(self.base, entry=2)
+        self.verify(True)
+
+    def test_linked_reviews_cover_candidate(self):
+        self.accelerate()
+        self.scoped_review(blockers="I1", finding="Missing demo result")
+        (self.repo / "result").write_text("passed\n")
+        commit(self.repo)
+        second = self.follow_up(self.base)
+        (self.repo / "app").write_text("fixed\n")
+        commit(self.repo)
+        self.follow_up(second, number=3)
+        self.verify(True)
+        (self.repo / "app").write_text("unreviewed\n")
+        commit(self.repo)
+        self.assertIn("changed since review: app", self.verify(False).stderr)
+
+    def test_focused_review_needs_full_base(self):
+        self.accelerate()
+        self.follow_up(self.base)
+        self.assertIn("full base", self.verify(False).stderr)
+
+    def test_focused_review_cannot_skip_round(self):
+        self.accelerate()
+        self.scoped_review()
+        self.follow_up(self.base, number=3, entry=1, linked_round=1)
+        self.assertIn("round gap", self.verify(False).stderr)
+
+    def test_wrong_entry_blocks_until_fresh_full_review(self):
+        self.accelerate()
+        self.scoped_review()
+        self.follow_up(self.base, entry=2)
+        self.assertIn("previous entry", self.verify(False).stderr)
+        revision = git(self.repo, "rev-parse", "HEAD")
+        full = (f"- 2026-12-10, full review, round 3, at {revision}, clean: nothing to fix\n"
+                "  - Scope: AC1 | Reason: new base | Proof: demo test | Blockers: none\n")
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", full + "## Later"))
+        commit(self.repo)
+        self.verify(True)
+
+    def test_missing_prior_scope_blocks_reuse(self):
+        self.accelerate()
+        self.scoped_review(detail="")
+        self.follow_up(self.base)
+        self.assertIn("scope", self.verify(False).stderr)
+
+    def test_rewritten_proof_between_rounds_blocks_reuse(self):
+        self.accelerate()
+        self.scoped_review()
+        self.tasks.write_text(self.tasks.read_text().replace("Proof: demo test", "Proof: different test"))
+        commit(self.repo)
+        self.follow_up(self.base)
+        self.assertIn("review evidence changed", self.verify(False).stderr)
+
+    def test_focused_candidate_runs_required_checks(self):
+        self.check.write_text("#!/bin/sh\nexit 1\n")
+        self.accelerate()
+        self.scoped_review()
+        self.follow_up(self.base)
+        self.assertIn("run-checks.sh", self.verify(False).stderr)
+
+    def companion_base(self):
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        code = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        self.accelerate()
+        companion = self.base
+        self.base = code
+        self.record(companion=", companion " + companion)
+        (self.repo / "result").write_text("passed\n")
+        commit(self.repo)
+        return team, code, companion
+
+    def test_same_code_with_new_companion_proof(self):
+        team, code, companion = self.companion_base()
+        self.follow_up(f"{code}, companion {companion}", code=code)
+        self.assertIn(code, self.verify(True).stdout)
+        (team / "app").write_text("unreviewed\n")
+        commit(team)
+        self.assertIn("changed since review: app", self.verify(False).stderr)
+
+    def test_companion_change_after_focused_review_blocks(self):
+        _, code, companion = self.companion_base()
+        self.follow_up(f"{code}, companion {companion}", code=code)
+        (self.repo / "result").write_text("changed\n")
+        commit(self.repo)
+        self.assertIn("changed since review: result", self.verify(False).stderr)
+
+    def test_link_must_match_prior_companion_revision(self):
+        _, code, _ = self.companion_base()
+        wrong = git(self.repo, "rev-parse", "HEAD")
+        self.follow_up(f"{code}, companion {wrong}", code=code)
+        self.assertIn("previous entry", self.verify(False).stderr)
+
+    def test_unrelated_team_history_blocks_reuse(self):
+        team, code, companion = self.companion_base()
+        git(team, "checkout", "-q", "--orphan", "replacement")
+        (team / "app").write_text("different\n")
+        replacement = commit(team)
+        self.follow_up(f"{code}, companion {companion}", code=replacement)
+        self.assertIn("ancestor", self.verify(False).stderr)
+
+    def test_follow_up_cannot_skip_intervening_final(self):
+        self.accelerate()
+        self.scoped_review()
+        second = self.follow_up(self.base)
+        self.follow_up(second, number=3, entry=1)
+        self.assertIn("previous entry", self.verify(False).stderr)
+
+    def test_missing_middle_link_blocks_latest_review(self):
+        self.accelerate()
+        self.scoped_review()
+        second = self.follow_up(self.base, entry=2)
+        self.follow_up(second, number=3)
+        self.assertIn("previous entry", self.verify(False).stderr)
+
     def test_repeated_legacy_rounds_survive_a_new_review(self):
         self.record()
         self.base = self.record()

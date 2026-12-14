@@ -22,7 +22,13 @@ this action asks for approval or directs a stop for review of a draft or tests.
    If the plan and tasks are approved and an unfinished task already covers
    this finding, name its exact build command and stop. Otherwise continue.
    For a finding, also:
-   - For a review finding, add the actual review line under "Reviews" if missing.
+   - Match a review finding to its dated entry and ID. If a label repeats,
+     use the code and companion hashes or entry position. Ask if ambiguous.
+     If the entry is missing, follow the save retry in review.md first.
+     Preserve the original entry and decisions. For an older summary, get
+     missing details from the report. Never guess. Link the new task to the
+     round, revisions, ID, affected criteria and expected proof. Name the
+     task progress commit as the place to find the result.
      A diagnosis supplies reproduction evidence. Keep it with the task.
    - Search for every other place with the same problem, such as each similar
      action, and list them. One task fixes and tests them all.
@@ -30,8 +36,8 @@ this action asks for approval or directs a stop for review of a draft or tests.
      important findings, don't add more separate fixes. Tell me what the findings so far have in common,
      propose one change of approach and stop. Once I agree to it, plan that
      change as the finding. Also offer to accept the findings as known limits.
-     If I accept, record the decision under the review's line in tasks.md and
-     stop.
+     If I accept, record each decision after the finding details in tasks.md
+     using the format in pr.md. Never accept an unmet criterion. Stop.
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the
    code involved.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the

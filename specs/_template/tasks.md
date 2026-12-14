@@ -12,7 +12,9 @@ Each task's implementation is one small commit that can be reverted on its own.
 - Done: no
 
 ## Reviews
-The review action appends its result here. Keep earlier review lines intact.
+Keep each dated result, its finding details and user decisions together.
+Link a fix task to the round, revision, finding ID and affected criteria.
+Find the resolution and proof in the commit that marks the task done.
 
 ## Later
 Ideas noted but not planned.

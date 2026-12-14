@@ -204,6 +204,60 @@ class CandidateTests(unittest.TestCase):
         commit(self.repo)
         self.assertIn("each important finding", self.verify(False).stderr)
 
+    def test_final_round_follows_the_feature_across_verification_and_interim_reviews(self):
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        self.base = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        first = commit(self.repo)
+        self.record(companion=", companion " + first, summary=(
+            "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"
+            "  - I1 [AC1, AC2, AC3, AC4]: Missing four interviews"))
+        self.tasks.write_text(self.tasks.read_text().replace(
+            "## Reviews", "## T2: Verify round 1 I1\n- Done: yes\n\n## Reviews"))
+        self.record(scope="T2", marker="")
+        other = "specs/002-other"
+        (self.repo / other).mkdir()
+        (self.repo / other / "tasks.md").write_text("## Reviews\n")
+        second = commit(self.repo)
+        for feature, expected in ((FEATURE, "2"), (other, "1")):
+            result = self.invoke("next-round", feature)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), expected)
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", (
+            f"- 2026-12-09, all tasks, round 2, at {self.base}, companion {second}, clean: nothing to fix\n## Later")))
+        commit(self.repo)
+        self.verify(True)
+        self.assertEqual(self.invoke("next-round", FEATURE).stdout.strip(), "3")
+
+    def test_repeated_legacy_rounds_survive_a_new_review(self):
+        self.record()
+        self.base = self.record()
+        self.assertEqual(self.invoke("next-round", FEATURE).stdout.strip(), "2")
+        self.record()
+        self.verify(True)
+
+    def test_saved_findings_are_distinct_from_user_acceptance(self):
+        self.record(summary=(
+            "0 unmet, 1 important, 1 pre-existing, 1 diagram, 1 nit\n"
+            "  - I1 [AC1]: Missing error message\n"
+            "  - P1 [none]: Earlier empty label\n"
+            "  - D1 [AC1]: Old reply in diagram\n"
+            "  - N1 [none]: Spelling"))
+        self.assertIn("each important finding", self.verify(False).stderr)
+        self.tasks.write_text(self.tasks.read_text().replace(
+            "## Later", f"- Accepted {self.base} round 1 I1: user accepts the missing message\n## Later"))
+        commit(self.repo)
+        self.verify(True)
+
+    def test_finding_details_must_match_the_summary(self):
+        self.record(summary=(
+            "0 unmet, 0 important, 0 pre-existing, 0 diagram, 1 nit\n"
+            "  - N2 [none]: Unexpected number"))
+        self.assertIn("finding details", self.verify(False).stderr)
+
     def test_changed_test_requires_review(self):
         self.record()
         (self.repo / "test_demo.py").write_text("def test_demo(): pass\n")

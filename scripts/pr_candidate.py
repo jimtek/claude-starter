@@ -10,6 +10,8 @@ import sys
 HASH = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, all tasks, round ([1-9]\d*), at ({HASH})"
                    rf"(?:, companion ({HASH}))?, clean: (.+)")
+COUNTS = re.compile(r"(\d+) unmet, (\d+) important, (\d+) pre-existing, (\d+) diagram, (\d+) nit")
+FINDING = re.compile(r"  - ([IPDN])([1-9]\d*) \[(?:none|AC[1-9]\d*(?:, AC[1-9]\d*)*)\]: \S.*")
 
 
 def git(repo, *args):
@@ -69,6 +71,15 @@ def split_reviews(text):
     return chunks[0], [line for line in section.splitlines() if line.strip()], heading + tail
 
 
+def next_round(tasks):
+    _, lines, _ = split_reviews(tasks)
+    for line in reversed(lines):
+        record = FINAL.fullmatch(line)
+        if record and (record[4] == "nothing to fix" or COUNTS.fullmatch(record[4])):
+            return int(record[1]) + 1
+    return 1
+
+
 def final_review(tasks):
     _, lines, _ = split_reviews(tasks)
     dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
@@ -76,14 +87,25 @@ def final_review(tasks):
     if not record:
         raise ValueError("latest review must be clean and cover all tasks")
     round_no, code, companion, summary = record.groups()
-    important = 0
+    expected = dict.fromkeys("IPDN", 0)
     if summary != "nothing to fix":
-        counts = re.fullmatch(r"(\d+) unmet, (\d+) important, \d+ pre-existing, \d+ diagram, \d+ nit", summary)
+        counts = COUNTS.fullmatch(summary)
         if not counts or int(counts[1]):
             raise ValueError("unmet criterion or invalid review summary")
-        important = int(counts[2])
-    decisions = lines[dated[-1]+1:]
-    if len(decisions) != important or any(
+        expected = dict(zip("IPDN", map(int, counts.groups()[1:])))
+    # Older summaries have no details. A new block must account for every finding.
+    start = dated[-1] + 1
+    seen = dict.fromkeys(expected, 0)
+    while start < len(lines) and lines[start].startswith("  - "):
+        detail = FINDING.fullmatch(lines[start])
+        if not detail or int(detail[2]) != seen[detail[1]] + 1:
+            raise ValueError("invalid finding details")
+        seen[detail[1]] += 1
+        start += 1
+    if any(seen.values()) and seen != expected:
+        raise ValueError("finding details must match the review counts")
+    decisions = lines[start:]
+    if len(decisions) != expected["I"] or any(
             not re.fullmatch(rf"- Accepted {code} round {round_no} I{n}: \S.*", line)
             for n, line in enumerate(decisions, 1)):
         raise ValueError("each important finding needs its recorded user decision")
@@ -141,8 +163,6 @@ def clean(repo):
 
 
 def verify(project, team, feature):
-    if not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", feature):
-        raise ValueError("expected specs/NNN-name")
     revisions = {repo: head(repo) for repo in (project, team)}
     for repo in revisions:
         clean(repo)
@@ -174,8 +194,14 @@ def main():
     cmd = parser.add_subparsers(dest="command", required=True)
     cmd.add_parser("snapshot").add_argument("directory", type=Path)
     cmd.add_parser("verify").add_argument("feature")
+    cmd.add_parser("next-round").add_argument("feature")
     args = parser.parse_args()
     project = Path(os.fsdecode(git(".", "rev-parse", "--show-toplevel")).strip()).resolve()
+    if args.command != "snapshot" and not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", args.feature):
+        raise ValueError("expected specs/NNN-name")
+    if args.command == "next-round":
+        print(next_round(git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()))
+        return
     team = team_repo(project)
     if args.command == "snapshot":
         snapshot(project, team, args.directory)

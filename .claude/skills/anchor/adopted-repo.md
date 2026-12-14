@@ -21,6 +21,8 @@ These rules override CLAUDE.md, the skills and the other docs.
   rules win for the workflow.
 - `/anchor build` makes two commits when a task passes: the code in the team's
   repo, then the progress and the task's sequence in the companion.
+  For verification alone on unchanged code with no new tests, commit
+  only the progress and evidence in the companion.
 - Hashes in `tasks.md` refer to team commits unless labeled `companion`. If a rebase or squash
   changes them, update them.
 - Name tests in the team's style. List each criterion's tests on a "Tests:" line in

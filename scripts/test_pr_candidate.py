@@ -140,6 +140,49 @@ class CandidateTests(unittest.TestCase):
                                "--worker", str(self.simulated_worker("pass")), action, FEATURE],
                               cwd=self.repo, text=True, capture_output=True)
 
+    def test_sources_after_interim_reviews(self):
+        """AC2: authenticate final positions independently of interim reports."""
+        self.trusted_source()
+        for code, scope in self.finding_histories((None, "AC1, AC2, AC3, AC5")):
+            with self.subTest(team=bool(code), scope=scope):
+                base = self.finding_entry(code, 1, scope)
+                events = [self.report_event()]
+                for number in (1, 2):
+                    self.record(scope="T2-T3", marker="", summary="1 nit")
+                    self.record(scope="T4", marker="")
+                    self.assertEqual(self.invoke("next-round", FEATURE).stdout.strip(), str(number + 1))
+                    run = self.authenticated(events, action="sources")
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertIn("unverified report", self.authenticated(events[1:], action="sources").stderr)
+                    self.assertIn("latest review", self.authenticated(events).stderr)
+                    if number == 1:
+                        self.finding_entry(code, 2, "AC1", base)
+                        # Two interim headers separate the two final reports.
+                        events.append(dict(self.report_event(4), position=2))
+                        verified = self.authenticated(events)
+                        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_interim_history_keeps_publication_strict(self):
+        """AC5, AC7: never skip a damaged final or publish after an interim."""
+        self.trusted_source()
+        for code, marker in self.finding_histories(("full review", "focused review", "all tasks")):
+            with self.subTest(team=bool(code), marker=marker):
+                self.record(scope="T1", marker="")
+                self.assertNotEqual(self.authenticated([], action="sources").returncode, 0)
+                self.finding_entry(code, 1, "AC1, AC2, AC3, AC5")
+                event = dict(self.report_event(2), position=1)
+                self.record(scope="T2", marker="")
+                self.assertIn("latest review", self.authenticated([event]).stderr)
+                run = self.authenticated([event], action="sources")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.record(scope=marker, marker="")
+                self.record(scope="T3", marker="")
+                self.assertNotEqual(self.authenticated([event], action="sources").returncode, 0)
+                self.finding_entry(code, 2, "AC1, AC2, AC3, AC5")
+                fresh = dict(self.report_event(6), position=3)
+                result = self.authenticated([fresh])
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_verified_legacy_base_and_fresh_fallback(self):
         self.trusted_source()
         self.accelerate()

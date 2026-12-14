@@ -288,8 +288,23 @@ class Evidence:
         key = dict(identity=self.identity, feature=feature, position=position)
         matches = [event for event in self.events
                    if all(event.get(k) == v for k, v in key.items())]
-        if len(matches) != 1 or matches[0].get("report") != digest or not matches[0].get("reviewer"):
+        if (len(matches) != 1 or matches[0].get("report") != digest
+                or not isinstance(matches[0].get("reviewer"), str) or not matches[0]["reviewer"].strip()):
             raise ValueError(f"entry {position}: unverified report, require a fresh full review")
+        # The report digest covers the finding text, its ID and the reviewed revisions.
+        decisions = matches[0].get("decisions", {})
+        record = FINAL.fullmatch(lines[0])
+        for line in lines[end:]:
+            if not line.startswith("- Accepted "):
+                continue
+            match = re.fullmatch(rf"- Accepted {record[3]} round {record['round']} (I[1-9]\d*): (\S.*)", line)
+            if not match:
+                raise ValueError(f"entry {position}: invalid decision, check the original report and retry")
+            finding, reason = match.groups()
+            decision = decisions.get(finding) if isinstance(decisions, dict) else None
+            if (not isinstance(decision, dict) or not isinstance(decision.get("user"), str)
+                    or not decision["user"].strip() or decision.get("reason") != reason):
+                raise ValueError(f"entry {position}: verify the user decision for {finding} before retrying")
 
 
 def final_review(project, team, feature, tasks, evidence=None, *, sources_only=False):

@@ -347,6 +347,77 @@ class CandidateTests(unittest.TestCase):
         commit(self.repo)
         return revision
 
+    def check_focused_chain(self, cases):
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        spec = self.feature / "spec.md"
+        self.accelerate()
+        initial = self.base
+        for code in (None, commit(team)):
+            for links, error, legacy in cases:
+                with self.subTest(companion=bool(code), links=links, legacy=legacy):
+                    git(self.repo, "checkout", "-q", "--detach", initial)
+                    if code:
+                        (self.repo / "docs").mkdir()
+                        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                        commit(self.repo)
+                    original = spec.read_text()
+                    previous = None
+                    reviews = list(links)
+                    if error:
+                        # A fresh full review must restore coverage after the refusal.
+                        has_ac2 = links[-1][0]
+                        reviews.append((has_ac2, "AC1, AC2" if has_ac2 else "AC1"))
+                    for number, (has_ac2, scope) in enumerate(reviews, 1):
+                        if number > len(links):
+                            self.assertIn(error, self.verify(False).stderr)
+                            previous = None
+                        criteria = original + ("- AC2: Export works.\n" if has_ac2 else "")
+                        if spec.read_text() != criteria:
+                            spec.write_text(criteria)
+                            if has_ac2 and "## T2:" not in self.tasks.read_text():
+                                self.tasks.write_text(self.tasks.read_text().replace(
+                                    "## Reviews", "## T2: Export\n- Done: yes\n\n## Reviews"))
+                            commit(self.repo)
+                        project = git(self.repo, "rev-parse", "HEAD")
+                        revision = f"{code}, companion {project}" if code else project
+                        kind = "focused review" if previous else "full review"
+                        if legacy and number == 1:
+                            kind = "all tasks"
+                        line = (f"- 2026-12-09, {kind}, round {number}, at {revision}, "
+                                "clean: nothing to fix\n")
+                        if kind != "all tasks":
+                            line += f"  - Scope: {scope} | Reason: demo | Proof: tests | Blockers: none\n"
+                        if previous:
+                            line += f"  - Previous: entry {number-1}, round {number-1}, at {previous}\n"
+                        self.tasks.write_text(self.tasks.read_text().replace("## Later", line + "## Later"))
+                        commit(self.repo)
+                        previous = revision
+                    self.verify(True)
+
+    def test_focused_scope_matches_reviewed_spec(self):
+        base = (False, "AC1")
+        unknown = (False, "AC99")
+        self.check_focused_chain([
+            ([base, unknown], "unknown AC99", False),
+            ([base, (False, "AC1, AC99")], "unknown AC99", False),
+            ([base, unknown, base], "unknown AC99", True),
+            ([base, base], None, True),
+        ])
+
+    def test_focused_chain_covers_new_criteria(self):
+        base = (False, "AC1")
+        missed = (True, "AC1")
+        covered = (True, "AC2")
+        self.check_focused_chain([
+            ([base, missed], "missing AC2", False),
+            ([base, missed, covered], "missing AC2", True),
+            ([base, covered, base, missed], "missing AC2", False),
+            ([base, covered, base, covered], None, False),
+            ([base, covered, missed], None, True),
+        ])
+
     def check_saved_evidence(self, code=None, companion=""):
         self.record(companion=companion, summary=(
             "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"

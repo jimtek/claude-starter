@@ -345,14 +345,32 @@ def final_review(project, team, feature, tasks):
 
 def check_delta(repo, reviewed, feature=None, additions=None):
     git(repo, "merge-base", "--is-ancestor", reviewed, "HEAD")
+    target = head(repo)
+    commits = git(repo, "rev-list", "--reverse", "--topo-order", "--parents",
+                  reviewed + ".." + target).decode().splitlines()
+    for line in commits:
+        commit, *parents = line.split()
+        if not parents:
+            raise ValueError(f"{repo} {commit}: unrelated root. Request a fresh review")
+        for parent in parents:
+            try:
+                check_changes(repo, parent, commit, feature, additions, reviewed)
+            except ValueError as error:
+                raise ValueError(f"{repo} {commit}: {error}. Request a fresh review") from error
+        if not feature:
+            raise ValueError(f"{repo} {commit}: team HEAD changed since review. Request a fresh review")
+    check_changes(repo, reviewed, target, feature, additions)
+
+
+def check_changes(repo, reviewed, target, feature, additions, base=None):
     paths = git(repo, "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
-                "--name-only", "-z", reviewed, "HEAD", "--").split(b"\0")
+                "--name-only", "-z", reviewed, target, "--").split(b"\0")
     for raw in filter(None, paths):
         path = os.fsdecode(raw)
         if not feature or path not in (feature + "/tasks.md", "CLAUDE.md"):
             raise ValueError("changed since review: " + path)
         blobs = []
-        for rev in (reviewed, "HEAD"):
+        for rev in (reviewed, target):
             if not git(repo, "ls-tree", rev, "--", path).startswith(b"100644 blob "):
                 raise ValueError("changed file type or mode: " + path)
             blobs.append(git(repo, "show", rev + ":" + path).decode())
@@ -375,9 +393,15 @@ def check_delta(repo, reviewed, feature=None, additions=None):
                 raise ValueError("project instructions changed since review")
         else:
             prefix, prior, tail = split_reviews(old)
-            if split_reviews(new) != (prefix, prior + additions, tail):
-                raise ValueError("task or prior review evidence changed since review")
-            check_history(repo, path, reviewed, "HEAD", prior, prior + additions)
+            new_prefix, saved, new_tail = split_reviews(new)
+            initial = prior
+            if base:
+                _, initial, _ = split_reviews(git(repo, "show", base + ":" + path).decode())
+            expected = initial + additions
+            if ((prefix, tail) != (new_prefix, new_tail) or saved[:len(prior)] != prior
+                    or saved != (expected[:len(saved)] if base else expected)):
+                raise ValueError("task or prior review evidence changed since review: " + path)
+
 
 
 def clean(repo):

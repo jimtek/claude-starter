@@ -482,6 +482,88 @@ class CandidateTests(unittest.TestCase):
             ("AC2", 1, "carry"),
         ])
 
+    def finding_histories(self, cases):
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        self.accelerate("- AC2: Export works.\n- AC3: Read results.\n- AC5: Verify results.\n")
+        for code in (None, commit(team)):
+            for case in cases:
+                git(self.repo, "checkout", "-q", "--detach", self.base)
+                if code:
+                    (self.repo / "docs").mkdir()
+                    (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                    commit(self.repo)
+                yield code, case
+
+    def finding_entry(self, code, number, scope, previous=None, findings=(), accepted=(),
+                      unmet=0, proof="export checks", position=1):
+        project = git(self.repo, "rev-parse", "HEAD")
+        revision = f"{code}, companion {project}" if code else project
+        kind = "focused review" if previous else "full review" if scope else "all tasks"
+        summary = (f"{unmet} unmet, {len(findings)} important, 0 pre-existing, 0 diagram, 0 nit"
+                   if findings else "nothing to fix")
+        lines = [f"- 2026-12-14, {kind}, round {number}, at {revision}, clean: {summary}"]
+        if scope:
+            lines.append(f"  - Scope: {scope} | Reason: export | Proof: {proof} | Blockers: none")
+        if previous:
+            lines.append(f"  - Previous: entry {position}, round {number-1}, at {previous}")
+        for index, finding in enumerate(findings, 1):
+            lines.append(f"  - I{index} {finding}")
+        for index in accepted:
+            lines.append(f"- Accepted {code or project} round {number} I{index}: limited release")
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", "\n".join(lines) + "\n## Later"))
+        commit(self.repo)
+        return revision
+
+    def test_focused_review_preserves_important_findings(self):
+        complete = "AC1, AC2, AC3, AC5"
+        limit = "[AC2]: Export supports text only"
+        other = "[AC2]: Export uses local time"
+        cases = ("drop", "middle", "partial decision", "reused ID", "accepted", "carry", "resolve")
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                findings = (limit, other) if case == "partial decision" else (limit,)
+                accepted = (1,) if case in ("partial decision", "accepted") else ()
+                first = self.finding_entry(code, 1, complete, findings=findings, accepted=accepted)
+                (self.repo / "result").write_text("AC1 passed\n")
+                commit(self.repo)
+                carry = (limit,) if case in ("carry", "resolve") else ()
+                if case == "reused ID":
+                    carry = (other,)
+                decision = (1,) if case in ("carry", "reused ID") else ()
+                second = self.finding_entry(code, 2, "AC1", first, carry, decision)
+                if case in ("middle", "resolve"):
+                    (self.repo / "result").write_text("AC2 export supports all formats\n")
+                    commit(self.repo)
+                    self.finding_entry(code, 3, "AC2", second, proof="result resolves I1", position=2)
+                if case in ("drop", "middle", "partial decision", "reused ID"):
+                    error = self.verify(False).stderr
+                    self.assertIn("important finding", error.lower())
+                    self.assertIn("I2" if case == "partial decision" else "I1", error)
+                    self.finding_entry(code, 4 if case == "middle" else 3, complete,
+                                       findings=findings, accepted=tuple(range(1, len(findings) + 1)))
+                self.verify(True)
+
+    def test_focused_review_resolves_legacy_findings(self):
+        complete = "AC1, AC2, AC3, AC5"
+        for code, case in self.finding_histories(("resolved", "partial", "waiver", "ambiguous")):
+            with self.subTest(companion=bool(code), case=case):
+                findings = ("[AC3, AC5]: Missing both export checks",)
+                if case == "ambiguous":
+                    findings = ("[none]: Missing both export checks",)
+                base = self.finding_entry(code, 4, None, findings=findings, unmet=2,
+                                          accepted=(1,) if case == "waiver" else ())
+                (self.repo / "result").write_text("AC3 and AC5 passed\n")
+                commit(self.repo)
+                scope = "AC3" if case == "partial" else "AC3, AC5"
+                self.finding_entry(code, 5, scope, base, proof="result resolves round 4 I1")
+                if case != "resolved":
+                    reason = {"partial": "AC5", "waiver": "accept", "ambiguous": "full review"}
+                    self.assertIn(reason[case], self.verify(False).stderr)
+                    self.finding_entry(code, 6, complete, proof="all export results")
+                self.verify(True)
+
     def check_saved_evidence(self, code=None, companion=""):
         self.record(companion=companion, summary=(
             "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"

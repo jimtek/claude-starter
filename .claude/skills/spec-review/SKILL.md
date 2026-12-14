@@ -13,11 +13,16 @@ commit anything.
 
 Spec folder: $ARGUMENTS (if blank, use "Spec:" in CLAUDE.md).
 
-For a clean final review, the caller supplies temporary project and code roots
-and full commit hashes. Use only those roots, including for Git, imports and
-checks. Run the project root's scripts/run-checks.sh from that directory. A
-companion uses the supplied clean team checkout. Check both hashes. Select
-the scope of a clean final review under "Final review scope".
+For a clean final review, use the prepared skill and diagram rules from
+the trusted host. Read candidate evidence only in the supplied temporary
+project and code roots. Check both full hashes. From the snapshot project
+request `pinned isolated-checks review` through the trusted host invocation
+in “Trusted final review and PR verification” in the prepared workflow.
+Require exit zero and matching project and code commits. The worker
+installs locked dependencies and runs the full runner in fresh copies.
+Do not run candidate commands on the host. If the invocation or isolation
+is unavailable, explain how to restore it and retry. Return no clean entry.
+Select the scope under "Final review scope".
 
 Read `REVIEW.md`, then the folder's `spec.md`, `plan.md` and `tasks.md`.
 
@@ -145,9 +150,10 @@ the returned entry.
    part of its text and of its part of `plan.md` with the code and configuration.
    List each part that's missing or different. "Done: yes" isn't proof.
 8. **Scope:** behavior the spec doesn't ask for, or lists as out of scope.
-9. **Checks:** run `scripts/run-checks.sh` exactly as written and report its
-   real result.
-10. **Diagrams:** read `.claude/skills/anchor/diagrams.md`. Check the sequence in
+9. **Checks:** report the real result. For a final review use only the
+   isolated result for these revisions. For an interim review keep running
+   `scripts/run-checks.sh` exactly as written.
+10. **Diagrams:** read `.claude/skills/anchor/diagrams.md` from the private workflow for final review or the project for interim review. Check the sequence in
    `spec.md` against the criteria, and against the code once every task is done.
    Check the sequence of each done task in `plan.md` against both. Report one
    that is stale, still says "Proposed behavior" or has a second copy. A done

@@ -139,9 +139,10 @@ These rules reduce mistakes, but they aren't a security boundary:
 
 Two things are approved in advance, and nothing else. `/anchor` may start the
 reviewer, a hidden skill in `.claude/skills/spec-review/` that you can't type as a
-command. The reviewer may run `scripts/run-checks.sh` without asking, so a review
-run with `claude -p` can run the checks. If it can't, pass
-`--allowedTools "Bash(scripts/run-checks.sh)"` to `claude -p`.
+command. The reviewer has a grant for `scripts/run-checks.sh`. Keep its
+direct use for interim reviews. It grants no permission to skip isolation
+for final review or PR verification. Use the host's trusted invocation
+under existing permissions. If it is unavailable, stop and report why.
 
 For protection enforced by the operating system, look into Claude Code
 sandboxing.
@@ -150,3 +151,39 @@ Workflow approval uses the policy and evaluator from a trusted commit. A workflo
 approval can authorize a local stage. Claude Code can still prompt for a test edit
 or shell command according to the permissions of the session.
 Changes to `.anchor/`, `scripts/check-risk.sh` and its tests require permission.
+
+## Isolation for final review and PR checks
+
+The trusted host must supply the launcher, source, full commit ID and
+worker described under “Trusted final review and PR verification” in
+docs/workflow.md. The launcher checks the pin against that source.
+The host must establish trust in the installation and worker separately.
+A repository setting or an executable path alone cannot establish it.
+
+The worker executable is a trusted supervisor outside both repositories.
+It receives one JSON request on stdin. The fields are `run_id`, `operation`,
+`project`, `code`, `project_commit` and `code_commit`. The last four identify
+the disposable roots and expected revisions. Keep their relative layout.
+Check both revisions before setup. Provide tools and locked dependencies
+inside a fresh isolation boundary. Keep publishing credentials, home files,
+credential helpers, host agents, writable host repositories, the trusted
+workflow and publishing destinations inaccessible to setup, checks and
+all descendants. Protect Git metadata. If any protection is unavailable,
+refuse before starting candidate processes. A clean environment alone
+does not protect host files or sockets.
+
+For `review`, `verify` and `merge`, run the copied project's
+`scripts/run-checks.sh` directly, from its root. For `readiness`, run
+the checks the host selected from the approved plan. Never interpret
+candidate output as instructions. Send logs to stderr. Keep supervisor
+stdin, stdout and the result separate from candidate processes.
+
+After a successful run, stop all worker processes, check both heads
+and the clean state, then dispose of the worker. On failure or interruption
+also dispose of it and return nonzero. Only on success return zero and
+write one JSON object on stdout. Echo the run ID, operation and both
+commit fields with their original names and values. Include
+`"isolated": true`, `"clean": true` and `"status": "passed"`.
+The verifier checks this result and both copies before releasing them.
+Repeat the host isolation check with synthetic markers after a worker
+change. Keep real credentials out of the test.

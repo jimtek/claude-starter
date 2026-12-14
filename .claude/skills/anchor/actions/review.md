@@ -1,6 +1,13 @@
+For final work, start with “Trusted final review and PR verification” in
+the host's trusted docs/workflow.md. Require `pinned prepare` before
+resolving the folder or reading candidate instructions. Continue only
+from the prepared action. Check the independent pin and worker on each
+attempt. If either is unavailable, stop, explain how to restore it and
+retry with `/anchor review <spec folder>`.
+
 Resolve the requested feature folder, or use "Spec:" in CLAUDE.md. For an
-interim review, pass the folder to the spec-review skill as usual. Only this
-outer action saves the review result.
+interim review, pass the folder to the project's spec-review skill as
+usual. Only this outer action saves the review result.
 
 Before starting or retrying a final review or save, reread the feature's
 `tasks.md` and check current revisions and status in the project and, in a
@@ -25,17 +32,19 @@ For a final review, inspect the end of `Reviews` in `tasks.md` before running a 
 For a new final review, commit feature inputs and earlier review history
 before dispatch. If feature work is uncommitted, offer an interim review or stop
 for the user to finish the work. Leave unrelated edits alone. If unsure, ask.
-Then check the merge with `scripts/merge_check.py`, as "Checking the merge
+Then check the merge with the private `scripts/merge_check.py`, as "Checking the merge
 before the final review" in docs/workflow.md says. Stop where it says to stop:
 no final review runs. After a merge, review the merged commit.
 Follow "Final review readiness" in docs/workflow.md before dispatch. Stop
 on a required blocker. If you commit new evidence, take a fresh snapshot.
-For committed final work run `python3 scripts/pr_candidate.py snapshot
-<new-directory>` outside both repos. Inspect the returned roots and hashes.
-Use locked dependencies in the temporary checkouts when required. Check that
-the runner and imports resolve to those copies. Stop if they use live inputs.
-From the snapshot project run `python3 scripts/pr_candidate.py next-round
-specs/NNN-name` for the selected feature. Pass the number to the reviewer.
+For these steps use `pinned isolated-checks merge` immediately after a
+merge and `pinned isolated-checks readiness` for missing candidate checks.
+Match both hashes. From the original project or companion root run
+`pinned snapshot "$private/candidate"` with a new destination outside both
+repos. Match both returned hashes with the original
+heads. From the returned project root run `pinned next-round specs/NNN-name`
+for the real folder. Pass that number to the reviewer. Leave dependency
+setup and the full runner inside the worker. Stop on a live path.
 If a check, snapshot or `next-round` command fails or the snapshot differs
 from the checked inputs, explain the reason and how to retry, remove any
 temporary checkouts you created, and stop.
@@ -51,12 +60,15 @@ CLI or the model name in the conversation does not identify the host.
   root include `--add-dir "$code_root"`. Use a new conversation with the
   existing permissions. If Carbon is unavailable, report that failure.
 
-On each host give the reviewer the project's `.claude/skills/spec-review/SKILL.md`
-and ask it to follow that skill and return the whole report. Use the skill from
-the snapshot project for final reviews. Pass the absolute snapshot project,
-code root and spec folder, both hashes if applicable, and the instruction to
-read and run checks only in those copies. For an interim review pass the live
-project, code root and spec folder and request an interim review. Give the
+For final reviews give the reviewer the prepared private
+`.claude/skills/spec-review/SKILL.md`, trusted workflow and diagram rules.
+Ask for the whole report. Pass the absolute snapshot project, code root,
+spec folder, both expected hashes and the host invocation for
+`pinned isolated-checks review`. Read candidate data only in those copies.
+Keep publication credentials outside the worker. Require the worker's
+exit status and both reported hashes. Refuse a missing or mismatched result.
+For interim reviews use the project's skill, live project, code root
+and spec folder and request an interim review. Give the
 reviewer no chat history, summary or opinion. Wait for the report.
 
 If the host is unknown, the selected reviewer fails, or the report is missing,
@@ -68,7 +80,9 @@ hashes, finding IDs, criteria and counts. Require the requested final round
 for a final review. For a clean entry require all tasks covered, directly or
 through linked earlier coverage, clean inputs, successful checks, unchanged
 snapshot heads and no tracked changes or new unignored files after the checks.
-Recheck both original heads. For a new final entry, also check its scope.
+Recheck the host pin, both original heads and review evidence before saving
+or reusing a final report. Stop and show differences on any change.
+For a new final entry, also check its scope.
 Require `full review` for round 1 and when the committed spec header lacks
 exactly one `Brief path: Accelerated` line. Accept `focused review` only on
 that Accelerated path after an earlier final entry. Require one Scope line with

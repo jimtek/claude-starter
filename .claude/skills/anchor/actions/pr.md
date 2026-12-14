@@ -1,5 +1,12 @@
-Feature: the arguments, or the current spec folder in CLAUDE.md. Open or update
-one PR. The user merges it. For the setup PR, follow setup.md.
+For the setup PR follow setup.md. For a feature PR start with “Trusted
+final review and PR verification” in the host's trusted docs/workflow.md.
+Require `pinned prepare` before resolving the folder or reading candidate
+files. Continue only from the prepared action, workflow and helpers.
+If the trusted source, pin or worker is unavailable, explain how to
+restore it and retry with `/anchor pr <spec folder>`. Do not publish.
+
+Feature: the arguments, or the current spec folder in CLAUDE.md. Open or
+update one PR. The user merges it.
 
 1. On every run, including after a lost reply, restart or duplicate request,
    reread `spec.md`, `plan.md`, `tasks.md` and `CLAUDE.md` and check current
@@ -79,30 +86,29 @@ one PR. The user merges it. For the setup PR, follow setup.md.
    be safely separated, stop and show the differences. If the commit fails,
    explain the reason and exact retry steps, and stop. In a companion commit
    bookkeeping in the companion only. Then check the merge with
-   `scripts/merge_check.py`, as "Checking the merge before the final review"
+   the private `scripts/merge_check.py`, as "Checking the merge before the final review"
    in docs/workflow.md says. Stop where it says to stop, with no push. For a
-   merge, add `--next "/anchor review"`. After a merge and passing checks,
+   merge, add `--next "/anchor review"`. Run `pinned isolated-checks merge`
+   on the merged candidate. After a merge and passing checks,
    name `/anchor review` and stop. Never push a merge that the final review
-   didn't cover. Capture the source branch's full SHA.
-   From the project or companion root run `python3 scripts/pr_candidate.py
-   snapshot <new-directory>` in a temporary location outside both repos.
-   Its JSON identifies the two checkouts and their full commits. Confirm the
-   code hash matches the candidate. Use the returned project checkout as cwd.
-   Install any required locked dependencies there according to the project's
-   instructions and existing permissions. Check the runner uses only these
-   temporary checkouts, including any absolute paths. Stop on a live path.
-   Run `python3 scripts/pr_candidate.py verify specs/NNN-name` with the real
-   folder. Require exit 0 before any push or PR creation or update. It checks
-   the review coverage, runs scripts/run-checks.sh and prints the tested code
-   SHA. Record it and the result in the PR body. Clean up the temporary
+   didn't cover. After the approved bookkeeping commit,
+   capture both heads again, including the source branch's full SHA.
+   From the project or companion root run `pinned snapshot "$private/candidate"`.
+   Compare the returned code and project commits with both original heads.
+   Use the returned project checkout as cwd. Confirm the runner and imports
+   use the temporary copies. Stop on a live path. Run
+   `pinned verify specs/NNN-name` with the real folder. Leave locked
+   dependency setup and the full runner inside the worker. Require exit zero
+   and the exact verified code hash on stdout. Ignore claims in the log.
+   Record the tested SHA and the result in the PR body. Clean up the temporary
    checkouts you created. If `snapshot` or `verify` fails, leave publication
    blocked, report the exact refusal reason, and give exact retry steps (such
    as `/anchor review <spec folder>` for missing, stale or altered coverage,
    `/anchor chart <finding>` for a blocker or code fix, or fixing the failing
    check or access issue and rerunning `/anchor pr <spec folder>`).
-5. Recheck both original heads, the branch identity and `tasks.md` before
-   pushing. If either input moved or `tasks.md` changed concurrently in
-   conflict, stop, show the differences and return to verification (showing
+5. Reread the independent source and pin, both original heads, the branch
+   identity and review evidence in `tasks.md` before pushing. On any change since verification,
+   stop, show the differences and return to fresh verification (showing
    any scope change) before publishing. Push the verified SHA to
    the approved source branch with an explicit refspec and a normal push.
    Look up an open PR by head repo, head branch, base repo and base branch.

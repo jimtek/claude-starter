@@ -158,7 +158,10 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   and code), the finding, fix, callers, dependencies and tests for a
   **contained fix**, or every affected area for a **shared change**; missing,
   stale or uncertain coverage falls back to a `full review`. Every final review
-  runs `scripts/run-checks.sh` in a clean snapshot.
+  runs `scripts/run-checks.sh` in an isolated worker on the committed inputs.
+  The host supplies the trusted workflow and full pin. If either the pin or
+  worker is unavailable, restore it and retry `/anchor review <spec folder>`.
+  No clean review is saved. Interim reviews stay unchanged.
 - **Focused resolutions.** At each link, check every Important finding in
   the entry named by `Previous:`. Require exactly one outcome. Keep its own
   eligible decision, carry it with the same description, criteria and blocker
@@ -292,6 +295,13 @@ records and verify the candidate in a clean snapshot before publishing.
 Run the action again to update the same PR or check its current CI status.
 
     /anchor open-pr [spec folder]
+
+The host supplies the trusted source, full pin and isolated worker.
+Use “Trusted final review and PR verification” in docs/workflow.md.
+A missing or incompatible pin or unavailable worker blocks publication.
+Restore the prerequisite and retry `/anchor pr <spec folder>`. Recheck the
+pin, heads and review evidence before pushing. Local verification alone
+cannot authorize publication.
 
 The default is the current feature. A verified final entry works across
 supported hosts. In a companion, bookkeeping commits stay in the companion and

@@ -337,12 +337,12 @@ class CandidateTests(unittest.TestCase):
                                               "## Acceptance criteria\n- AC1: Demo works.\n" + extra)
         self.base = commit(self.repo)
 
-    def follow_up(self, previous, number=2, code=None, entry=None, linked_round=None):
+    def follow_up(self, previous, number=2, code=None, entry=None, linked_round=None, resolved=""):
         project = git(self.repo, "rev-parse", "HEAD")
         revision = f"{code}, companion {project}" if code else project
         lines = (f"- 2026-12-09, focused review, round {number}, at {revision}, clean: nothing to fix\n"
                  "  - Scope: AC1 | Reason: new proof | Proof: demo result | Blockers: none\n"
-                 f"  - Previous: entry {entry or number-1}, round {linked_round or number-1}, at {previous}\n")
+                 f"  - Previous: entry {entry or number-1}, round {linked_round or number-1}, at {previous}\n" + resolved)
         self.tasks.write_text(self.tasks.read_text().replace("## Later", lines + "## Later"))
         commit(self.repo)
         return revision
@@ -418,7 +418,7 @@ class CandidateTests(unittest.TestCase):
             ([base, covered, missed], None, True),
         ])
 
-    def blocker_review(self, code, number, scope, previous=None, blocked=None, unmet=0):
+    def blocker_review(self, code, number, scope, previous=None, blocked=None, unmet=0, resolved=""):
         project = git(self.repo, "rev-parse", "HEAD")
         revision = f"{code}, companion {project}" if code else project
         kind = "focused review" if previous else "full review"
@@ -429,6 +429,7 @@ class CandidateTests(unittest.TestCase):
                  f"{'I1' if blocked else 'none'}\n")
         if previous:
             entry += f"  - Previous: entry {number-1}, round {number-1}, at {previous}\n"
+        entry += resolved
         if blocked:
             entry += f"  - I1 [{blocked}]: Export unavailable\n"
         self.tasks.write_text(self.tasks.read_text().replace("## Later", entry + "## Later"))
@@ -460,7 +461,8 @@ class CandidateTests(unittest.TestCase):
                     if action in ("carry", "middle"):
                         result.write_text("AC2 export passed\n")
                         commit(self.repo)
-                        self.blocker_review(code, 3, "AC2", second)
+                        self.blocker_review(code, 3, "AC2", second,
+                                            resolved="  - Resolved I1 [AC2]: export passed\n" if carry else "")
                     if not carry:
                         self.assertIn("unresolved blocker", self.verify(False).stderr)
                         result.write_text("AC1 and AC2 passed\n")
@@ -497,7 +499,7 @@ class CandidateTests(unittest.TestCase):
                 yield code, case
 
     def finding_entry(self, code, number, scope, previous=None, findings=(), accepted=(),
-                      unmet=0, proof="export checks", position=1):
+                      unmet=0, proof="export checks", position=1, resolved=(), blockers="none"):
         project = git(self.repo, "rev-parse", "HEAD")
         revision = f"{code}, companion {project}" if code else project
         kind = "focused review" if previous else "full review" if scope else "all tasks"
@@ -505,9 +507,10 @@ class CandidateTests(unittest.TestCase):
                    if findings else "nothing to fix")
         lines = [f"- 2026-12-14, {kind}, round {number}, at {revision}, clean: {summary}"]
         if scope:
-            lines.append(f"  - Scope: {scope} | Reason: export | Proof: {proof} | Blockers: none")
+            lines.append(f"  - Scope: {scope} | Reason: export | Proof: {proof} | Blockers: {blockers}")
         if previous:
             lines.append(f"  - Previous: entry {position}, round {number-1}, at {previous}")
+        lines.extend(f"  - Resolved {item}" for item in resolved)
         for index, finding in enumerate(findings, 1):
             lines.append(f"  - I{index} {finding}")
         for index in accepted:
@@ -515,6 +518,75 @@ class CandidateTests(unittest.TestCase):
         self.tasks.write_text(self.tasks.read_text().replace("## Later", "\n".join(lines) + "\n## Later"))
         commit(self.repo)
         return revision
+
+    def test_focused_review_requires_proof_per_finding(self):
+        """AC3, AC5: scope and general proof cannot close individual findings."""
+        full = "AC1, AC2, AC3, AC5"
+        findings = ("[AC2]: Missing column", "[AC2]: Wrong time zone")
+        column = "I1 [AC2]: export check found the column"
+        zone = "I2 [AC2]: export check confirmed UTC"
+        cases = {
+            "missing": ((), "I1", "missing"),
+            "only I1": ((column,), "I2", "missing"),
+            "duplicate": ((column, zone, zone), "I2", "duplicate"),
+            "unknown": ((column, zone, "I3 [AC2]: checked"), "I3", "unknown"),
+            "changed": ((column, "I2 [AC1]: UTC passed"), "I2", "criteria"),
+            "empty": ((column, "I2 [AC2]:   "), "I2", "proof"),
+            "accepted and resolved": ((column, zone), "I2", "conflict"),
+            "carried and resolved": ((column, zone), "I2", "conflict"),
+            "decision": ((column,), None, None),
+            "both": ((column, zone), None, None),
+        }
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                resolved, key, reason = cases[case]
+                accepted = (2,) if case in ("decision", "accepted and resolved") else ()
+                first = self.finding_entry(code, 1, full, findings=findings, accepted=accepted)
+                carry = case == "carried and resolved"
+                self.finding_entry(code, 2, "AC2", first, findings[1:] if carry else (),
+                                   (1,) if carry else (), proof="export check resolves I1",
+                                   resolved=resolved)
+                if key:
+                    error = self.verify(False).stderr
+                    for detail in ("entry 1", key, reason):
+                        self.assertIn(detail, error)
+                    self.finding_entry(code, 3, full)
+                self.verify(True)
+
+    def test_focused_chain_checks_each_resolution(self):
+        """AC3, AC5: a later review cannot repair a missing resolution."""
+        full = "AC1, AC2, AC3, AC5"
+        findings = ("[AC2]: Missing column", "[AC2]: Overwrite on retry")
+        column = "I1 [AC2]: export check found the column"
+        retry = "I2 [AC2]: retry kept both files"
+        cases = ("latest", "middle", "middle open", "carry", "both", "waiver", "legacy")
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                blockers = "none" if case in ("middle open", "legacy") else "I1, I2"
+                first = self.finding_entry(code, 1, None if case == "legacy" else full,
+                                           findings=findings, blockers=blockers,
+                                           accepted=(2,) if case == "waiver" else ())
+                carry = case == "carry"
+                resolved = (column, retry) if case in ("both", "legacy") else (column,)
+                second = self.finding_entry(code, 2, "AC2", first, findings[1:] if carry else (),
+                                            proof="export check resolves I1", resolved=resolved,
+                                            blockers="I1" if carry else "none")
+                if carry:
+                    self.assertIn("resolve every blocker", self.verify(False).stderr)
+                    # The old I2 is now I1. Resolve it against entry 2.
+                    self.finding_entry(code, 3, "AC2", second, position=2,
+                                       resolved=("I1 [AC2]: retry kept both files",))
+                if case.startswith("middle"):
+                    self.finding_entry(code, 3, "AC2", second, position=2, proof="retry passed")
+                if case in ("latest", "middle", "middle open", "waiver"):
+                    error = self.verify(False).stderr
+                    if case == "waiver":
+                        self.assertIn("cannot accept a blocker", error)
+                    else:
+                        for detail in ("entry 1", "I2", "missing"):
+                            self.assertIn(detail, error)
+                    self.finding_entry(code, 4 if case.startswith("middle") else 3, full)
+                self.verify(True)
 
     def test_focused_review_preserves_important_findings(self):
         complete = "AC1, AC2, AC3, AC5"
@@ -536,7 +608,8 @@ class CandidateTests(unittest.TestCase):
                 if case in ("middle", "resolve"):
                     (self.repo / "result").write_text("AC2 export supports all formats\n")
                     commit(self.repo)
-                    self.finding_entry(code, 3, "AC2", second, proof="result resolves I1", position=2)
+                    self.finding_entry(code, 3, "AC2", second, proof="result resolves I1", position=2,
+                                       resolved=("I1 [AC2]: result shows all formats",) if case == "resolve" else ())
                 if case in ("drop", "middle", "partial decision", "reused ID"):
                     error = self.verify(False).stderr
                     self.assertIn("important finding", error.lower())
@@ -557,7 +630,8 @@ class CandidateTests(unittest.TestCase):
                 (self.repo / "result").write_text("AC3 and AC5 passed\n")
                 commit(self.repo)
                 scope = "AC3" if case == "partial" else "AC3, AC5"
-                self.finding_entry(code, 5, scope, base, proof="result resolves round 4 I1")
+                self.finding_entry(code, 5, scope, base, proof="result resolves round 4 I1",
+                                   resolved=("I1 [AC3, AC5]: both export checks passed",))
                 if case != "resolved":
                     reason = {"partial": "AC5", "waiver": "accept", "ambiguous": "full review"}
                     self.assertIn(reason[case], self.verify(False).stderr)
@@ -613,7 +687,8 @@ class CandidateTests(unittest.TestCase):
         reviewed = f"{code}, companion {successor}" if code else successor
         follow_up = (f"- 2026-12-09, focused review, round 2, at {reviewed}, clean: nothing to fix\n"
                      "  - Scope: AC1, AC2 | Reason: resolved I1 | Proof: result | Blockers: none\n"
-                     f"  - Previous: entry 1, round 1, at {revision}\n")
+                     f"  - Previous: entry 1, round 1, at {revision}\n"
+                     "  - Resolved I1 [AC1, AC2]: both demo checks passed\n")
         self.tasks.write_text(self.tasks.read_text().replace("## Later", follow_up + "## Later"))
         commit(self.repo)
         self.verify(True)
@@ -650,7 +725,7 @@ class CandidateTests(unittest.TestCase):
         self.scoped_review(blockers="I1", finding="Missing demo result")
         (self.repo / "result").write_text("passed\n")
         commit(self.repo)
-        second = self.follow_up(self.base)
+        second = self.follow_up(self.base, resolved="  - Resolved I1 [AC1]: demo result passed\n")
         (self.repo / "app").write_text("fixed\n")
         commit(self.repo)
         self.follow_up(second, number=3)

@@ -72,6 +72,81 @@ class LocalTests(unittest.TestCase):
                  f"  - I1 [AC1]: {title}")
         return heads, "Reviewer output\n" + entry + "\nEnd", entry
 
+    def review_projects(self):
+        from test_pr_candidate import commit
+        feature = "specs/001-demo"
+        worker = '''import json
+q = json.load(sys.stdin)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+'''
+        for args, active in self.git_fixture(worker):
+            folder = self.project / feature
+            folder.mkdir(parents=True, exist_ok=True)
+            if args[1] != args[2]:
+                (self.project / "docs").mkdir()
+                (self.project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            (folder / "spec.md").write_text("Status: approved\n## Acceptance criteria\n- AC1: Demo\n")
+            (folder / "plan.md").write_text("Status: approved\n")
+            path = folder / "tasks.md"
+            path.write_text("Status: approved\n## T1: Demo\n- Done: yes\n## Reviews\n\n## Later\n")
+            commit(self.project)
+            yield (*args, feature), path
+
+    @staticmethod
+    def reply(request, finding=False):
+        project, code = request["heads"]
+        pair = code if request["project"] == request["code"] else f"{code}, companion {project}"
+        summary = "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit" if finding else "nothing to fix"
+        entry = (f"- 2026-12-15, local full review, round {request['round']}, at {pair}, clean: {summary}\n"
+                 "  - Scope: AC1 | Reason: first | Proof: tests passed | Blockers: none")
+        if finding:
+            entry += "\n  - I1 [AC1]: Layout problem"
+        return dict(run_id=request["run_id"], entry=entry, response="Local review\n" + entry)
+
+    def test_local_review_requires_fresh_reviewer(self):
+        # AC1–3: no dispatch or stale reply cannot create evidence.
+        for args, path in self.review_projects():
+            original = path.read_bytes()
+            def run(dispatch):
+                return local.local_review(*args, default_branch="main",
+                                          preflight=lambda info: info["heads"], dispatch=dispatch)
+            for callback in (None, lambda req: dict(self.reply(req), run_id="old")):
+                with self.assertRaises(ValueError):
+                    run(callback)
+                self.assertEqual(path.read_bytes(), original)
+            calls = []
+            def fresh(request):
+                calls.append(request)
+                self.assertTrue(Path(request["skill"]).is_file())
+                self.assertFalse(Path(request["project"]).samefile(self.project))
+                self.assertEqual(request["mode"], "local")
+                self.assertEqual(request["checks"], request["heads"])
+                return self.reply(request, finding=True)
+            result = run(fresh)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("Layout problem", result["response"])
+            self.assertEqual(path.read_text().count("local full review"), 1)
+            self.assertFalse(Path(calls[0]["project"]).exists())
+
+    def test_changed_review_inputs_block_save(self):
+        from test_pr_candidate import commit
+        for args, path in self.review_projects():
+            original = path.read_bytes()
+            def run(dispatch):
+                return local.local_review(*args, default_branch="main",
+                                          preflight=lambda info: info["heads"], dispatch=dispatch)
+            for repo in dict.fromkeys(args[1:3]):
+                def moved(request):
+                    (repo / "change").write_text(request["run_id"])
+                    commit(repo)
+                    return self.reply(request)
+                with self.assertRaisesRegex(ValueError, "changed|moved"):
+                    run(moved)
+                self.assertEqual(path.read_bytes(), original)
+            result = run(self.reply)
+            self.assertEqual(result["round"], 1)
+            self.assertIn("nothing to fix", path.read_text())
+
     def test_recovery_preserves_extra_bytes(self):
         for args, feature, path in self.private_reports():
             store = local.LocalEvidence(*args)

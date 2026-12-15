@@ -52,6 +52,50 @@ class LocalTests(unittest.TestCase):
             local.register(*args)
             yield args, local.install(*args, source, pin)
 
+    def test_session_refuses_identity_drift(self):
+        # AC2, AC4: even an identical clone is a different write destination.
+        from test_pr_candidate import git
+        import subprocess
+        mode = self.root / "change"
+        worker = f'''import json, subprocess, shutil
+from pathlib import Path
+request = json.load(sys.stdin)
+repo = Path(request["repository"])
+mode = Path({str(mode)!r}).read_text()
+if mode == "directory":
+    old = repo.rename(repo.with_name("original"))
+    shutil.copytree(old, repo)
+if mode == "email":
+    subprocess.run(["git", "-C", repo, "config", "user.email", "other@example.invalid"], check=True)
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            (repo / "app").write_text("new")
+            git(repo, "add", "app")
+            for change in ("email", "directory", "fresh"):
+                with self.subTest(layout=repo.name, change=change):
+                    mode.write_text(change)
+                    (repo / "app").write_text(change)
+                    git(repo, "add", "app")
+                    git(repo, "config", "user.email", "test@example.invalid")
+                    grant = dict(repository=str(repo), branch="topic", argv=["commit", "-m", "checked"],
+                                 heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                                 tree=git(repo, "write-tree"))
+                    with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                        run = subprocess.run([active.git_policy, "-C", repo, *grant["argv"]],
+                                             env=env, text=True, capture_output=True)
+                    observed = git(repo, "rev-parse", "HEAD")
+                    if change == "directory":
+                        repo.rename(repo.with_name("replacement-" + repo.name))
+                        repo.with_name("original").rename(repo)
+                    self.assertEqual(run.returncode == 0, change == "fresh", run.stderr)
+                    if change == "fresh":
+                        self.assertEqual(git(repo, "show", "-s", "--format=%ae/%ce", "HEAD"),
+                                         "test@example.invalid/test@example.invalid")
+                    else:
+                        self.assertEqual(observed, grant["heads"][1])
+
     def test_session_directory_identity(self):
         self.session_merge(alias=True)
 

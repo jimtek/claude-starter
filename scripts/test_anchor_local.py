@@ -7,6 +7,99 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def orphaned_reviews(self):
+        from test_pr_candidate import git, commit
+        for args, path in self.review_projects():
+            spec = path.with_name("spec.md")
+            spec.write_text("Brief path: Accelerated\n" + spec.read_text())
+            commit(self.project)
+            store = local.LocalEvidence(*args[:3])
+            heads = [git(repo, "rev-parse", "HEAD") for repo in args[1:3]]
+            request = dict(project=args[1], code=args[2], heads=heads, round=1, run_id="fixture")
+            reply = self.reply(request, finding=True)
+            key = store.capture(args[3], heads, path.read_text(), reply["response"], reply["entry"])
+            store.decide(key, "I1", "Preserve this decision")
+            store.save(key, heads)
+            if args[1] == args[2]:
+                store.path(key).unlink()
+            else:
+                store.path(key).write_bytes(b"damaged")
+                path.write_bytes(path.read_bytes().replace(b"this decision\n\n## Later", b"thi## Later"))
+            yield args, path, key
+
+    def test_review_recovers_without_original(self):
+        # AC2–5. Recovery needs consent, preservation and a new full response.
+        from unittest.mock import patch
+        for args, path, key in self.orphaned_reviews():
+            saved = path.read_bytes()
+            store = local.LocalEvidence(*args[:3])
+            with self.assertRaises((ValueError, OSError)):
+                store.decide(key, "I1", "Keep")
+            with self.assertRaises(ValueError):
+                local.verify_local(*args, default_branch="main")
+            calls = []
+            def fresh(request):
+                calls.append(request["scope"])
+                return self.reply(request, finding=True)
+            def run(**options):
+                return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                          dispatch=fresh, **options)
+            with self.assertRaisesRegex(ValueError, "tasks.md.*recover"):
+                run()
+            offers = []
+            def consent(offer):
+                offers.append(offer)
+                return len(offers) > 1
+            with self.assertRaises(ValueError):
+                run(recover=consent)
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertEqual(calls, [])
+            self.assertEqual(offers[0]["path"], str(path))
+            self.assertIn("Preserve", offers[0]["diff"])
+            with patch.object(local, "run_checks", side_effect=ValueError("offline")):
+                with self.assertRaisesRegex(ValueError, "offline"):
+                    run(recover=consent)
+            self.assertEqual(Path(offers[-1]["backup"]).read_bytes(), saved)
+            self.assertNotIn(b"Preserve", path.read_bytes())
+            result = run()
+            self.assertEqual(result["round"], 1)
+            self.assertEqual(run(), result)
+            self.assertEqual(calls, ["full"])
+            self.assertNotIn("Accepted", path.read_text())
+            self.assertEqual(path.read_text().count("local full review"), 1)
+            self.assertEqual(store.original(result["key"])["decisions"], {})
+
+    def test_review_recovery_preserves_conflicts(self):
+        # AC3. No backup failure or intervening edit may consume a review.
+        from unittest.mock import patch
+        from test_pr_candidate import git
+        for args, path, key in self.orphaned_reviews():
+            saved = path.read_bytes()
+            def run(**options):
+                return local.local_review(*args, default_branch="main", preflight=lambda r: self.fail(),
+                                          dispatch=lambda r: self.fail(), **options)
+            with self.assertRaisesRegex(ValueError, "tasks.md.*recover"):
+                run()
+            with patch.object(local, "atomic_save", side_effect=OSError("interrupted")):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    run(recover=lambda r: True)
+            self.assertEqual(path.read_bytes(), saved)
+            def edit(offer):
+                path.write_bytes(saved + b"keep my edit")
+                return True
+            with self.assertRaises(ValueError):
+                run(recover=edit)
+            self.assertEqual(path.read_bytes(), saved + b"keep my edit")
+            with self.assertRaises(ValueError):
+                run(recover=lambda r: self.fail())
+            path.write_bytes(saved)
+            def move(offer):
+                git(args[2], "commit", "--allow-empty", "-qm", "changed")
+                return True
+            with self.assertRaises(ValueError):
+                run(recover=move)
+            self.assertEqual(path.read_bytes(), saved)
+
     def test_registration_creates_private_parents(self):
         # AC1, AC2. A fresh installation has no Anchor directories yet.
         import io, json, sys

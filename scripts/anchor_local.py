@@ -219,6 +219,9 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
                       default=default_branch, approval=approval, next_line=next_line)
         request = session / "request"
         request.write_text(json.dumps(record), encoding="utf-8")
+        record["storage"] = json.loads(subprocess.check_output(
+            [active.git_policy, "anchor-storage"], env=env, cwd=session))
+        request.write_text(json.dumps(record), encoding="utf-8")
         if approval and approval["argv"][0] in ("commit", "merge"):
             # Discovery always goes through the installed policy.
             raw = subprocess.check_output([active.git_policy, "-C", approval["repository"],

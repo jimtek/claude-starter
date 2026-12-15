@@ -75,6 +75,20 @@ def check_hook(worker, roots, proposed):
             "isolated hook refused")
 
 
+def git_directories(roots):
+    observed = []
+    for root in dict.fromkeys(roots):
+        paths = read(root, "rev-parse", "--path-format=absolute", "--git-dir",
+                     "--git-common-dir", "--git-path", "objects", "--git-path", "refs").splitlines()
+        require(len(paths) == 4, "cannot identify Git storage")
+        for value in paths:
+            path = Path(value)
+            require(path.is_absolute() and path.is_dir(), "missing Git directory")
+            info = path.stat()
+            observed.append([info.st_dev, info.st_ino])
+    return observed
+
+
 def check_activation(session, scripts, request):
     require(json.loads((session.parent / "current").read_text()) == [scripts.parent.name, request["pin"]],
             "installation changed")
@@ -84,6 +98,9 @@ def check_activation(session, scripts, request):
             info = path.lstat()
             observed.append([info.st_dev, info.st_ino])
     require(observed == request["directories"], "registered directory changed, retry discovery")
+    if "storage" in request:
+        require(git_directories(request["roots"]) == request["storage"],
+                "Git storage changed, retry discovery")
 
 
 def commit_identity(repo):
@@ -199,6 +216,12 @@ def main(args):
     def registered(path):
         return next((root for root in roots if root.samefile(path)), path)
 
+    if args == ["anchor-storage"]:
+        for root in set(roots):
+            check_config(root)
+        print(json.dumps(git_directories(roots)))
+        return
+    require("storage" in request, "incomplete registration")
     copies = session / "copies"
     source = scripts.parent / "source"
     if args == ["--version"]:

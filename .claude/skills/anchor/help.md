@@ -87,7 +87,11 @@ only for non-blocking Important findings, preserving earlier entries and
 decisions and confirming the round and `<spec folder>/tasks.md` under `Reviews`.
 
 ## build-feature / build
-Build one task. Claude draws the task's sequence, writes failing tests, and shows
+Build one task. Run the required checks without starting a reviewer.
+If tasks remain, continue with the next build. After the last task,
+request a final review before publication.
+
+Anchor draws the task's sequence, writes failing tests, and shows
 the evidence. After workflow approval, it implements the task, then checks
 the diagram against the code. For an approved verification-only task on
 unchanged code, it runs the required checks and records the tested revision and
@@ -134,7 +138,10 @@ Examples:
     /anchor test-feature 001-AC5
 
 ## spec-review / review
-Check finished work against its spec in a fresh context with no chat history.
+Request a review in a fresh context with no chat history. Interim reviews
+are optional. Codex starts a fresh Codex agent. Claude Code uses its
+forked skill. Antigravity uses Gemini 4 Carbon. If the selected reviewer
+is unavailable, restore it and retry in the same application.
 Looks for unmet criteria, bugs, regressions, security and data-loss risks,
 missing tests, code written only for tests, and stale diagrams. Saves the
 dated entry, `Scope:`, any `Previous:` link, resolutions and findings under `Reviews`
@@ -164,7 +171,7 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   runs `scripts/run-checks.sh` in an isolated worker on the committed inputs.
   The host supplies the trusted workflow and full pin. If either the pin or
   worker is unavailable, restore it and retry `/anchor review <spec folder>`.
-  No clean review is saved. Interim reviews stay unchanged.
+  No clean review is saved. Interim reviews cannot authorize publication.
 - **Local final reviews** are the default on new unrestricted installations.
   Setup, adoption and upgrade install the independent controller. Check
   its status for the mode and pin. The fresh reviewer sees disposable

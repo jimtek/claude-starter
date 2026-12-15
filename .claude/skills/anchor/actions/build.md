@@ -87,9 +87,11 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
     commit: `NNN T1: implement ...`, or `NNN T1: update sequence` if only the
     diagram changed. Show me the sequence if it changed since I approved it, and
     say what changed. Report check results and pending manual work separately.
-    Stop. Name the next step: `/anchor review <specs/NNN-name>` when every task is
-    done or 5 tasks are done since the last dated review, otherwise
-    `/anchor build` with the next task, such as `/anchor build T2`.
+    Stop after the selected task. If tasks remain, name the next build
+    command, such as `/anchor build T2`. When all tasks are done, suggest
+    `/anchor review <specs/NNN-name>` and wait for the user to request it.
+    Never launch a reviewer during a build. Task counts and changes to
+    trust boundaries do not require an interim review.
 
 ## Tasks without a failing test
 Apply the scoped decision to the proof. Save the sequence as in step 6 and show it

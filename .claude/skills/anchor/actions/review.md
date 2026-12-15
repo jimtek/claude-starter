@@ -1,3 +1,7 @@
+Start only when the user requests `/anchor review` or `/anchor spec-review`.
+For an explicit interim review, use the requested task range and the
+application selection below. Return the interim report and save its
+task-range entry. Skip final registration and publication checks.
 For a final request run the installed `status` command in “Local final
 reviews” in the trusted docs/workflow.md before candidate discovery.
 For local mode run the installed `review` command there. Handle its events

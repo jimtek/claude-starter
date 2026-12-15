@@ -92,10 +92,13 @@ stop and ask how to proceed. Preserve local work.
   the next command. A retry after restoration has nothing to switch.
 
 ## Reviews
-- What was reviewed must be what gets merged. Run `/anchor spec-review` after
-  every 5 tasks and again when all tasks are done, and rerun it whenever
-  behavior, requirements, tests or configuration changed after the last final
-  review. Run all required checks on every final review.
+- Builds run the required checks without starting a reviewer. Interim
+  reviews are optional, regardless of task count or changes to trust
+  boundaries. Wait for the user to request `/anchor review` or
+  `/anchor spec-review`. Use only the reviewer for the current application.
+- Require final coverage before publication. Request another review if
+  behavior, requirements, tests or configuration changed after the last
+  final review. Run all required checks on every final review.
 - `REVIEW.md` says what matters in this project. `/code-review` doesn't load it by
   itself, so CLAUDE.md points to it. A review also compares saved diagrams with
   the spec and the code.
@@ -523,7 +526,7 @@ nothing.
 
 ## Feature pull requests
 
-When every task is done, run `/anchor spec-review`. The outer action saves the
+After the last task, the developer requests `/anchor spec-review`. Anchor saves the
 entry and its finding details in `tasks.md` and confirms the round and
 location. Run `/anchor open-pr` to verify complete final coverage — a clean
 `full review` (or older `all tasks` entry), or an Accelerated `focused review`

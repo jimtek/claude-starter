@@ -117,6 +117,96 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         commit(args[1])
         return key
 
+    def publications(self):
+        from test_pr_candidate import git
+        fixture = self.git_fixture
+        def with_hooks(worker):
+            return fixture(worker.replace("clean=True,", "**({} if '--anchor-hook' in sys.argv else {'clean': True}),"))
+        self.git_fixture = with_hooks
+        for args, path in self.review_projects():
+            remote = self.root / ("remote-" + args[2].name)
+            remote.mkdir()
+            git(remote, "init", "--bare", "-q")
+            git(args[2], "remote", "add", "origin", str(remote))
+            self.save_fixture_review(args, path)
+            yield args, path, remote
+
+    def test_local_publication_requires_exact_approval(self):
+        # AC4: a decision belongs only to the displayed operation.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            options = dict(default_branch="main", title="Improve checks", body="Tested locally",
+                           lookup=lambda route: None, submit=lambda *a: self.fail("unexpected PR"))
+            def move(scope):
+                self.assertEqual(scope["mode"], "local")
+                self.assertEqual(scope["route"], dict(destination=str(remote), head="topic", base="main"))
+                self.assertEqual(scope["heads"], [git(root, "rev-parse", "HEAD") for root in args[1:3]])
+                self.assertEqual(scope["body"], options["body"])
+                git(args[2], "remote", "set-url", "origin", str(self.root))
+                return True
+            for decide in (lambda scope: False, lambda scope: "yes", move):
+                with self.assertRaisesRegex(ValueError, "approval|changed|declined"):
+                    local.publish_local(*args, approve=decide, **options)
+                self.assertFalse(git(remote, "branch", "--list"))
+            git(args[2], "remote", "set-url", "origin", str(remote))
+            self.save_fixture_review(args, path, blocker=True)
+            with self.assertRaises(ValueError):
+                local.publish_local(*args, approve=lambda scope: True, **options)
+            self.assertFalse(git(remote, "branch", "--list"))
+
+    def test_local_pr_retry_reuses_matching_request(self):
+        # AC4, AC5: recover after a successful write with a lost reply.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            writes = []
+            def submit(route, previous, title, body, revision):
+                self.assertIsNone(previous)
+                self.assertEqual(git(remote, "rev-parse", "refs/heads/topic"), revision)
+                self.assertNotIn(args[3], body)
+                self.assertNotIn(str(self.project), body)
+                writes.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+                raise TimeoutError
+            def lookup(route):
+                return writes[-1].copy() if writes else None
+            options = dict(default_branch="main", title="Improve checks", body="Tested locally",
+                           approve=lambda scope: True, lookup=lookup, submit=submit)
+            for attempt in range(2):
+                result = local.publish_local(*args, **options)
+                self.assertEqual(result["number"], 7)
+                self.assertEqual(len(writes), 1)
+            writes[-1]["body"] += "\nHuman edit"
+            with self.assertRaisesRegex(ValueError, "conflict|edit"):
+                local.publish_local(*args, **options)
+            self.assertEqual(len(writes), 1)
+
+    def test_publication_pending_entry(self):
+        # AC4: keep an exact uncommitted review on decline, commit only on approval.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            old = git(args[1], "rev-parse", "HEAD")
+            heads = [git(root, "rev-parse", "HEAD") for root in args[1:3]]
+            record = local.LocalEvidence(*args[:3])
+            reply = self.reply(dict(project=args[1], code=args[2], round=2, heads=heads, run_id="demo"))
+            key = record.capture(args[3], heads, path.read_text(), reply["response"], reply["entry"])
+            record.save(key, heads)
+            saved = path.read_bytes()
+            requests = []
+            def submit(route, previous, title, body, revision):
+                requests.append(dict(route=route, number=1, title=title, body=body, revision=revision))
+            options = dict(default_branch="main", title="Checks", body="Tested",
+                           lookup=lambda route: requests[-1] if requests else None, submit=submit)
+            with self.assertRaisesRegex(ValueError, "approval|declined"):
+                local.publish_local(*args, approve=lambda scope: False, **options)
+            self.assertEqual(git(args[1], "rev-parse", "HEAD"), old)
+            def approve(scope):
+                self.assertIn(reply["entry"].splitlines()[0], scope["bookkeeping"])
+                return True
+            local.publish_local(*args, approve=approve, **options)
+            self.assertEqual(git(args[1], "rev-parse", "HEAD^"), old)
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertFalse(git(args[1], "status", "--porcelain"))
+            self.assertEqual(git(remote, "rev-parse", "topic"), git(args[2], "rev-parse", "HEAD"))
+
     def test_captured_delta_target(self):
         # AC4: always compare the revision returned to the caller.
         from unittest.mock import patch

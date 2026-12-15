@@ -7,6 +7,66 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def test_planning_routes_final_decisions(self):
+        # AC1, AC3, AC5. Test the shipped instructions and the installed private pipe.
+        import json, subprocess, sys
+        from test_pr_candidate import git
+        root = Path(__file__).resolve().parents[1]
+        chart = (root / ".claude/skills/anchor/actions/chart.md").read_text()
+        self.assertIn("`decide`", chart)
+        self.assertIn("Authenticated review evidence", chart)
+        self.assertNotIn("For final decisions use the protected host procedure", chart)
+        self.assertNotIn("| authenticate reports and decisions,", (root / "docs/workflow.md").read_text())
+        for args, path in self.review_projects():
+            home, project, team, feature = args
+            store = local.LocalEvidence(*args[:3])
+            heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+            req = dict(project=project, code=team, heads=heads, round=1, run_id="test")
+            entry = self.reply(req, True)["entry"]
+            base = path.read_text()
+            key = store.capture(feature, heads, base, entry, entry)
+            store.save(key, heads)
+            controller = local.status(*args[:3])["controller"]
+            def decide(ref, reason, answer=None, ok=False):
+                cmd = [sys.executable, "-IS", controller, "decide", *args[:3], "--base", "main"]
+                with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as child:
+                    child.stdin.write(json.dumps([ref, "I1", reason]) + "\n")
+                    child.stdin.flush()
+                    reply = ""
+                    if answer is not None:
+                        event = json.loads(child.stdout.readline())
+                        self.assertEqual(event["event"], "decision")
+                        self.assertEqual(event["details"]["record"]["entry"], entry)
+                        reply = json.dumps(dict(nonce=event["nonce"], result=answer)) + "\n"
+                    out, err = child.communicate(reply)
+                    self.assertEqual(child.returncode == 0, ok, (out, err))
+                    if ok:
+                        self.assertEqual(json.loads(out)["key"], ref)
+                    else:
+                        self.assertEqual(out, "")
+            before = path.read_bytes()
+            decide(key, "Limited impact", False)
+            self.assertEqual(store.original(key)["decisions"], {})
+            blocked = entry.replace("Blockers: none", "Blockers: I1")
+            other = store.capture(feature, heads, base, blocked, blocked)
+            decide(other, "Cannot waive")
+            self.assertEqual(store.original(other)["decisions"], {})
+            self.assertEqual(path.read_bytes(), before)
+            decide(key, "Limited impact", True, ok=True)
+            saved = path.read_bytes()
+            self.assertEqual(saved.count(b"- Accepted "), 1)
+            path.write_bytes(before)  # Private decision survived an interrupted file save.
+            decide(key, "Limited impact", ok=True)
+            decide(key, "Changed reason")
+            store.path(key).unlink()
+            decide(key, "Limited impact")
+            policy = home / "policy.json"
+            policy.write_text(local.registration(local.roots(home, project, team), "authenticated"))
+            decide(other, "Cannot waive")
+            self.assertEqual(path.read_bytes(), saved)
+
+
     def orphaned_reviews(self):
         from test_pr_candidate import git, commit
         for args, path in self.review_projects():

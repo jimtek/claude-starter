@@ -40,12 +40,35 @@ def registration(pair, mode):
 def register(home, project, team, mode="local"):
     """Only trusted setup may create a registration. Never initialize on read."""
     data = registration(roots(home, project, team), mode)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    current = Path(home.anchor)
+    parent = os.open(current, flags)
     try:
-        home.mkdir(mode=0o700)
-    except FileExistsError as error:
-        raise ValueError("registration exists, use the trusted upgrade procedure") from error
-    with (home / "policy.json").open("x", encoding="utf-8") as stream:
-        stream.write(data)
+        for name in home.parts[1:]:
+            current /= name
+            try:
+                child = os.open(name, flags, dir_fd=parent)
+            except FileNotFoundError:
+                os.mkdir(name, 0o700, dir_fd=parent)
+                child = os.open(name, flags, dir_fd=parent)
+            else:
+                if current == home:
+                    os.close(child)
+                    raise ValueError("registration exists, use the trusted upgrade procedure")
+            os.close(parent)
+            parent = child
+            if not os.path.samefile(current, parent) or current.resolve(strict=True) != current:
+                raise ValueError("private directory changed during registration")
+        if registration(roots(home, project, team), mode) != data:
+            raise ValueError("registration roots changed")
+        fd = os.open("policy.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                     0o600, dir_fd=parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(data)
+        if not os.path.samefile(home, parent) or policy(home, project, team) != mode:
+            raise ValueError("registration changed")
+    finally:
+        os.close(parent)
 
 
 def policy(home, project, team):

@@ -258,6 +258,10 @@ first for adoption. Keep this order on every invocation.
    a fresh setup from a missing policy. Only for a confirmed first
    migration from a release predating registration use `migrate` with
    explicit `--mode` from the agreed policy. Keep existing restrictions.
+   First registration creates missing parents and the new home with
+   owner-only access. Choose a canonical path outside both checkouts.
+   Existing parents keep their permissions. If setup stops after creating
+   the home, inspect it and restore trusted files before continuing.
 
        python3 -IS "$source/scripts/anchor_local.py" setup "$home" "$project" "$team" --source "$source" --pin "$pin"
 

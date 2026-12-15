@@ -339,6 +339,11 @@ refusal and retry the same action after restoring the prerequisite.
   saved decision without a second prompt. Resolve a conflicting save
   before proceeding. Restricted projects use authenticated events.
 - For `draft` return public title and body after reviewing the changes.
+  For an intentional update include `existing` with the exact route,
+  number, revision, title and body used to draft it. Compare both versions
+  at approval. Only the approved push may advance that PR's head. Stop if
+  the original text or identity changes. Confirm the final text, revision
+  and number after a timeout before deciding whether to retry.
   Handle `lookup`, `approve` and `submit` exactly as in pr.md. Return
   true for the displayed proposal only after explicit approval. Return
   `"timeout"` for an uncertain write and reconcile the remote before

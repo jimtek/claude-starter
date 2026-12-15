@@ -820,8 +820,6 @@ def verify_local(home, project, team, feature, *, default_branch):
 def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit,
                   existing=None):
     """The installed host owns all three callbacks. Only the public fields reach the service."""
-    if existing is not None:
-        raise NotImplementedError("intentional PR updates are not implemented")
     import difflib
     import pr_candidate as verifier
     args = home, project, team
@@ -884,15 +882,24 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             found = lookup(route.copy())
             if found is None:
                 return None
-            if (found.get("route") != route or not found.get("number")
-                    or found.get("title") != title or found.get("body") != body):
-                raise ValueError("conflicting PR or human edit, preserve it and request fresh approval")
-            return dict(found)
+            if (not isinstance(found, dict) or found.get("route") != route
+                    or type(found.get("number")) is not int or found["number"] < 1
+                    or not all(isinstance(found.get(k), str) for k in ("title", "body", "revision"))):
+                raise ValueError("conflicting PR, check the host and retry")
+            return dict(found, route=route.copy())
+
+        def matches_text(found):
+            return found["title"] == title and found["body"] == body
 
         publication = dict(branches=names, policy=evidence.binding, sources=evidence.sources.copy())
         remote_ref = "refs/heads/" + names[1]
         baseline = remote()
         prior = current()
+        if existing is not None:
+            if prior is None or prior != existing or prior["revision"] != baseline:
+                raise ValueError("PR changed, refresh the draft before requesting approval")
+        elif prior is not None and not matches_text(prior):
+            raise ValueError("conflicting PR or human edit, preserve it and request fresh approval")
         scope = dict(mode="local", route=route, branches=names, heads=heads, title=title,
                      body=body, bookkeeping=diff, existing=prior, remote_ref=remote_ref,
                      remote_head=baseline, pin=active.pin)
@@ -947,16 +954,21 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         recheck(heads, revision)
         if local_coverage(pair, feature, evidence) != heads:
             raise ValueError("coverage changed, repeat verification")
-        if found and found.get("revision") == revision:
-            return found
-        if found != prior:
-            raise ValueError("PR changed, inspect before retrying")
+        if prior is not None:
+            # The approved push may advance the PR head, but cannot change its text or identity.
+            if found != dict(prior, revision=revision):
+                raise ValueError("PR changed, inspect before retrying")
+            if matches_text(found):
+                return found
+        elif found is not None:
+            raise ValueError("PR appeared after approval, inspect before retrying")
         try:
-            submit(route.copy(), prior, title, body, revision)
+            submit(route.copy(), found, title, body, revision)
         except TimeoutError:
             pass
         found = current()
-        if not found or found.get("revision") != revision or remote() != revision:
+        if (not found or (prior and found["number"] != prior["number"]) or not matches_text(found)
+                or found["revision"] != revision or remote() != revision):
             raise ValueError("PR unconfirmed, inspect the remote before retrying /anchor pr")
         return found
 
@@ -1209,7 +1221,8 @@ def command_line():
             raise TimeoutError
 
     return publish_local(*args, opts.feature, default_branch=opts.base, title=content["title"],
-                         body=content["body"], approve=lambda scope: exchange("approve", scope=scope),
+                         body=content["body"], existing=content.get("existing"),
+                         approve=lambda scope: exchange("approve", scope=scope),
                          lookup=lambda route: exchange("lookup", route=route), submit=submit)
 
 

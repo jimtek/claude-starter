@@ -351,7 +351,9 @@ approval covers the displayed bookkeeping, recheck, push and PR write.
 It cannot accept findings or merge. Check the full remote branch ref and
 its expected revision or absence. Changes require fresh approval. Only
 branch creation and fast-forward updates are allowed. Reconcile timeouts
-before retrying.
+before retrying. To edit a PR, start with its current text and keep human
+edits. Compare the PR number, original text and proposed text before
+approval. If someone changes the PR, refresh the draft and approve again.
 For authenticated mode use “Trusted final review and PR verification”.
 A missing or incompatible pin or unavailable worker blocks publication.
 Restore the prerequisite and retry `/anchor pr <spec folder>`. Recheck the

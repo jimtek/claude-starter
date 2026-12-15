@@ -52,6 +52,87 @@ class LocalTests(unittest.TestCase):
             local.register(*args)
             yield args, local.install(*args, source, pin)
 
+    def private_reports(self):
+        feature = "specs/001-demo"
+        path = self.project / feature / "tasks.md"
+        path.parent.mkdir(parents=True)
+        for team in (self.project, self.team):
+            path.write_text("## Reviews\n\n## Later\nKeep this text.\n")
+            args = self.root / ("private-" + team.name), self.project, team
+            local.register(*args)
+            yield args, feature, path
+
+    def response(self, args, number, title="Limit"):
+        code = str(number) * 40
+        heads = ("a" * 40 if args[1] != args[2] else code, code)
+        pair = code + (", companion " + heads[0] if heads[0] != code else "")
+        entry = (f"- 2026-12-15, local full review, round {number}, at {pair}, clean: "
+                 "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"
+                 "  - Scope: AC1 | Reason: full | Proof: demo | Blockers: none\n"
+                 f"  - I1 [AC1]: {title}")
+        return heads, "Reviewer output\n" + entry + "\nEnd", entry
+
+    def test_local_save_recovery(self):
+        # AC3: either write can fail without replacing a conflicting history.
+        from unittest.mock import patch
+        for args, feature, path in self.private_reports():
+            store = local.LocalEvidence(*args)
+            heads, report, entry = self.response(args, 1, "Résumé")
+            base = path.read_text()
+            with patch.object(local.os, "replace", side_effect=InterruptedError):
+                with self.assertRaises(InterruptedError):
+                    store.capture(feature, heads, base, report, entry)
+            self.assertEqual(path.read_text(), base)
+            key = store.capture(feature, heads, base, report, entry)
+            with patch.object(local.os, "replace", side_effect=InterruptedError):
+                with self.assertRaises(InterruptedError):
+                    store.save(key, heads)
+            self.assertEqual(path.read_text(), base)
+            resumed = local.LocalEvidence(*args)
+            self.assertEqual(resumed.original(key)["response"], report)
+            with self.assertRaises(ValueError):
+                resumed.save(key, ("f" * 40, heads[1]))
+            path.write_text(base.replace("## Later", entry[:47] + "## Later"))
+            resumed.save(key, heads)
+            complete = path.read_text()
+            self.assertEqual(complete.count(entry), 1)
+            self.assertIn("Keep this text.", complete)
+            resumed.save(key, heads)
+            self.assertEqual(path.read_text(), complete)
+            changed = complete.replace("Résumé", "Edited")
+            path.write_text(changed)
+            with self.assertRaises(ValueError):
+                resumed.save(key, heads)
+            self.assertEqual(path.read_text(), changed)
+            path.write_text(complete)
+            (args[0] / "reports" / key).unlink()
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                resumed.save(key, heads)
+            self.assertEqual(path.read_text(), complete)
+
+    def test_copied_decision_cannot_authorize_another_report(self):
+        # AC3, AC4: the same ID can recur across reports.
+        for args, feature, path in self.private_reports():
+            store = local.LocalEvidence(*args)
+            for number in (1, 2):
+                heads, report, entry = self.response(args, number)
+                key = store.capture(feature, heads, path.read_text(), report, entry)
+                store.save(key, heads)
+                decision = f"- Accepted {heads[1]} round {number} I1: small impact"
+                lines = entry.splitlines() + [decision]
+                if number == 1:
+                    store.decide(key, "I1", "small impact")
+                    store = local.LocalEvidence(*args)
+                    store.save(key, heads)
+                    store.save(key, heads)
+                    self.assertEqual(path.read_text().count(decision), 1)
+                    store.check(feature, number, lines)
+                else:
+                    with self.assertRaises(ValueError):
+                        store.check(feature, number, lines)
+                    self.assertFalse(decision in path.read_text())
+                    self.assertIn("round 1 I1: small impact", path.read_text())
+
     def test_required_hook_matches_copy(self):
         # AC2: never authorize an absent, different or replaced required hook.
         from test_pr_candidate import git

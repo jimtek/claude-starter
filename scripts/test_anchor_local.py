@@ -32,6 +32,81 @@ class LocalTests(unittest.TestCase):
             path.chmod(0o755)
         return source, commit(source)
 
+    def git_fixture(self, worker):
+        from test_pr_candidate import git, commit
+        source, _ = self.distribution()
+        script = source / "scripts/anchor_git.py"
+        script.write_bytes(Path(__file__).with_name("anchor_git.py").read_bytes())
+        (source / "scripts/anchor_worker.py").write_text(
+            "#!/usr/bin/env python3\nANCHOR_WORKER_PROTOCOL = 1\n"
+            "import sys\nif '--anchor-probe' in sys.argv: sys.exit(0)\n" + worker)
+        pin = commit(source)
+        for repo in (self.project, self.team):
+            git(repo, "init", "-qb", "topic")
+            git(repo, "config", "user.email", "test@example.invalid")
+            git(repo, "config", "user.name", "Test")
+            (repo / "app").write_text("old")
+            commit(repo)
+        for team in (self.project, self.team):
+            args = self.root / ("controls-" + team.name), self.project, team
+            local.register(*args)
+            yield args, local.install(*args, source, pin)
+
+    def test_local_policy_precedes_discovery(self):
+        # AC2: no fallback to Git when the approved tool disappears.
+        from test_pr_candidate import git
+        import subprocess
+        for args, controls in self.git_fixture("sys.exit(1)"):
+            path = controls.git_policy
+            backup = path.rename(path.with_suffix(".saved"))
+            with self.assertRaises(ValueError):
+                with local.git_session(*args, default_branch="main"):
+                    self.fail("discovery enabled without policy")
+            backup.rename(path)
+            with local.git_session(*args, default_branch="main") as (active, env):
+                for root in args[1:]:
+                    observed = subprocess.check_output([active.git_policy, "-C", root, "rev-parse", "HEAD"],
+                                                       env=env, text=True).strip()
+                    self.assertEqual(observed, git(root, "rev-parse", "HEAD"))
+                run = subprocess.run([active.git_policy, "-C", args[2], "commit", "-m", "no"],
+                                     env=env, capture_output=True)
+                self.assertNotEqual(run.returncode, 0)
+
+    def test_local_hook_refusal_blocks_write(self):
+        # AC2, AC4: simulate a trusted supervisor, including a simultaneous index edit.
+        import subprocess
+        from test_pr_candidate import git
+        mode = self.root / "mode"
+        worker = f'''import json, subprocess
+from pathlib import Path
+request = json.load(sys.stdin)
+mode = Path({str(mode)!r}).read_text()
+if mode == "refuse":
+    sys.exit(1)
+if mode == "move":
+    repo = Path(request["repository"])
+    (repo / "app").write_text("changed")
+    subprocess.run(["git", "-C", repo, "add", "app"], check=True)
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            old = git(repo, "rev-parse", "HEAD")
+            command = ["commit", "-m", "approved"]
+            for scenario in ("refuse", "move", "protected", "ok"):
+                mode.write_text(scenario)
+                (repo / "app").write_text("new")
+                git(repo, "add", "app")
+                grant = dict(repository=str(repo), argv=command, branch="topic",
+                             heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                             tree=git(repo, "write-tree"))
+                default = "topic" if scenario == "protected" else "main"
+                with local.git_session(*args, default_branch=default, approval=grant) as (active, env):
+                    run = subprocess.run([active.git_policy, "-C", repo, *command],
+                                         capture_output=True, text=True, env=env)
+                self.assertEqual(run.returncode == 0, scenario == "ok", run.stderr)
+                self.assertEqual(git(repo, "rev-parse", "HEAD") == old, scenario != "ok")
+
     def test_unlaunchable_controls_keep_pin(self):
         # AC1, AC2: failure before activation leaves the old pair usable.
         from test_pr_candidate import commit

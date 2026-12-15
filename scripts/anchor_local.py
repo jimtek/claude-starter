@@ -817,18 +817,53 @@ def verify_local(home, project, team, feature, *, default_branch):
             raise ValueError("cannot establish reviewed ancestry, request a fresh full review") from error
 
 
+def copies_numbered_record(project, revision, public, numbers):
+    """Match copied text across features, regardless of the file containing the reference."""
+    import pr_candidate as verifier
+
+    def words(text):
+        return " " + " ".join(re.findall(r"\w+", text.casefold())) + " "
+
+    draft = words(public)
+
+    def copied(text):
+        phrase = words(text)
+        tokens = phrase.split()
+        return len(tokens) > 1 and not numbers.isdisjoint(tokens) and phrase in draft
+
+    paths = verifier.git(project, "ls-tree", "-r", "-z", "--name-only", revision, "--",
+                         "specs", "docs/handoff.md", "docs/lessons-learned.md", "docs/next-features.md")
+    records = [revision + ":" + path for path in os.fsdecode(paths).split("\0")
+               if path.startswith("docs/") or re.fullmatch(r"specs/[0-9]{3}-[a-z0-9-]+/(spec|plan|tasks)\.md", path)]
+    # Read committed blobs in batches. A task in one feature may name another.
+    for start in range(0, len(records), 64):
+        data = verifier.git(project, "show", "--no-textconv", *records[start:start + 64])
+        for line in os.fsdecode(data).splitlines():
+            if not any(number in line for number in numbers):
+                continue
+            text = re.sub(r"^#+\s*(?:T\d+:\s*)?", "", line.strip(), flags=re.I)
+            if copied(text):
+                return True
+
+    subjects = verifier.git(project, "log", "-z", "--format=%s", "--extended-regexp",
+                            "--grep=" + "|".join(sorted(numbers)), revision, "--")
+    return any(copied(subject) for subject in os.fsdecode(subjects).split("\0"))
+
+
 def mentions_companion_feature(project, revision, public):
     """Check copied names, headings and subjects against the reviewed companion."""
     import pr_candidate as verifier
 
-    candidates = set(re.findall(r"(?<!\d)[0-9]{3}(?!\d)", public))
-    if not candidates:
-        return False
     # Recognize labeled references even for removed features. Markdown, line
     # breaks and punctuation can separate the parts of a single reference.
     if (re.search(r"\b(?:specs?|features?)[\W_]+[0-9]{3}\b", public)
-            or re.search(r"(?<!\d)[0-9]{3}[\W_]+(?:ac|[tipdn])[0-9]+", public)):
+            or re.search(r"(?<!\d)[0-9]{3}[\W_]+(?:ac|[tipdn])[0-9]+\b", public)):
         return True
+    # Explicit public references have their own number space.
+    public = re.sub(r"(?:#|\b(?:issues?|http)\s+)[0-9]{3}\b(?!-[a-z])", " public-number ", public)
+    candidates = set(re.findall(r"(?<!\d)[0-9]{3}(?!\d)", public))
+    if not candidates:
+        return False
     paths = verifier.git(project, "ls-tree", "-d", "-z", "--name-only", revision + ":specs")
     folders = [name for name in os.fsdecode(paths).split("\0")
                if name[:3] in candidates and re.fullmatch(r"[0-9]{3}-[a-z0-9-]+", name)]
@@ -837,38 +872,18 @@ def mentions_companion_feature(project, revision, public):
     numbers = {name[:3] for name in folders}
     # Unlabeled ranges and lists need a known feature. Leave public ranges,
     # issue links, HTTP codes and counts alone.
-    groups = re.findall(r"(?<![\w#])(?<!http )(?<!issue )([0-9]{3})\s*"
+    groups = re.findall(r"(?<!\w)([0-9]{3})\s*"
                         r"(?:[-–—/,]|\b(?:and|or|to|through)\b)\s*([0-9]{3})\b", public)
     if any(first in numbers or last in numbers for first, last in groups):
         return True
-    headings = set(re.findall(r"(?<![\w#])(?<!http )(?<!issue )(\d{3}):(?=[ \t]+\S)", public))
+    headings = set(re.findall(r"(?<!\w)(\d{3}):(?=[ \t]+\S)", public))
     if any(name in public or name[:3] in headings for name in folders):
         return True
 
-    # Compare the words of actual records so punctuation and wrapping don't matter.
-    def words(text):
-        return " " + " ".join(re.findall(r"\w+", text.casefold())) + " "
-
-    draft = words(public)
-    files = verifier.git(project, "ls-tree", "-r", "-z", "--name-only", revision, "--",
-                         *("specs/" + name + "/spec.md" for name in folders))
-    for path in os.fsdecode(files).split("\0"):
-        if path:
-            spec = verifier.git(project, "cat-file", "blob", revision + ":" + path).decode()
-            heading = words(spec.lstrip().partition("\n")[0])
-            if path.split("/")[1][:3] in heading.split() and heading in draft:
-                return True
-
-    if any(re.search(rf"\b{number} (?:later|review|round|plan|tasks?|spec)\b", draft)
+    if any(re.search(rf"\b{number}[\W_]+(?:later|review|round|plan|tasks?|spec)\b", public)
            for number in numbers):
         return True
-    subjects = verifier.git(project, "log", "-z", "--format=%s", "--extended-regexp",
-                            "--grep=" + "|".join(sorted(numbers)), revision, "--")
-    for subject in os.fsdecode(subjects).split("\0"):
-        phrase = words(subject)
-        if phrase in draft and len(phrase.split()) > 1 and numbers.intersection(phrase.split()):
-            return True
-    return False
+    return copies_numbered_record(project, revision, public, numbers)
 
 
 def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit,

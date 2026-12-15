@@ -3,15 +3,20 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
+
+if sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pr_candidate import within
 
 
 def roots(home, project, team):
     pair = [Path(root).resolve(strict=True) for root in (project, team)]
     if not home.is_absolute() or home.resolve() != home or any(
-            not root.is_dir() or home == root or home in root.parents or root in home.parents
+            not root.is_dir() or within(home, root) or (home.exists() and within(root, home))
             for root in pair):
         raise ValueError("use a canonical private directory outside both repositories")
-    if any(a in b.parents for a, b in (pair, pair[::-1])):
+    if pair[0] != pair[1] and any(within(a, b) for a, b in (pair, pair[::-1])):
         raise ValueError("nested repository roots")
     return list(map(str, pair))
 

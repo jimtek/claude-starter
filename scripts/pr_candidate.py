@@ -40,6 +40,20 @@ def head(repo):
     return git(repo, "rev-parse", "HEAD").decode().strip()
 
 
+def within(path, root):
+    """Match existing ancestors by identity, even for a new destination."""
+    path = path.resolve()
+    identity = root.stat()
+    for ancestor in (path, *path.parents):
+        try:
+            current = ancestor.stat()
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(current, identity):
+            return True
+    return False
+
+
 def team_repo(project):
     path = "docs/adopted-repo.md"
     if not git(project, "ls-tree", "HEAD", "--", path):
@@ -50,7 +64,7 @@ def team_repo(project):
         raise ValueError("expected one relative Code repo path")
     team = (project / matches[0]).resolve(strict=True)
     if (os.path.normpath(matches[0]) != os.path.relpath(team, project)
-            or team == project or team in project.parents or project in team.parents
+            or within(team, project) or within(project, team)
             or Path(os.fsdecode(git(team, "rev-parse", "--show-toplevel")).strip()).resolve() != team):
         raise ValueError("expected a separate team repo at its recorded relative path")
     return team
@@ -59,7 +73,7 @@ def team_repo(project):
 def snapshot(project, team, target):
     base = Path(os.path.commonpath([project, team]))
     target = target.resolve()
-    if any(target == repo or repo in target.parents for repo in (project, team)):
+    if any(within(target, repo) for repo in (project, team)):
         raise ValueError("choose a new snapshot directory outside the repositories")
     target.mkdir()  # Refuse to reuse or overwrite a snapshot.
     copies = {}
@@ -518,7 +532,7 @@ def isolated_checks(project, team, operation, worker):
         raise ValueError("isolation unavailable: supply an absolute host worker path and retry")
     worker = worker.resolve()
     if (not worker.is_file() or not os.access(worker, os.X_OK)
-            or project in worker.parents or team in worker.parents):
+            or within(worker, project) or within(worker, team)):
         raise ValueError("isolation unavailable: supply a worker outside both repositories and retry")
 
     try:
@@ -566,7 +580,7 @@ WORKFLOW_FILES = (
 def pinned(project, team, args):
     """Only the host supplies this launcher, its source, the full pin and the worker."""
     def outside(path):
-        return all(path != repo and repo not in path.parents for repo in (project, team))
+        return all(not within(path, repo) for repo in (project, team))
 
     if not (sys.flags.isolated and sys.flags.no_site) or not outside(Path(__file__).resolve()):
         raise ValueError("retry with python3 -I -S and a trusted launcher outside both repositories")
@@ -667,7 +681,7 @@ def main():
     if args.command == "protected" or args.host_git:
         policy = args.git_policy if args.command == "protected" else args.host_git
         if (not policy or not policy.is_absolute() or not policy.is_file()
-                or Path.cwd() in policy.resolve().parents or not os.access(policy, os.X_OK)):
+                or within(policy, Path.cwd()) or not os.access(policy, os.X_OK)):
             raise ValueError("restore trusted Git policy outside the candidate and retry")
         GIT = str(policy.resolve())
     if args.command in ("pinned", "protected"):

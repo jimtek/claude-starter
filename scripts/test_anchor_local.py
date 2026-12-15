@@ -1267,6 +1267,36 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                         lookup=lookup if existing else lambda route: None,
                                         approve=lambda scope: False, submit=self.fail)
 
+    def test_companion_drafts_check_committed_headings_and_subjects(self):
+        # AC5. Use the actual private text, including older punctuation and word order.
+        from test_pr_candidate import git
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            other = args[1] / "specs/042-export"
+            other.mkdir()
+            heading = "# 042 Export the selected rows"
+            subject = "Record 042 review round 2"
+            (other / "spec.md").write_text(heading + "\n")
+            git(args[1], "add", "-A")
+            git(args[1], "commit", "-qm", subject)
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (heading, "Notes: 042 EXPORT the selected rows", subject,
+                                 "From `record 042  review round 2`"):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    local.publish_local(*args, default_branch="main", existing=existing,
+                                        title="Export 042 rows", body="Record 042 items in issue #042",
+                                        lookup=lookup if existing else lambda route: None,
+                                        approve=lambda scope: False, submit=self.fail)
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

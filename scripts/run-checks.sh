@@ -20,9 +20,12 @@ check() {
   [ "$code" -eq 0 ] || failures=$((failures + 1))
 }
 
+# Projects may also copy just this runner to check a library.
+if [ -f "$ANCHOR_SCRIPTS/anchor_local.py" ] || [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ]; then
 # The child shell expands the exported script directory after adoption changes cwd.
 # shellcheck disable=SC2016
 check controller 'python3 "$ANCHOR_SCRIPTS/test_anchor_local.py"'
+fi
 check test '{{TEST_COMMAND}}'
 check lint '{{LINT_COMMAND}}'
 check build '{{BUILD_COMMAND}}'

@@ -806,25 +806,36 @@ def merge_status(args, default_branch):
         return result
 
 
-def local_profile(profile):
+def local_profile(profile, pair):
     """Resolve the approved local image and the active Docker context during setup."""
     import shutil
+    import anchor_worker
+
+    def independent(value):
+        path = Path(value)
+        if not path.is_absolute() or any(within(path, Path(root)) for root in pair):
+            raise ValueError("require independent runtime tools and sockets")
+        return str(path.resolve())
+
     if "image" in profile:
-        import anchor_worker
         docker = shutil.which("docker")
         if not docker:
             raise ValueError("start an approved local Docker context before setup")
         endpoint = subprocess.check_output(
-            [docker, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+            [independent(docker), "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
             text=True, timeout=30).strip()
         if not endpoint.startswith("unix:///"):
             raise ValueError("select a local Unix socket Docker context")
         runtime = dict(docker=str(Path(docker).resolve(strict=True)),
                        socket=str(Path(endpoint[7:]).resolve(strict=True)), image=profile["image"],
                        setup=profile.get("setup", []), readiness=profile.get("readiness", []))
-        with tempfile.TemporaryDirectory() as client:
-            anchor_worker.select_runtime([dict(runtime, client=client)])
         profile["runtimes"] = [runtime]
+    runtimes = profile.get("runtimes", [])
+    for runtime in runtimes:
+        for name in ("docker", "socket"):
+            independent(runtime[name])
+    with tempfile.TemporaryDirectory() as client:
+        anchor_worker.select_runtime([dict(item, client=client) for item in runtimes])
     if "destination" in profile:
         gh = shutil.which("gh")
         if not gh:
@@ -858,7 +869,7 @@ def command_line():
                 if record.is_symlink():
                     raise ValueError("restore the private worker profile")
                 profile["runtimes"] = json.loads(record.read_bytes())
-            profile = local_profile(profile)
+            profile = local_profile(profile, roots(*args))
         return configure(*args, opts.source, opts.pin, operation=opts.action, mode=opts.mode,
                          runtimes=profile.get("runtimes", []), github=profile.get("github"))
     info = status(*args)

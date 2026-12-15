@@ -824,11 +824,23 @@ def mentions_companion_feature(project, revision, public):
     candidates = set(re.findall(r"(?<!\d)[0-9]{3}(?!\d)", public))
     if not candidates:
         return False
+    # Recognize labeled references even for removed features. Markdown, line
+    # breaks and punctuation can separate the parts of a single reference.
+    if (re.search(r"\b(?:specs?|features?)[\W_]+[0-9]{3}\b", public)
+            or re.search(r"(?<!\d)[0-9]{3}[\W_]+(?:ac|[tipdn])[0-9]+", public)):
+        return True
     paths = verifier.git(project, "ls-tree", "-d", "-z", "--name-only", revision + ":specs")
     folders = [name for name in os.fsdecode(paths).split("\0")
                if name[:3] in candidates and re.fullmatch(r"[0-9]{3}-[a-z0-9-]+", name)]
     if not folders:
         return False
+    numbers = {name[:3] for name in folders}
+    # Unlabeled ranges and lists need a known feature. Leave public ranges,
+    # issue links, HTTP codes and counts alone.
+    groups = re.findall(r"(?<![\w#])(?<!http )(?<!issue )([0-9]{3})\s*"
+                        r"(?:[-–—/,]|\b(?:and|or|to|through)\b)\s*([0-9]{3})\b", public)
+    if any(first in numbers or last in numbers for first, last in groups):
+        return True
     headings = set(re.findall(r"(?<![\w#])(?<!http )(?<!issue )(\d{3}):(?=[ \t]+\S)", public))
     if any(name in public or name[:3] in headings for name in folders):
         return True
@@ -847,7 +859,9 @@ def mentions_companion_feature(project, revision, public):
             if path.split("/")[1][:3] in heading.split() and heading in draft:
                 return True
 
-    numbers = {name[:3] for name in folders}
+    if any(re.search(rf"\b{number} (?:later|review|round|plan|tasks?|spec)\b", draft)
+           for number in numbers):
+        return True
     subjects = verifier.git(project, "log", "-z", "--format=%s", "--extended-regexp",
                             "--grep=" + "|".join(sorted(numbers)), revision, "--")
     for subject in os.fsdecode(subjects).split("\0"):
@@ -896,9 +910,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
                        heads[0][:7], *(value[:7] for value in history)]
             if (any(value.casefold() in public for value in private)
                     or mentions_companion_feature(project, heads[0], public)
-                    or re.search(r"(?<!\d)\d{3}[ \t-]+(?:ac|t)\d+", public)
-                    or re.search(r"\bspecs?/\d{3}-|\bspec[ \t-]+\d{3}\b"
-                                 r"|, companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
+                    or re.search(r", companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
                 raise ValueError("remove private companion references")
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError("restore the original tasks file")

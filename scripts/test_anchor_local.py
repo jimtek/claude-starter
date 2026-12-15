@@ -117,6 +117,44 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         commit(args[1])
         return key
 
+    def test_captured_delta_target(self):
+        # AC4: always compare the revision returned to the caller.
+        from unittest.mock import patch
+        import pr_candidate as verifier
+        from test_pr_candidate import git, commit
+        original = verifier.check_delta
+        for args, path in self.review_projects():
+            with self.subTest(layout=args[2].name):
+                self.save_fixture_review(args, path)
+                repo = args[2]
+                approved = git(repo, "rev-parse", "HEAD")
+                (repo / "app").write_text("unreviewed")
+                bad = commit(repo)
+
+                def changed(root, *values, **options):
+                    if not root.samefile(repo):
+                        return original(root, *values, **options)
+                    git(root, "switch", "-q", "--detach", approved)
+                    try:
+                        return original(root, *values, **options)
+                    finally:
+                        git(root, "switch", "-q", "topic")
+
+                with patch.object(verifier, "check_delta", changed):
+                    with self.assertRaisesRegex(ValueError, bad):
+                        local.verify_local(*args, default_branch="main")
+
+    def test_exact_local_entry(self):
+        # AC3, AC4: compare evidence before blank-line normalization.
+        from test_pr_candidate import commit
+        for args, path in self.review_projects():
+            with self.subTest(layout=args[2].name):
+                self.save_fixture_review(args, path)
+                path.write_text(path.read_text().replace("\n  - Scope:", "\n\n  - Scope:"))
+                commit(args[1])
+                with self.assertRaisesRegex(ValueError, "changed|differ|fresh"):
+                    local.verify_local(*args, default_branch="main")
+
     def test_local_history_checks_each_parent(self):
         # AC4: a clean endpoint cannot hide a reverted side branch.
         from test_pr_candidate import git, commit

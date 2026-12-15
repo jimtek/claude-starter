@@ -396,13 +396,18 @@ class LocalEvidence:
         _, _, tail = split_reviews(base)
         boundary = len(base) - len(tail) + (1 if tail else 0)
         before, after = base[:boundary].encode(), base[boundary:].encode()
-        addition = ("" if before.endswith(b"\n") else "\n") + "\n".join(self.lines(record)) + "\n\n"
-        expected = before + addition.encode() + after
+        lines = self.lines(record)
+        def render(count):
+            start = "" if before.endswith(b"\n") else "\n"
+            return (start + "\n".join(lines[:count]) + "\n\n").encode()
+
+        addition = render(len(lines))
+        expected = before + addition + after
         saved = path.read_bytes()
         middle = saved[len(before):len(saved)-len(after)]
-        # The blank line after a completed report precedes later decisions.
-        prefix = middle[:-1] if middle.endswith(b"\n\n") else middle
-        if (saved != before + middle + after or not addition.encode().startswith(prefix)
+        prior = range(len(lines) - len(record["decisions"]), len(lines))
+        matches = addition.startswith(middle) or any(middle == render(n) for n in prior)
+        if (saved != before + middle + after or not matches
                 or expected.count(record["entry"].encode()) != 1):
             offset = next((i for i, (x, y) in enumerate(zip(saved, expected)) if x != y),
                           min(len(saved), len(expected)))

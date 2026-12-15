@@ -855,7 +855,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
                        heads[0][:7], *(value[:7] for value in history)]
             if (any(value.casefold() in public for value in private)
-                    or re.search(r"(?<!\d)" + feature[6:9] + r"(?:-ac|[ \t-]+t)\d+", public)
+                    or re.search(r"(?<!\d)" + feature[6:9] + r"[ \t-]+(?:ac|t)\d+", public)
                     or re.search(r"\bspecs?/\d{3}-|\bspec[ -]+" + feature[6:9] +
                                  r"\b|, companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
                 raise ValueError("remove private companion references")

@@ -247,6 +247,170 @@ def run_checks(home, project, team, operation, *, default_branch):
         return json.loads(result.stdout)
 
 
+def atomic_save(path, data, prior=None):
+    """Serialize cooperating writers and compare the previous bytes before replacing."""
+    import fcntl
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as pending:
+        temp = Path(pending.name)
+        pending.write(data)
+        pending.flush()
+        os.fsync(pending.fileno())
+    try:
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            if path.is_symlink() or (path.read_bytes() if path.exists() else None) != prior:
+                raise ValueError(f"{path.name} changed during save, inspect and retry")
+            if prior is not None:
+                temp.chmod(path.stat().st_mode & 0o777)
+            os.replace(temp, path)
+        finally:
+            os.close(directory)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
 class LocalEvidence:
+    """Private continuity for one trusted local registration, without signing."""
+    mode = "local"
+
     def __init__(self, home, project, team):
-        raise NotImplementedError
+        self.args = home, project, team
+        self.project = Path(project).resolve(strict=True)
+        self.directory = home / "reports"
+        self.binding = self.registration()
+        self.directory.mkdir(mode=0o700, exist_ok=True)
+        self.validate()
+
+    def registration(self):
+        if policy(*self.args) != self.mode:
+            raise ValueError("local evidence is disabled for this registration")
+        return digest((self.args[0] / "policy.json").read_text())
+
+    def validate(self):
+        if (self.registration() != self.binding or self.directory.is_symlink()
+                or self.directory.stat().st_uid != os.getuid() or self.directory.stat().st_mode & 0o077):
+            raise ValueError("restore private local evidence and retry")
+
+    def key(self, feature, position, entry):
+        if not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", feature):
+            raise ValueError("invalid feature")
+        return digest([self.binding, feature, position, entry])
+
+    def path(self, key):
+        self.validate()
+        if not re.fullmatch("[0-9a-f]{64}", key):
+            raise ValueError("invalid evidence reference")
+        return self.directory / key
+
+    def persist(self, key, record, prior=None):
+        value = json.dumps({"record": record, "digest": digest(record)}).encode()
+        atomic_save(self.path(key), value, prior)
+
+    def original(self, key):
+        path = self.path(key)
+        try:
+            if path.is_symlink():
+                raise ValueError("invalid record")
+            data = json.loads(path.read_bytes())
+            record = data["record"]
+            if (digest(record) != data["digest"] or self.key(record["feature"], record["position"],
+                                                            record["entry"]) != key):
+                raise ValueError("damaged record")
+            return record
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise ValueError("original unavailable, preserve history and request a fresh full review") from error
+
+    def capture(self, feature, heads, base, response, entry):
+        from pr_candidate import FINAL, SCOPE, next_round, review_entries, review_mode, split_reviews
+        lines = entry.splitlines()
+        header = FINAL.fullmatch(lines[0]) if lines else None
+        if (not header or review_mode(header) != self.mode or entry != "\n".join(lines)
+                or len(lines) < 2 or not SCOPE.fullmatch(lines[1])
+                or any(not line.startswith("  - ") for line in lines[1:])
+                or ("\n" + response + "\n").count("\n" + entry + "\n") != 1):
+            raise ValueError("require the exact local entry from the independent response")
+        companion = not self.project.samefile(self.args[2])
+        if (bool(header[4]) != companion or tuple(heads) != (header[4] or header[3], header[3])
+                or int(header["round"]) != next_round(base)):
+            raise ValueError("review round or revisions changed")
+        _, history, _ = split_reviews(base)
+        position = 1 + sum(1 for i, _, found in review_entries(history)
+                           if found or not re.match(r"^- [^,]+, T[1-9]\d*(?:-T[1-9]\d*)?, round ", history[i]))
+        key = self.key(feature, position, entry)
+        record = dict(feature=feature, heads=list(heads), base=base, response=response,
+                      entry=entry, position=position, round=int(header["round"]), decisions={})
+        if self.path(key).exists():
+            if dict(self.original(key), decisions={}) != record:
+                raise ValueError("conflicting original report")
+        else:
+            self.persist(key, record)
+        return key
+
+    def decide(self, key, finding, reason):
+        """Only the trusted interaction may call this after an explicit decision."""
+        from pr_candidate import FINDING, SCOPE
+        prior = self.path(key).read_bytes()
+        record = self.original(key)
+        lines = record["entry"].splitlines()
+        blockers = SCOPE.fullmatch(lines[1])["blockers"].split(", ")
+        eligible = {m[1] + m[2] for line in lines if (m := FINDING.fullmatch(line)) and m[1] == "I"}
+        if (finding not in eligible or finding in blockers or not reason.strip()
+                or reason.splitlines() != [reason] or reason != reason.strip()):
+            raise ValueError("require an eligible finding and explicit one-line reason")
+        decisions = record["decisions"]
+        if finding in decisions:
+            if decisions[finding] != reason:
+                raise ValueError("decision conflicts with the saved reason")
+            return
+        if any(int(old[1:]) > int(finding[1:]) for old in decisions):
+            raise ValueError("record decisions in finding order")
+        decisions[finding] = reason
+        self.persist(key, record, prior)
+
+    @staticmethod
+    def lines(record):
+        return record["entry"].splitlines() + [
+            f"- Accepted {record['heads'][1]} round {record['round']} {key}: {reason}"
+            for key, reason in record["decisions"].items()]
+
+    def check(self, feature, position, lines):
+        end = next((i for i in range(1, len(lines)) if not lines[i].startswith("  - ")), len(lines))
+        record = self.original(self.key(feature, position, "\n".join(lines[:end])))
+        if self.lines(record) != [line for line in lines if not re.fullmatch(r"- Evidence T[1-9]\d*: \S.*", line)]:
+            raise ValueError("review decisions differ from the saved original")
+
+    def save(self, key, heads):
+        from pr_candidate import split_reviews
+        record = self.original(key)
+        if list(heads) != record["heads"]:
+            raise ValueError("reviewed revisions changed, request fresh review")
+        path = self.project / record["feature"] / "tasks.md"
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError("require the original tasks file")
+        base = record["base"]
+        _, _, tail = split_reviews(base)
+        boundary = len(base) - len(tail) + (1 if tail else 0)
+        before, after = base[:boundary].encode(), base[boundary:].encode()
+        addition = ("" if before.endswith(b"\n") else "\n") + "\n".join(self.lines(record)) + "\n\n"
+        expected = before + addition.encode() + after
+        saved = path.read_bytes()
+        middle = saved[len(before):len(saved)-len(after)]
+        # The blank line after a completed report precedes later decisions.
+        prefix = middle[:-1] if middle.endswith(b"\n\n") else middle
+        if (saved != before + middle + after or not addition.encode().startswith(prefix)
+                or expected.count(record["entry"].encode()) != 1):
+            offset = next((i for i, (x, y) in enumerate(zip(saved, expected)) if x != y),
+                          min(len(saved), len(expected)))
+            raise ValueError(f"conflicting history in {path} at byte {offset}, preserve it and inspect")
+        if self.original(key) != record:
+            raise ValueError("private evidence changed during recovery")
+        if saved != expected:
+            atomic_save(path, expected, saved)
+        if path.read_bytes() != expected or expected.count(record["entry"].encode()) != 1:
+            raise ValueError("cannot confirm a unique saved entry, inspect the history")
+        return record["round"], path

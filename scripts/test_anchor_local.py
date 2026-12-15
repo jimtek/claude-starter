@@ -131,6 +131,60 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             self.save_fixture_review(args, path)
             yield args, path, remote
 
+    def test_discovery_before_probe(self):
+        # AC1, AC2: do not execute discovered tools or contact sockets under either root.
+        import io, json, sys
+        from unittest.mock import patch
+        import anchor_worker
+        source, pin = self.distribution()
+        trusted = self.root / "docker"
+        trusted.touch()
+        for team in (self.project, self.team):
+            action = "setup" if team == self.project else "adopt"
+            argv = ["ctl", action, str(self.home), str(self.project), str(team),
+                    "--source", str(source), "--pin", pin]
+            for kind in ("docker", "socket"):
+                candidate = team / kind
+                candidate.touch()
+                with self.subTest(kind=kind, layout=team.name), patch.object(sys, "argv", argv), \
+                        patch.object(sys, "stdin", io.StringIO(json.dumps(dict(image="sha256:"+"a"*64)))), \
+                        patch("shutil.which", return_value=str(candidate if kind == "docker" else trusted)), \
+                        patch("subprocess.check_output", return_value="unix://"+str(candidate)) as observed, \
+                        patch.object(anchor_worker, "select_runtime", side_effect=ValueError) as probe:
+                    with self.assertRaises(ValueError):
+                        local.command_line()
+                    if kind == "docker":
+                        observed.assert_not_called()
+                    probe.assert_not_called()
+
+    def test_worker_before_activation(self):
+        # AC1, AC5: only the normal command validates a usable host before calling the installer.
+        import io, json, sys
+        from unittest.mock import patch
+        import anchor_worker
+        source, pin = self.distribution()
+        for team in (self.project, self.team):
+            home = self.root / ("profile-"+team.name)
+            args = home, self.project, team
+            runtime = dict(docker="/bin/echo", socket=str(self.root/"missing"), image="sha256:"+"a"*64)
+            profile = dict(runtimes=[runtime])
+            def invoke(action, data):
+                argv = ["ctl", action, *map(str, args), "--source", str(source), "--pin", pin]
+                with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(data))):
+                    return local.command_line()
+            action = "setup" if team == self.project else "adopt"
+            with self.assertRaisesRegex(ValueError, "runtime"):
+                invoke(action, profile)
+            self.assertFalse(home.exists())
+            with patch.object(anchor_worker, "select_runtime", return_value=runtime):
+                invoke(action, profile)
+            prior = (home/"current").read_bytes()
+            with self.assertRaisesRegex(ValueError, "runtime"):
+                invoke("upgrade", {})
+            self.assertEqual((home/"current").read_bytes(), prior)
+            with patch.object(anchor_worker, "select_runtime", return_value=runtime):
+                self.assertEqual(invoke("upgrade", {})["mode"], "local")
+
     def test_setup_registers_local_final_review(self):
         # AC1, AC5: installation and subsequent discovery are normal commands.
         import json, subprocess, sys

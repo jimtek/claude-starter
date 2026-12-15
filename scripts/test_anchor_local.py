@@ -7,6 +7,50 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def test_history_backup_does_not_authorize_private_recovery(self):
+        # AC3. A second interruption on the same heads needs its own consent.
+        import hashlib
+        from unittest.mock import patch
+        for args, path, key in self.orphaned_reviews():
+            with self.subTest(layout=args[2].name):
+                store = local.LocalEvidence(*args[:3])
+                record = store.path(key)
+                history = path.read_bytes()
+                offers, calls = [], []
+                def fresh(request):
+                    calls.append(request["scope"])
+                    return self.reply(request, finding=True)
+                def run(recover=None):
+                    return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                              dispatch=fresh, recover=recover)
+                with patch.object(local, "run_checks", side_effect=ValueError("offline")):
+                    with self.assertRaisesRegex(ValueError, "offline"):
+                        run(lambda offer: offers.append(offer) or True)
+                self.assertEqual(Path(offers[0]["backup"]).read_bytes(), history)
+                self.assertFalse(calls)
+                clean = path.read_bytes()
+                damaged = b"new damage after the history backup"
+                record.write_bytes(damaged)
+                with self.assertRaisesRegex(ValueError, "private recovery declined"):
+                    run(lambda offer: offers.append(offer) or False)
+                self.assertEqual(len(offers), 2)
+                self.assertEqual(offers[1]["path"], str(record))
+                self.assertEqual(offers[1]["sha256"], hashlib.sha256(damaged).hexdigest())
+                self.assertFalse(Path(offers[1]["backup"]).exists())
+                with self.assertRaisesRegex(ValueError, "private recovery declined"):
+                    run()
+                self.assertEqual(record.read_bytes(), damaged)
+                self.assertEqual(path.read_bytes(), clean)
+                calls.clear()
+                result = run(lambda offer: offers.append(offer) or True)
+                self.assertEqual(len(offers), 3)
+                self.assertEqual(Path(offers[2]["backup"]).read_bytes(), damaged)
+                self.assertEqual(result["key"], key)
+                self.assertEqual(run(lambda offer: self.fail("duplicate prompt")), result)
+                self.assertEqual(calls, ["full"])
+                self.assertEqual(store.original(key)["decisions"], {})
+                self.assertEqual(path.read_text().count("local full review"), 1)
+
     def test_recovery_handles_damaged_capture_before_save(self):
         # AC3. The private response may be damaged before tasks.md changes.
         from test_pr_candidate import git
@@ -454,7 +498,12 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
                     run(recover=consent)
             self.assertEqual(Path(offers[-1]["backup"]).read_bytes(), saved)
             self.assertNotIn(b"Preserve", path.read_bytes())
-            result = run()
+            private = []
+            result = run(recover=lambda offer: private.append(offer) or True)
+            self.assertEqual(len(private), int(args[1] != args[2]))
+            if private:
+                self.assertEqual(private[0]["path"], str(store.path(key)))
+                self.assertEqual(Path(private[0]["backup"]).read_bytes(), b"damaged")
             self.assertEqual(result["round"], 1)
             self.assertEqual(run(), result)
             self.assertEqual(calls, ["full"])

@@ -837,13 +837,16 @@ def copies_numbered_record(project, revision, public, numbers):
                if path.startswith("docs/") or re.fullmatch(r"specs/[0-9]{3}-[a-z0-9-]+/(spec|plan|tasks)\.md", path)]
     # Read committed blobs in batches. A task in one feature may name another.
     for start in range(0, len(records), 64):
-        data = verifier.git(project, "show", "--no-textconv", *records[start:start + 64])
-        for line in os.fsdecode(data).splitlines():
-            if not any(number in line for number in numbers):
-                continue
-            text = re.sub(r"^#+\s*(?:T\d+:\s*)?", "", line.strip(), flags=re.I)
-            if copied(text):
-                return True
+        data = os.fsdecode(verifier.git(project, "show", "--no-textconv", *records[start:start + 64]))
+        # Keep headings and single-line records. Prose can wrap across lines
+        # or share one line with other sentences in a handoff.
+        for record in (data.splitlines(), re.split(r"(?<=[.!?;])\s+|\n\s*\n", data)):
+            for line in record:
+                if not any(number in line for number in numbers):
+                    continue
+                text = re.sub(r"^#+\s*(?:T\d+:\s*)?", "", line.strip(), flags=re.I)
+                if copied(text):
+                    return True
 
     subjects = verifier.git(project, "log", "-z", "--format=%s", "--extended-regexp",
                             "--grep=" + "|".join(sorted(numbers)), revision, "--")
@@ -869,11 +872,13 @@ def mentions_companion_feature(project, revision, public):
 
     # Recognize labeled references even for removed features. Markdown, line
     # breaks and punctuation can separate the parts of a single reference.
-    if (re.search(r"\b(?:specs?|features?)[\W_]+[0-9]{3}\b", public)
-            or re.search(r"(?<!\d)[0-9]{3}[\W_]+(?:ac|[tipdn])[0-9]+\b", public)):
+    if re.search(r"\b(?:specs?|features?)[\W_]+[0-9]{3}\b", public):
         return True
-    # Explicit public references have their own number space.
+    # Resolve explicit public references before interpreting ambiguous
+    # labels such as an issue's priority as private finding identifiers.
     public = re.sub(r"(?:#|\b(?:issues?|http)\s+)[0-9]{3}\b(?!-[a-z])", " public-number ", public)
+    if re.search(r"(?<!\d)[0-9]{3}[\W_]+(?:ac|[tipdn])[0-9]+\b", public):
+        return True
     candidates = set(re.findall(r"(?<!\d)[0-9]{3}(?!\d)", public))
     if not candidates:
         return False

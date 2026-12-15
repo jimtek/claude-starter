@@ -1321,6 +1321,35 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                         lookup=lookup if existing else lambda route: None,
                                         approve=lambda scope: False, submit=self.fail)
 
+    def test_copied_task_titles_and_public_issue_text(self):
+        # AC5. A task can refer to a different feature. Public words can begin with an ID.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            other = args[1] / "specs/042-export"
+            other.mkdir()
+            (other / "spec.md").write_text("# 042: Export\n")
+            tasks = args[1] / args[3] / "tasks.md"
+            title = "Verify export compatibility with 042"
+            tasks.write_text(tasks.read_text().replace("T1: Demo", "T1: " + title))
+            commit(args[1])
+            self.save_fixture_review(args, tasks)
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    draft = dict(title="Checks", body="Passed")
+                    with self.subTest(update=bool(existing), field=field):
+                        draft[field] = title
+                        with self.assertRaisesRegex(ValueError, "private"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft[field] = "Fix #123: i18n and #042: i18n"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

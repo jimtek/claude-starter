@@ -52,6 +52,43 @@ class LocalTests(unittest.TestCase):
             local.register(*args)
             yield args, local.install(*args, source, pin)
 
+    def test_required_hook_matches_copy(self):
+        # AC2: never authorize an absent, different or replaced required hook.
+        from test_pr_candidate import git
+        import subprocess
+        scenario = self.root / "case"
+        worker = f'''import json
+from pathlib import Path
+q = json.load(sys.stdin)
+if Path({str(scenario)!r}).read_text() == "changed":
+    (Path(q["repository"]) / ".githooks/pre-commit").write_text("changed")
+print(json.dumps(dict(q, status="passed", isolated=True)))
+'''
+        for args, _ in self.git_fixture(worker):
+            repo = args[2]
+            git(repo, "config", "core.hooksPath", ".githooks")
+            hook = repo / ".githooks/pre-commit"
+            hook.parent.mkdir()
+            for action in ("missing", "different", "changed", "ok"):
+                with self.subTest(layout=repo.name, scenario=action):
+                    scenario.write_text(action)
+                    hook.write_text("#!/bin/sh\nexit 0\n")
+                    hook.chmod(0o755)
+                    if action != "missing":
+                        git(repo, "add", ".githooks")
+                    if action in ("missing", "different"):
+                        hook.write_text("#!/bin/sh\nexit 1\n")
+                    (repo / "app").write_text(action)
+                    git(repo, "add", "app")
+                    grant = dict(repository=str(repo), branch="topic", argv=["commit", "-m", "checked"],
+                                 heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                                 tree=git(repo, "write-tree"))
+                    with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                        run = subprocess.run([active.git_policy, "-C", repo, *grant["argv"]],
+                                             env=env, text=True, capture_output=True)
+                    self.assertEqual(run.returncode == 0, action == "ok", run.stderr)
+                    self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], action != "ok")
+
     def test_worker_refreshes_only_candidate_revisions(self):
         # AC1, AC2: a fresh request can follow either repository moving.
         from test_pr_candidate import git, commit

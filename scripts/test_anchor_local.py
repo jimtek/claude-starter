@@ -7,6 +7,66 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def test_recovery_handles_damaged_capture_before_save(self):
+        # AC3. The private response may be damaged before tasks.md changes.
+        from test_pr_candidate import git
+        from unittest.mock import patch
+        for args, path in self.review_projects():
+            store = local.LocalEvidence(*args[:3])
+            heads = [git(root, "rev-parse", "HEAD") for root in args[1:3]]
+            base = path.read_text()
+            request = dict(project=args[1], code=args[2], heads=heads, round=1, run_id="fixture")
+            reply = self.reply(request, finding=True)
+            key = store.capture(args[3], heads, base, reply["response"], reply["entry"])
+            record = store.path(key)
+            damaged = b"damaged private response\xff"
+            record.write_bytes(damaged)
+            other = store.path("f" * 64)
+            other.write_bytes(b"unrelated damage")
+            prior = self.reply(request, finding=True)["entry"].replace("Layout problem", "Earlier finding")
+            previous = store.capture(args[3], heads, base + "\n", prior, prior)
+            store.decide(previous, "I1", "Keep earlier reason")
+            previous_bytes = store.path(previous).read_bytes()
+            calls, offers = [], []
+            def fresh(info):
+                calls.append(info["scope"])
+                return self.reply(info, finding=True)
+            def run(consent):
+                return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                          dispatch=fresh, recover=consent)
+            with self.assertRaisesRegex(ValueError, "recover"):
+                run(lambda offer: offers.append(offer) or False)
+            self.assertEqual(offers[0]["path"], str(record))
+            self.assertEqual(offers[0]["heads"], heads)
+            self.assertFalse(Path(offers[0]["backup"]).exists())
+            self.assertEqual(record.read_bytes(), damaged)
+            with patch.object(local, "atomic_save", side_effect=OSError("backup failed")):
+                with self.assertRaisesRegex(OSError, "backup failed"):
+                    run(lambda offer: True)
+            self.assertEqual(record.read_bytes(), damaged)
+            def change(offer):
+                record.write_bytes(b"new state")
+                return True
+            with self.assertRaisesRegex(ValueError, "changed"):
+                run(change)
+            self.assertEqual(record.read_bytes(), b"new state")
+            self.assertEqual(path.read_text(), base)
+            record.write_bytes(damaged)
+            calls.clear()
+            with patch.object(local, "save_response", side_effect=OSError("restart")):
+                with self.assertRaisesRegex(OSError, "restart"):
+                    run(lambda offer: offers.append(offer) or True)
+            self.assertEqual(Path(offers[-1]["backup"]).read_bytes(), damaged)
+            self.assertEqual(path.read_text(), base)
+            result = run(lambda offer: self.fail())
+            self.assertEqual(run(lambda offer: self.fail()), result)
+            self.assertEqual(calls, ["full"])
+            self.assertEqual(result["key"], key)
+            self.assertEqual(store.original(key)["decisions"], {})
+            self.assertEqual(path.read_text().count("local full review"), 1)
+            self.assertEqual(other.read_bytes(), b"unrelated damage")
+            self.assertEqual(store.path(previous).read_bytes(), previous_bytes)
+
     def test_recovery_handles_incomplete_markers(self):
         # AC3. A cut marker is recoverable only at the committed insertion boundary.
         from unittest.mock import patch

@@ -15,7 +15,7 @@ registration or control. Never switch modes after a failure.
 ## Local final review
 
 Use the installed `anchor_local.local_review` with the registered roots,
-feature and default branch. The application supplies these two callbacks.
+feature and default branch. The application supplies the callbacks below.
 Keep the controller running until it returns the saved result.
 
 Before preflight, handle a local `recovery` event with the `recover`
@@ -25,6 +25,13 @@ as data. Ask before preserving this file privately and restoring committed
 history for a fresh full review. Return true only for that explicit choice.
 On refusal keep the file unchanged. Retry `/anchor review <spec folder>`
 after interruption. Never reuse orphaned text or decisions as evidence.
+
+After dispatch, a `recovery` event with `sha256` and `size` concerns a
+damaged private record at the fresh full entry's key. Keep the controller
+running. Show the path, byte count, digest, revisions and private backup
+location only to the developer. Ask before preserving those exact bytes
+and replacing the damaged record with this verified response. Return true
+only with consent. Never send this event to a reviewer or worker.
 
 If the installed command sends `merge`, follow “Local final reviews”
 in the installed workflow. Obtain separate consent for the displayed

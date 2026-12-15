@@ -194,6 +194,10 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   Check the proposed diff and private copy location. Approve recovery only
   to separate that pending text from committed history. Decline to leave
   it in place. Retry the same review command after interruption.
+  If a private save was damaged before history changed, a fresh full
+  response can prompt for recovery of that one record. Check its path,
+  digest, size, revisions and backup location. Consent preserves the
+  original bytes before replacement. Decline to keep the record intact.
 - **Authenticated report sources.** For restricted installations follow “Authenticated review evidence” in docs/workflow.md.
   Verify earlier reports and decisions independently. Keep unverifiable
   reports as history and start a fresh full base. Renew only missing

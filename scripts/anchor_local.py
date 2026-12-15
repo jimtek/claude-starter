@@ -390,7 +390,15 @@ class LocalEvidence:
         try:
             if path.is_symlink():
                 raise ValueError("invalid record")
-            data = json.loads(path.read_bytes())
+            raw = path.read_bytes()
+        except (OSError, ValueError) as error:
+            raise ValueError("original unavailable, preserve history and request a fresh full review") from error
+        return self.decode_record(key, raw)
+
+    def decode_record(self, key, raw):
+        """Validate the same bytes that would be preserved on recovery."""
+        try:
+            data = json.loads(raw)
             record = data["record"]
             if (digest(record) != data["digest"] or self.key(record["feature"], record["position"],
                                                             record["entry"]) != key):
@@ -399,7 +407,7 @@ class LocalEvidence:
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise ValueError("original unavailable, preserve history and request a fresh full review") from error
 
-    def capture(self, feature, heads, base, response, entry, *, recovered=False):
+    def capture(self, feature, heads, base, response, entry, *, recovered=False, recover=None):
         from pr_candidate import FINAL, SCOPE, next_round, review_entries, review_mode, split_reviews
         lines = entry.splitlines()
         header = FINAL.fullmatch(lines[0]) if lines else None
@@ -418,18 +426,33 @@ class LocalEvidence:
         key = self.key(feature, position, entry)
         record = dict(feature=feature, heads=list(heads), base=base, response=response,
                       entry=entry, position=position, round=int(header["round"]), decisions={})
-        if self.path(key).exists():
+        path = self.path(key)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("invalid private record, inspect before recovery")
+        if path.exists():
+            raw = path.read_bytes()
             try:
-                prior = self.original(key)
+                prior = self.decode_record(key, raw)
             except ValueError:
-                # A fresh reviewer can return the identical entry and thus the same key.
-                path = self.path(key)
-                if not recovered or path.is_symlink() or not path.is_file():
+                if header[1] != "full review":
                     raise
-                damaged = path.read_bytes()
+                # A damaged capture can predate any insertion in tasks.md.
+                # Only an approved history recovery already covers its displaced original.
                 archive = self.directory / ("damaged-" + key + "-" + secrets.token_hex(12))
-                atomic_save(archive, damaged)
-                self.persist(key, record, damaged)
+                if not recovered:
+                    offer = dict(path=str(path), backup=str(archive), heads=list(heads),
+                                 sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
+                    if not callable(recover) or recover(offer) is not True:
+                        raise ValueError(f"private recovery declined, preserve {path} and retry /anchor review {feature}")
+                self.validate()
+                checked_heads(self.args[1:], heads)
+                if path.is_symlink() or path.read_bytes() != raw:
+                    raise ValueError("private record changed during recovery")
+                atomic_save(archive, raw)
+                if archive.is_symlink() or archive.read_bytes() != raw:
+                    raise ValueError("private backup changed during recovery")
+                checked_heads(self.args[1:], heads)
+                self.persist(key, record, raw)
                 return key
             if dict(prior, decisions={}) != record:
                 raise ValueError("conflicting original report")
@@ -690,7 +713,7 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         if installation(*args) != active:
             raise ValueError("installed controls changed during review")
         checked_heads(pair, heads)
-        key = evidence.capture(feature, heads, base, response, entry, recovered=full)
+        key = evidence.capture(feature, heads, base, response, entry, recovered=full, recover=recover)
         checked_heads(pair, heads)
         return save_response(evidence, key, heads)
 

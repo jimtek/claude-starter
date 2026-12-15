@@ -208,8 +208,21 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
             approval = dict(approval, repository=next(root for root in pair if target.samefile(root)))
             if approval["argv"][0] in ("commit", "merge"):
                 identity_fallback(session)
-        record = dict(roots=pair, pin=active.pin,
+        env = dict(PATH=os.environ["PATH"], ANCHOR_SESSION=directory,
+                   TMPDIR=str(copies), PYTHONNOUSERSITE="1")
+        identities = []
+        for root in pair:
+            for path in (Path(root), Path(root) / ".git"):
+                info = path.lstat()
+                identities.append((info.st_dev, info.st_ino))
+        record = dict(roots=pair, pin=active.pin, directories=identities,
                       default=default_branch, approval=approval, next_line=next_line)
-        (session / "request").write_text(json.dumps(record), encoding="utf-8")
-        yield active, dict(PATH=os.environ["PATH"], ANCHOR_SESSION=directory,
-                           TMPDIR=str(copies), PYTHONNOUSERSITE="1")
+        request = session / "request"
+        request.write_text(json.dumps(record), encoding="utf-8")
+        if approval and approval["argv"][0] in ("commit", "merge"):
+            # Discovery always goes through the installed policy.
+            raw = subprocess.check_output([active.git_policy, "-C", approval["repository"],
+                                           "anchor-identity"], env=env)
+            record["identity"] = json.loads(raw)
+            request.write_text(json.dumps(record), encoding="utf-8")
+        yield active, env

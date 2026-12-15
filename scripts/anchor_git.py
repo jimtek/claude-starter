@@ -78,14 +78,32 @@ def check_hook(worker, roots, proposed):
 def check_activation(session, scripts, request):
     require(json.loads((session.parent / "current").read_text()) == [scripts.parent.name, request["pin"]],
             "installation changed")
+    observed = []
+    for root in request["roots"]:
+        for path in (Path(root), Path(root) / ".git"):
+            info = path.lstat()
+            observed.append([info.st_dev, info.st_ino])
+    require(observed == request["directories"], "registered directory changed, retry discovery")
 
 
-def check_identity(repo):
+def commit_identity(repo):
+    identity = {}
     for key in ("user.name", "user.email"):
         value = subprocess.run(command(repo, "config", "--no-includes", "--get", key),
                                env=ENV, capture_output=True)
-        require(value.returncode == 0 and value.stdout.strip(),
-                "configure Git user.name and user.email locally or globally and retry")
+        if value.returncode == 0:
+            identity[key] = value.stdout.decode().rstrip("\n")
+    return identity
+
+
+def bind_identity(repo, request):
+    identity = request.get("identity", {})
+    require(all(identity.get(key, "").strip() for key in ("user.name", "user.email")),
+            "configure Git user.name and user.email locally or globally and retry")
+    require(commit_identity(repo) == identity, "Git identity changed, retry in a fresh session")
+    for role in ("AUTHOR", "COMMITTER"):
+        ENV[f"GIT_{role}_NAME"] = identity["user.name"]
+        ENV[f"GIT_{role}_EMAIL"] = identity["user.email"]
 
 
 def prepare_merge(repo, private, head, base, next_line, scripts):
@@ -122,6 +140,7 @@ def apply_merge(repo, roots, request, args, session, scripts):
 
     def recheck():
         check_activation(session, scripts, request)
+        bind_identity(repo, request)
         require(live_inputs(repo, roots, request, argv) == grant, "merge inputs changed")
         require(grant["tree"] == read(repo, "rev-parse", "HEAD^{tree}"), "index changed")
         # Never stage an editor's private file, including ignored files.
@@ -130,7 +149,6 @@ def apply_merge(repo, roots, request, args, session, scripts):
         check_activation(session, scripts, request)
 
     recheck()
-    check_identity(repo)
     with tempfile.TemporaryDirectory(dir=session / "copies") as directory:
         private = Path(directory) / "proposal"
         report = prepare_merge(repo, private, head, base, next_line, scripts)
@@ -162,8 +180,10 @@ def write(repo, roots, request, args, worker):
     require((args[:2] == ["commit", "-m"] and len(args) == 3) or args[0] == "push")
     require(live_inputs(repo, roots, request, args) == grant)
     if args[0] == "commit":
-        check_identity(repo)
+        bind_identity(repo, request)
     check_hook(worker, roots, grant)
+    if args[0] == "commit":
+        bind_identity(repo, request)
     require(live_inputs(repo, roots, request, args) == grant, "proposed Git inputs changed")
 
 
@@ -212,6 +232,10 @@ def main(args):
             require(len(args) == 4 and args[1] == "--quiet" and args[3] == request["default"]
                     and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", args[2]))
             require(read(repo, "remote", "get-url", args[2]).startswith("https://"))
+        elif op == "anchor-identity":
+            require(repo in roots)
+            print(json.dumps(commit_identity(repo)))
+            return
         elif op == "anchor-merge":
             require(repo in roots and len(args) == 3)
             return apply_merge(repo, roots, request, args, session, scripts)

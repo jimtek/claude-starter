@@ -7,6 +7,126 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def merge_projects(self):
+        import os, json, shutil, subprocess, sys
+        from test_merge_check import CLAUDE
+        from test_pr_candidate import commit, git
+        # Route the policy's HTTPS base fetch to a local branch in this fixture.
+        shim = self.root / "git"
+        shim.write_text('#!/bin/sh\ncase " $* " in\n'
+                        '  *" fetch --quiet origin main "*) exec "' + shutil.which("git") +
+                        '" -C "$2" fetch -q . main;;\nesac\nexec "' + shutil.which("git") + '" "$@"\n')
+        shim.chmod(0o755)
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
+        marker = self.root / "fail"
+        worker = f'''import json, pathlib
+q = json.load(sys.stdin)
+hook = "--anchor-hook" in sys.argv
+marker = pathlib.Path({str(marker)!r})
+if marker.exists() and marker.read_text() == ("hook" if hook else "suite"):
+    sys.exit(1)
+print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{"clean":True}}))))
+'''
+        for args, active in self.git_fixture(worker):
+            project, repo = args[1:]
+            folder = project / "specs/001-demo"
+            folder.mkdir(parents=True, exist_ok=True)
+            for name in ("plan", "spec", "tasks"):
+                (folder / (name + ".md")).write_text("Status: approved\n## T1: Demo\n- Done: yes\n## Reviews\n")
+            if repo != project:
+                (project / "docs").mkdir()
+                (project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                commit(project)
+            git(repo, "remote", "add", "origin", "https://example.invalid/demo.git")
+            path = repo / "CLAUDE.md"
+            path.write_text(CLAUDE)
+            commit(repo)
+            git(repo, "switch", "-qc", "main")
+            path.write_text(CLAUDE.replace("Task: T1", "Task: T2"))
+            base = commit(repo)
+            git(repo, "switch", "-q", "topic")
+            path.write_text(CLAUDE.replace("Task: T1", "Task: T3"))
+            head = commit(repo)
+
+            def command(action, consent=None):
+                cmd = [sys.executable, "-IS", active.worker.with_name("anchor_local.py"),
+                       action, *args, "--base", "main", "--feature", "specs/001-demo"]
+                with subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as child:
+                    if consent is None:
+                        return child.communicate("")[0]
+                    first = child.stdout.readline()
+                    if not first:
+                        self.fail(child.communicate()[1])
+                    event = json.loads(first)
+                    self.assertEqual(event["event"], "merge")
+                    info = event["details"]
+                    self.assertEqual((info["branch"], info["head"], info["base_sha"]), ("topic", head, base))
+                    answer = consent()
+                    out, err = child.communicate(json.dumps(dict(nonce=event["nonce"], result=answer)) + "\n")
+                    return child.returncode, out, err
+            yield args, command, head, base, marker
+
+    def test_installed_current_work_merge(self):
+        # AC2, AC4, AC5. Stop the original attempt after a separately approved merge.
+        import json
+        from test_pr_candidate import git
+        for args, command, head, base, marker in self.merge_projects():
+            repo = args[2]
+            if args[1] != repo:
+                for action in ("review", "pr"):
+                    self.assertEqual(command(action), "")
+                self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+                continue
+            code, out, err = command("review", lambda: True)
+            self.assertEqual(code, 0, err)
+            result = json.loads(out)
+            merged = git(repo, "rev-parse", "HEAD")
+            self.assertEqual(git(repo, "show", "-s", "--format=%P", merged), head + " " + base)
+            self.assertEqual(result["merge_sha"], merged)
+            self.assertIn("Task: T3", str(result["kept"]))
+            self.assertEqual(result["checks"], dict(project_commit=merged, code_commit=merged))
+            self.assertIn("/anchor review", result["next"])
+            self.assertEqual(json.loads(command("review"))["event"], "preflight")
+            self.assertEqual(git(repo, "rev-parse", "HEAD"), merged)
+
+    def test_installed_merge_refusals(self):
+        # AC2, AC4. Declines, changed inputs and failures never reach PR submission.
+        from test_pr_candidate import git
+        for args, command, head, base, marker in self.merge_projects():
+            repo = args[2]
+            def rejected(consent):
+                code, out, err = command("pr", consent)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out, "")
+                return err
+            rejected(lambda: False)
+            def move_base():
+                git(repo, "branch", "-f", "main", head)
+                return True
+            rejected(move_base)
+            git(repo, "branch", "-f", "main", base)
+            def move_head():
+                git(repo, "commit", "--allow-empty", "-qm", "another client")
+                return True
+            rejected(move_head)
+            self.assertEqual(git(repo, "rev-parse", "HEAD^"), head)
+            git(repo, "switch", "-qc", "temporary")
+            git(repo, "branch", "-f", "topic", head)
+            git(repo, "switch", "-q", "topic")
+            extra = repo / "keep"
+            rejected(lambda: bool(extra.write_text("mine")))
+            self.assertEqual(extra.read_text(), "mine")
+            extra.unlink()
+            marker.write_text("hook")
+            self.assertIn("hook", rejected(lambda: True))
+            self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+            marker.write_text("suite")
+            self.assertIn("merge", rejected(lambda: True))
+            self.assertEqual(git(repo, "show", "-s", "--format=%P", "HEAD"), head + " " + base)
+            break
+
+
     def test_planning_routes_final_decisions(self):
         # AC1, AC3, AC5. Test the shipped instructions and the installed private pipe.
         import json, subprocess, sys

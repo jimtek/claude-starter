@@ -649,6 +649,20 @@ def pinned(project, team, args):
             raise ValueError("pinned command failed: correct the reported problem and retry")
 
 
+def in_checkout(policy):
+    # Both helpers must run standalone. Git cannot discover the second
+    # checkout safely until we know the policy is external.
+    for parent in policy.resolve(strict=True).parents:
+        if parent.samefile(Path.cwd()):
+            return True
+        try:
+            (parent / ".git").lstat()  # Includes linked worktrees.
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     global GIT
@@ -681,7 +695,7 @@ def main():
     if args.command == "protected" or args.host_git:
         policy = args.git_policy if args.command == "protected" else args.host_git
         if (not policy or not policy.is_absolute() or not policy.is_file()
-                or within(policy, Path.cwd()) or not os.access(policy, os.X_OK)):
+                or in_checkout(policy) or not os.access(policy, os.X_OK)):
             raise ValueError("restore trusted Git policy outside the candidate and retry")
         GIT = str(policy.resolve())
     if args.command in ("pinned", "protected"):

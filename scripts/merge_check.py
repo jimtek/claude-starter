@@ -265,6 +265,20 @@ def finish_merge(code, out, error, next_line):
     return kept
 
 
+def in_checkout(policy):
+    # Both helpers must run standalone. Git cannot discover the second
+    # checkout safely until we know the policy is external.
+    for parent in policy.resolve(strict=True).parents:
+        if parent.samefile(Path.cwd()):
+            return True
+        try:
+            (parent / ".git").lstat()  # Includes linked worktrees.
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -284,7 +298,7 @@ def main(argv=None):
         if args.git_policy or args.expected_head:
             policy = args.git_policy
             if (not policy or not policy.is_absolute() or not policy.is_file()
-                    or Path.cwd() in policy.resolve().parents or not os.access(policy, os.X_OK)):
+                    or in_checkout(policy) or not os.access(policy, os.X_OK)):
                 raise Stop("Restore trusted Git policy outside the checkout and retry.")
             GIT = str(policy.resolve())
             code, revision, error = git("rev-parse", "HEAD")

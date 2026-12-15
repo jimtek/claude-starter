@@ -17,6 +17,23 @@ class LocalTests(unittest.TestCase):
         self.project.mkdir()
         self.team.mkdir()
 
+    def test_registration_rejects_directory_aliases(self):
+        for root in (self.project, self.team):
+            alias = self.root / root.name.upper()
+            if not alias.exists():
+                alias.symlink_to(root, target_is_directory=True)
+            self.assertTrue(alias.samefile(root))
+            with self.subTest(root=root):
+                with self.assertRaises(ValueError):
+                    local.register(alias / "private", self.project, root)
+                self.assertFalse((root / "private").exists())
+        nested = self.project / "nested"
+        nested.mkdir()
+        with self.assertRaises(ValueError):
+            local.register(self.home, self.project, self.root / "PROJECT/nested")
+        local.register(self.home, self.project, self.team)
+        self.assertEqual(local.policy(self.home, self.project, self.team), "local")
+
     def test_new_registration_defaults_to_local(self):
         for team in (self.project, self.team):
             home = self.root / ("host-" + team.name)

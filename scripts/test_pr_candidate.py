@@ -61,6 +61,27 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc
 
+    def test_verifier_rejects_directory_aliases(self):
+        self.trusted_source()
+        alias = self.root / self.repo.name.upper()
+        if not alias.exists():
+            alias.symlink_to(self.repo, target_is_directory=True)
+        self.assertTrue(alias.samefile(self.repo))
+        for operation in ("snapshot", "prepare", "policy"):
+            with self.subTest(operation=operation):
+                dest = alias / operation
+                if operation == "policy":
+                    run = self.protected_call("--git-policy", str(alias / "scripts/run-checks.sh"))
+                    self.assertIn("restore trusted Git policy", run.stderr)
+                elif operation == "prepare":
+                    run = self.pinned_call("prepare", dest)
+                else:
+                    run = self.invoke("snapshot", dest)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse(dest.exists())
+        good = self.invoke("snapshot", self.root / "outside")
+        self.assertEqual(good.returncode, 0, good.stderr)
+
     def test_reverted_change_blocks_publication(self):
         self.record()
         hidden = self.repo / "unreviewed"

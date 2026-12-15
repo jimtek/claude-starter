@@ -817,8 +817,8 @@ def verify_local(home, project, team, feature, *, default_branch):
             raise ValueError("cannot establish reviewed ancestry, request a fresh full review") from error
 
 
-def copies_numbered_record(project, revision, public, numbers):
-    """Match copied text across features, regardless of the file containing the reference."""
+def copies_private_record(project, revision, public, numbers, paths):
+    """Check committed planning and review records independently of feature labels."""
     import pr_candidate as verifier
 
     def words(text):
@@ -827,28 +827,35 @@ def copies_numbered_record(project, revision, public, numbers):
 
     draft = words(public)
 
-    def copied(text):
+    def copied(text, *, structured=False):
         phrase = words(text)
         tokens = phrase.split()
-        return len(tokens) > 1 and not numbers.isdisjoint(tokens) and phrase in draft
+        return len(tokens) > 1 and (structured or not numbers.isdisjoint(tokens)) and phrase in draft
 
-    paths = verifier.git(project, "ls-tree", "-r", "-z", "--name-only", revision, "--",
-                         "specs", "docs/handoff.md", "docs/lessons-learned.md", "docs/next-features.md")
-    records = [revision + ":" + path for path in os.fsdecode(paths).split("\0")
-               if path.startswith("docs/") or re.fullmatch(r"specs/[0-9]{3}-[a-z0-9-]+/(spec|plan|tasks)\.md", path)]
+    records = [revision + ":" + path for path in sorted(paths)
+               if path in ("docs/handoff.md", "docs/lessons-learned.md", "docs/next-features.md")
+               or re.fullmatch(r"docs/decisions/[0-9]+-[a-z0-9-]+\.md", path)
+               or re.fullmatch(r"specs/[0-9]{3}-[a-z0-9-]+/(spec|plan|tasks)\.md", path)]
+    label = re.compile(r"^(?:#+\s*T\d+|(?:-\s*)?(?:Resolved\s+)?[IPDN]\d+\s*\[[^]]+\])\s*:\s*", re.I)
+    metadata = re.compile(r"^(?:#\s+\d{4}\b|-\s+(?:Scope:|Previous:|Evidence\b|Accepted\b|"
+                          r"\d{4}-\d\d-\d\d,))", re.I)
     # Read committed blobs in batches. A task in one feature may name another.
     for start in range(0, len(records), 64):
         data = os.fsdecode(verifier.git(project, "show", "--no-textconv", *records[start:start + 64]))
         # Keep headings and single-line records. Prose can wrap across lines
         # or share one line with other sentences in a handoff.
-        for record in (data.splitlines(), re.split(r"(?<=[.!?;])\s+|\n\s*\n", data)):
-            for line in record:
-                if not any(number in line for number in numbers):
-                    continue
-                text = re.sub(r"^#+\s*(?:T\d+:\s*)?", "", line.strip(), flags=re.I)
-                if copied(text):
-                    return True
+        for line in data.splitlines():
+            line = line.strip()
+            match = label.match(line)
+            if match and copied(line[match.end():], structured=True):
+                return True
+            if copied(line, structured=bool(match or metadata.match(line))):
+                return True
+        if numbers and any(copied(text) for text in re.split(r"(?<=[.!?;])\s+|\n\s*\n", data)):
+            return True
 
+    if not numbers:
+        return False
     subjects = verifier.git(project, "log", "-z", "--format=%s", "--extended-regexp",
                             "--grep=" + "|".join(sorted(numbers)), revision, "--")
     return any(copied(subject) for subject in os.fsdecode(subjects).split("\0"))
@@ -867,10 +874,21 @@ def mentions_private_revision(project, team, heads, public):
     return any(sha[:7] in prefixes and sha.startswith(tuple(refs)) for sha in private)
 
 
-def mentions_companion_feature(project, revision, public):
-    """Check copied names, headings and subjects against the reviewed companion."""
+def mentions_companion_feature(project, team, heads, public):
+    """Match private paths and records against the exact reviewed trees."""
     import pr_candidate as verifier
 
+    def files(repo, revision):
+        data = verifier.git(repo, "ls-tree", "-r", "-z", "--name-only", revision)
+        return set(os.fsdecode(data).split("\0")) - {""}
+
+    paths = files(project, heads[0])
+    team_paths = {path.casefold() for path in files(team, heads[1])}
+    raw = public.replace("\\", "/").replace("./", "/")
+    for path in {path.casefold() for path in paths} - team_paths:
+        if path in raw and re.search(r"(?<![\w.-])" + re.escape(path) + r"(?![\w/-]|\.\w)", raw):
+            return True
+    public = re.sub(r"[*_`~]+", " ", public)
     # Recognize labeled references even for removed features. Markdown, line
     # breaks and punctuation can separate the parts of a single reference.
     if re.search(r"\b(?:specs?|features?)[\W_]+[0-9]{3}\b", public):
@@ -881,13 +899,8 @@ def mentions_companion_feature(project, revision, public):
     if re.search(r"(?<!\d)[0-9]{3}[\W_]+(?:ac|[tipdn])[0-9]+\b", public):
         return True
     candidates = set(re.findall(r"(?<!\d)[0-9]{3}(?!\d)", public))
-    if not candidates:
-        return False
-    paths = verifier.git(project, "ls-tree", "-d", "-z", "--name-only", revision + ":specs")
-    folders = [name for name in os.fsdecode(paths).split("\0")
-               if name[:3] in candidates and re.fullmatch(r"[0-9]{3}-[a-z0-9-]+", name)]
-    if not folders:
-        return False
+    folders = {path.split("/")[1] for path in paths
+               if re.match(r"specs/[0-9]{3}-[a-z0-9-]+/", path) and path[6:9] in candidates}
     numbers = {name[:3] for name in folders}
     # Unlabeled ranges and lists need a known feature. Leave public ranges,
     # issue links, HTTP codes and counts alone.
@@ -902,7 +915,7 @@ def mentions_companion_feature(project, revision, public):
     if any(re.search(rf"\b{number}[\W_]+(?:later|review|round|plan|tasks?|spec)\b", public)
            for number in numbers):
         return True
-    return copies_numbered_record(project, revision, public, numbers)
+    return copies_private_record(project, heads[0], raw, numbers, paths)
 
 
 def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit,
@@ -946,7 +959,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
                        heads[0][:7], *(value[:7] for value in history)]
             if (any(value.casefold() in public for value in private)
-                    or mentions_companion_feature(project, heads[0], plain)
+                    or mentions_companion_feature(project, team, heads, public)
                     or mentions_private_revision(project, team, heads, plain)
                     or re.search(r",\s*companion\s+[a-f0-9]{7,}|, local (full|focused) review,", plain)):
                 raise ValueError("remove private companion references")

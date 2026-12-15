@@ -1378,6 +1378,36 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                                 lookup=lookup if existing else lambda route: None,
                                                 approve=lambda scope: False, submit=self.fail)
 
+    def test_private_sentences_and_public_issue_priorities(self):
+        # AC5. The same line may contain several independent handoff sentences.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            notes = args[1] / "docs/handoff.md"
+            notes.write_text(f"Done. Manual runs for {number} remain pending. Next steps follow.\n"
+                             f"Other changes. Verification rejected the short\nform for {number}. More notes.\n")
+            commit(args[1])
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (f"Manual runs for {number} remain pending.",
+                                 f"Verification rejected the short form for {number}."):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"Fix #123: P1 crash and #{number}: P2 regression"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

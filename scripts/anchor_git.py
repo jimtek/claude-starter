@@ -45,7 +45,16 @@ def check_config(repo):
 def live_inputs(repo, roots, request, argv):
     for root in set(roots):
         check_config(root)
-    branch = read(repo, "symbolic-ref", "--short", "HEAD")
+    ref = read(repo, "symbolic-ref", "HEAD")
+    require(ref.startswith("refs/heads/"), "expected a local branch")
+    branch = ref[len("refs/heads/"):]
+    if argv[0] in ("commit", "merge"):
+        state = Path(read(repo, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD"
+        if argv == ["commit", "--no-edit"]:
+            expected = request["approval"]["argv"][-1]
+            require(state.read_bytes() == (expected + "\n").encode(), "unexpected merge parents")
+        else:
+            require(not os.path.lexists(state), "unexpected merge in progress")
     require(branch not in ("main", "master", request["default"]), "protected default branch")
     actual = dict(repository=str(repo), argv=argv, branch=branch,
                   heads=[read(root, "rev-parse", "HEAD") for root in roots],
@@ -128,7 +137,7 @@ def main(args):
             check_config(repo)
         require(not any(a.startswith(("--exec", "--ext-diff", "--textconv", "--filters",
                                       "--output=", "--upload-pack", "--receive-pack")) for a in args))
-        if op in READ or args in (["config", "--local", "core.hooksPath"], ["symbolic-ref", "--short", "HEAD"]):
+        if op in READ or args in (["config", "--local", "core.hooksPath"], ["symbolic-ref", "HEAD"]):
             pass
         elif disposable:
             require((args[:-1] == ["fetch", "-q", "--no-tags", "origin"] and re.fullmatch(HASH, args[-1]))

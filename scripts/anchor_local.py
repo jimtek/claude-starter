@@ -169,7 +169,7 @@ def installation(home, project, team):
 
 
 @contextmanager
-def git_session(home, project, team, *, default_branch, approval=None):
+def git_session(home, project, team, *, default_branch, approval=None, next_line=None):
     """Trusted caller supplies the default branch and any exact write decision."""
     active = installation(home, project, team)
     if not default_branch:
@@ -179,7 +179,7 @@ def git_session(home, project, team, *, default_branch, approval=None):
         copies = session / "copies"
         copies.mkdir(mode=0o700)
         record = dict(roots=roots(home, project, team), pin=active.pin,
-                      default=default_branch, approval=approval)
+                      default=default_branch, approval=approval, next_line=next_line)
         (session / "request").write_text(json.dumps(record), encoding="utf-8")
         yield active, dict(PATH=os.environ["PATH"], ANCHOR_SESSION=directory,
                            TMPDIR=str(copies), PYTHONNOUSERSITE="1")

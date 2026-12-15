@@ -1,6 +1,6 @@
 #!/usr/bin/env -S python3 -IS
 """Git adapter for calls made by the independently installed controller."""
-import hashlib
+import tempfile
 import json
 import os
 from pathlib import Path
@@ -51,11 +51,7 @@ def live_inputs(repo, roots, request, argv):
     branch = ref[len("refs/heads/"):]
     if argv[0] in ("commit", "merge"):
         state = Path(read(repo, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD"
-        if argv == ["commit", "--no-edit"]:
-            expected = request["approval"]["argv"][-1]
-            require(state.read_bytes() == (expected + "\n").encode(), "unexpected merge parents")
-        else:
-            require(not os.path.lexists(state), "unexpected merge in progress")
+        require(not os.path.lexists(state), "unexpected merge in progress")
     require(branch not in ("main", "master", request["default"]), "protected default branch")
     actual = dict(repository=str(repo), argv=argv, branch=branch,
                   heads=[read(root, "rev-parse", "HEAD") for root in roots],
@@ -71,60 +67,93 @@ def live_inputs(repo, roots, request, argv):
     return actual
 
 
-def merge_state(repo):
-    """Keep the merge instance and index private to the initiating session."""
-    head = Path(read(repo, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD"
-    info = head.stat()
-    index = subprocess.check_output(command(repo, "ls-files", "--stage", "-z"), env=ENV)
-    return [info.st_dev, info.st_ino, info.st_ctime_ns, head.read_text(),
-            read(repo, "symbolic-ref", "HEAD"), read(repo, "rev-parse", "HEAD"),
-            hashlib.sha256(index).hexdigest()]
-
-
-def require_owned(repo, owner):
-    require(owner.is_file() and json.loads(owner.read_text()) == merge_state(repo),
-            "merge ownership or staged work changed, inspect the checkout")
-
-
-def write(repo, roots, request, args, worker, owner):
-    grant = request["approval"]
-    require(grant and str(repo) == grant["repository"])
-    merge = grant["argv"][0] == "merge"
-    if merge:
-        require(grant["argv"][:-1] == ["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore"]
-                and re.fullmatch(HASH, grant["argv"][-1]))
-    if merge and args != grant["argv"]:
-        require_owned(repo, owner)
-    if merge and args == ["merge", "--abort"]:
-        require(read(repo, "rev-parse", "MERGE_HEAD") == grant["argv"][-1])
-        return
-    if merge and args in (["add", "CLAUDE.md"], ["commit", "--no-edit"]):
-        require(read(repo, "rev-parse", "MERGE_HEAD") == grant["argv"][-1])
-        if args[0] == "add":
-            return
-    else:
-        require(args == grant["argv"])
-        require((args[:2] == ["commit", "-m"] and len(args) == 3)
-                or args[0] == "push" or
-                (args[:-1] == ["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore"]
-                 and re.fullmatch(HASH, args[-1])))
-    proposed = live_inputs(repo, roots, request, args)
-    if merge and args[0] == "commit":
-        require(proposed["heads"] == grant["heads"] and proposed["branch"] == grant["branch"])
-        proposed["merge_head"] = grant["argv"][-1]
-    else:
-        require(proposed == grant)
+def check_hook(worker, roots, proposed):
     check = dict(proposed, run_id=secrets.token_hex(24), roots=list(map(str, roots)))
     answer = subprocess.check_output([worker, "--anchor-hook"], input=json.dumps(check).encode())
     observed = json.loads(answer)
     require(observed == dict(check, status="passed", isolated=True) and observed["isolated"] is True,
             "isolated hook refused")
-    latest = live_inputs(repo, roots, request, args)
-    if "merge_head" in proposed:
-        latest["merge_head"] = read(repo, "rev-parse", "MERGE_HEAD")
-    require(latest == proposed, "proposed Git inputs changed")
-    if merge and args[0] == "commit":
-        require_owned(repo, owner)
+
+
+def check_activation(session, scripts, request):
+    require(json.loads((session.parent / "current").read_text()) == [scripts.parent.name, request["pin"]],
+            "installation changed")
+
+
+def prepare_merge(repo, private, head, base, next_line, scripts):
+    """Use the existing resolver on committed objects only, with callbacks disabled."""
+    subprocess.run(command(private.parent, "clone", "-q", "--no-local", "--no-checkout", "--",
+                           repo, private), env=ENV, check=True)
+    for revision in (head, base):
+        read(private, "fetch", "-q", "--no-tags", "origin", revision)
+    read(private, "checkout", "-q", "--detach", head)
+    read(private, "remote", "remove", "origin")
+    for key in ("user.name", "user.email"):
+        read(private, "config", key, read(repo, "config", "--get", key))
+    env = dict(ENV, GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="core.hooksPath",
+               GIT_CONFIG_VALUE_0="/dev/null", GIT_CONFIG_KEY_1="core.fsmonitor",
+               GIT_CONFIG_VALUE_1="false")
+    cmd = [sys.executable, "-IS", scripts / "merge_check.py", "merge", "--base-sha", base]
+    if next_line is not None:
+        cmd.extend(["--next", next_line])
+    result = subprocess.run(cmd, cwd=private, env=env, capture_output=True, text=True)
+    require(result.returncode == 0, result.stderr)
+    report = json.loads(result.stdout)
+    require(report["merged"] and report["merge_sha"] == read(private, "rev-parse", "HEAD"))
+    require(read(private, "show", "-s", "--format=%P", "HEAD") == head + " " + base)
+    return report
+
+
+def apply_merge(repo, roots, request, args, session, scripts):
+    grant = request["approval"]
+    base, next_line = args[1], json.loads(args[2])
+    require(grant and re.fullmatch(HASH, base) and next_line == request.get("next_line"))
+    argv = ["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base]
+    head = grant["heads"][roots.index(repo)]
+    affected = {"CLAUDE.md"}
+
+    def recheck():
+        check_activation(session, scripts, request)
+        require(live_inputs(repo, roots, request, argv) == grant, "merge inputs changed")
+        require(grant["tree"] == read(repo, "rev-parse", "HEAD^{tree}"), "index changed")
+        # Never stage an editor's private file, including ignored files.
+        require(not read(repo, "--literal-pathspecs", "status", "--porcelain", "--untracked-files=all",
+                         "--ignored", "--", *affected), "affected working files changed")
+        check_activation(session, scripts, request)
+
+    recheck()
+    with tempfile.TemporaryDirectory(dir=session / "copies") as directory:
+        private = Path(directory) / "proposal"
+        report = prepare_merge(repo, private, head, base, next_line, scripts)
+        target = report["merge_sha"]
+        changes = subprocess.check_output(command(private, "diff", "--no-renames", "--name-only",
+                                                  "-z", head, target, "--"), env=ENV)
+        affected.update(os.fsdecode(path) for path in changes.split(b"\0") if path)
+        proposed = dict(grant, prepared=str(private), merge_head=base,
+                        tree=read(private, "rev-parse", "HEAD^{tree}"), revision=target)
+        for operation in (argv, ["commit", "--no-edit"]):
+            recheck()
+            try:
+                check_hook(scripts / "anchor_worker.py", roots, dict(proposed, argv=operation))
+            except (ValueError, OSError, subprocess.CalledProcessError) as error:
+                raise ValueError("The private merge was aborted. Check the hook result.") from error
+        recheck()
+        # Import objects without changing live refs, the index or FETCH_HEAD.
+        read(repo, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
+             str(private), target)
+        recheck()
+        read(repo, "merge", "--ff-only", "--no-overwrite-ignore", target)
+        require(read(repo, "rev-parse", "HEAD") == target, "inspect the merge result")
+        print(json.dumps(report))
+
+
+def write(repo, roots, request, args, worker):
+    grant = request["approval"]
+    require(grant and args == grant["argv"])
+    require((args[:2] == ["commit", "-m"] and len(args) == 3) or args[0] == "push")
+    require(live_inputs(repo, roots, request, args) == grant)
+    check_hook(worker, roots, grant)
+    require(live_inputs(repo, roots, request, args) == grant, "proposed Git inputs changed")
 
 
 def main(args):
@@ -132,8 +161,7 @@ def main(args):
     session = Path(os.environ["ANCHOR_SESSION"]).resolve(strict=True)
     require(session.parent == scripts.parent.parent and session.name.startswith("session-"))
     request = json.loads((session / "request").read_text())
-    require(json.loads((session.parent / "current").read_text()) == [scripts.parent.name, request["pin"]],
-            "installation changed")
+    check_activation(session, scripts, request)
     roots = list(map(Path, request["roots"]))
     copies = session / "copies"
     source = scripts.parent / "source"
@@ -167,21 +195,13 @@ def main(args):
             require(len(args) == 4 and args[1] == "--quiet" and args[3] == request["default"]
                     and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", args[2]))
             require(read(repo, "remote", "get-url", args[2]).startswith("https://"))
+        elif op == "anchor-merge":
+            require(repo in roots and len(args) == 3)
+            return apply_merge(repo, roots, request, args, session, scripts)
         else:
-            owner = session / "merge"
-            write(repo, roots, request, args, scripts / "anchor_worker.py", owner)
-            if args[0] == "add" or args[:2] == ["merge", "--no-commit"]:
-                result = subprocess.run(command(repo, *args), env=ENV)
-                if result.returncode == 0 or (op == "merge" and result.returncode == 1
-                                             and read(repo, "ls-files", "--unmerged")):
-                    state = merge_state(repo)
-                    require(state[3] == request["approval"]["argv"][-1] + "\n")
-                    owner.write_text(json.dumps(state))
-                    sys.exit(result.returncode)
-                raise ValueError("merge or staging failed, inspect the checkout")
+            write(repo, roots, request, args, scripts / "anchor_worker.py")
         cmd = command(repo, *args)
-    require(json.loads((session.parent / "current").read_text()) == [scripts.parent.name, request["pin"]],
-            "installation changed")
+    check_activation(session, scripts, request)
     os.execvpe("git", cmd, ENV)
 
 

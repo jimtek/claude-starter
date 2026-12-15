@@ -81,7 +81,10 @@ def current_work_only(text):
 
 
 def require_no_merge_in_progress():
-    if git("rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
+    code, _, error = git("rev-parse", "-q", "--verify", "MERGE_HEAD")
+    if code not in (0, 1):
+        raise Stop(f"Cannot inspect merge state: {error}")
+    if code == 0:
         raise Stop("A merge is in progress in this checkout. Finish or abort it first.")
 
 
@@ -225,6 +228,11 @@ def merge(base_sha, next_line):
     blocked = blocked_paths(base_sha)
     if blocked:
         raise Stop("Local changes block the merge: " + ", ".join(blocked) + ". Nothing was merged.")
+    if GIT != "git" and os.environ.get("ANCHOR_SESSION"):
+        code, out, error = git("anchor-merge", base_sha, json.dumps(next_line))
+        if code:
+            raise Stop(f"{error} Inspect the checkout before retrying.")
+        return json.loads(out)
     code, out, error = git("merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base_sha)
     if code == 125:
         raise Stop(f"Git policy refused the merge: {error}. Inspect the checkout before retrying.")
@@ -232,7 +240,10 @@ def merge(base_sha, next_line):
         kept = finish_merge(code, out, error, next_line)
     except Exception as failure:  # any error after the merge starts: leave the checkout as it was
         reason = str(failure) if isinstance(failure, Stop) else f"The merge failed: {failure}."
-        if git("rev-parse", "-q", "--verify", "MERGE_HEAD")[0]:  # Git refused before the merge started
+        state, _, detail = git("rev-parse", "-q", "--verify", "MERGE_HEAD")
+        if state not in (0, 1):
+            raise Stop(f"{reason} Cannot inspect merge state: {detail}") from None
+        if state == 1:
             raise Stop(f"{reason}\nNothing was merged.") from None
         code, _, error = git("merge", "--abort")
         if code:
@@ -249,6 +260,8 @@ def finish_merge(code, out, error, next_line):
     if code and not conflicts:
         raise Stop(f"Git refused the merge: {error or out.decode().strip()}")
     claude = Path("CLAUDE.md")
+    if claude.is_symlink():
+        raise Stop("Cannot resolve a symbolic link as CLAUDE.md.")
     if conflicts:
         if conflicts != ["CLAUDE.md"] or not current_work_only(read(claude)):
             raise Stop("Another conflict: " + ", ".join(conflicts) + ".")

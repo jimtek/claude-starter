@@ -190,6 +190,7 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   or authenticated reviewer record is needed in local mode. After a failed
   save retry `/anchor review <spec folder>` on unchanged inputs. Preserve
   conflicting history and require a fresh full review if the original is lost.
+  A partial header or decision can also trigger a recovery offer.
   Check the proposed diff and private copy location. Approve recovery only
   to separate that pending text from committed history. Decline to leave
   it in place. Retry the same review command after interruption.

@@ -19,7 +19,8 @@ feature and default branch. The application supplies these two callbacks.
 Keep the controller running until it returns the saved result.
 
 Before preflight, handle a local `recovery` event with the `recover`
-callback. Show the file, complete diff, backup destination and revisions
+callback, including when a header or decision ends mid-marker.
+Show the file, complete diff, backup destination and revisions
 as data. Ask before preserving this file privately and restoring committed
 history for a fresh full review. Return true only for that explicit choice.
 On refusal keep the file unchanged. Retry `/anchor review <spec folder>`

@@ -587,10 +587,19 @@ def recover_pending(evidence, pair, heads, feature, base, recover):
                    fromfile="committed", tofile=str(path)))
     conflict = f"{path}: preserve conflicting edits and inspect before recovery\n{diff}"
     lines = middle.removeprefix(b"\n" if not before.endswith(b"\n") else b"").split(b"\n")
-    header = re.match(rb"- \d{4}-\d{2}-\d{2}, local (?:full|focused) review, round (\d+), ", lines[0])
-    if (saved != before + middle + after or not header
-            or header[1] != str(verifier.next_round(base)).encode()
-            or any(line and not line.startswith((b"  - ", b"- Accepted ")) for line in lines[1:])):
+    header = re.match(rb"- \d{4}-\d{2}-\d{2}, local (?:full|focused) ", lines[0])
+    if saved != before + middle + after or not header:
+        raise ValueError(conflict)
+    # Only the last line may stop inside a marker. A partial round must
+    # still be a prefix of the next round for this committed history.
+    marker = f"review, round {verifier.next_round(base)}, ".encode()
+    rest = lines[0][header.end():]
+    if not rest.startswith(marker) and not (len(lines) == 1 and marker.startswith(rest)):
+        raise ValueError(conflict)
+    details = lines[1:]
+    if details and details[-1].startswith(b"- ") and b"- Accepted ".startswith(details[-1]):
+        details.pop()
+    if any(line and not line.startswith((b"  - ", b"- Accepted ")) for line in details):
         raise ValueError(conflict)
     backup = evidence.directory / (prefix + hashlib.sha256(saved).hexdigest())
     offer = dict(path=str(path), diff=diff, backup=str(backup), heads=heads.copy())

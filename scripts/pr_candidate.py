@@ -1,21 +1,39 @@
 """Prepare clean checkouts and verify a reviewed candidate. Never publishes."""
 import argparse
+from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
+import tempfile
 
 HASH = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
-FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, all tasks, round ([1-9]\d*), at ({HASH})"
-                   rf"(?:, companion ({HASH}))?, clean: (.+)")
+FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, (all tasks|full review|focused review),"
+                   rf" round (?P<round>[1-9]\d*), at ({HASH})"
+                   rf"(?:, companion ({HASH}))?, clean: (?P<summary>.+)")
 COUNTS = re.compile(r"(\d+) unmet, (\d+) important, (\d+) pre-existing, (\d+) diagram, (\d+) nit")
-FINDING = re.compile(r"  - ([IPDN])([1-9]\d*) \[(?:none|AC[1-9]\d*(?:, AC[1-9]\d*)*)\]: \S.*")
+SCOPE = re.compile(r"  - Scope: (?P<criteria>AC[1-9]\d*(?:, AC[1-9]\d*)*)"
+                   r" \| Reason: [^\s|][^|]* \| Proof: [^\s|][^|]*"
+                   r" \| Blockers: (?P<blockers>none|I[1-9]\d*(?:, I[1-9]\d*)*)")
+CRITERIA = r"none|AC[1-9]\d*(?:, AC[1-9]\d*)*"
+FINDING = re.compile(rf"  - ([IPDN])([1-9]\d*) \[({CRITERIA})\]: (\S.*)")
+RESOLUTION = re.compile(rf"  - Resolved (I[1-9]\d*) \[({CRITERIA})\]: (\S.*)")
+
+
+def criterion_ids(text):
+    """The saved word "none" means a finding affects no criterion."""
+    return frozenset() if text == "none" else frozenset(text.split(", "))
+
+
+GIT = "git"
 
 
 def git(repo, *args):
-    return subprocess.check_output(["git", "-C", repo, *args])
+    return subprocess.check_output([GIT, "-C", repo, *args])
 
 
 def head(repo):
@@ -49,18 +67,18 @@ def snapshot(project, team, target):
         dest = target / "tree" / repo.relative_to(base)
         dest.parent.mkdir(parents=True, exist_ok=True)
         revision = head(repo)
-        subprocess.run(["git", "clone", "-q", "--no-checkout", "--no-local", "--", repo, dest], check=True)
+        subprocess.run([GIT, "clone", "-q", "--no-checkout", "--no-local", "--", repo, dest], check=True)
         git(dest, "fetch", "-q", "--no-tags", "origin", revision)
         git(dest, "checkout", "-q", "--detach", revision)
         git(dest, "remote", "remove", "origin")
         # A clone doesn't copy this setting, and check-starter.sh needs it.
-        hooks = subprocess.run(["git", "-C", repo, "config", "--local", "core.hooksPath"],
+        hooks = subprocess.run([GIT, "-C", repo, "config", "--local", "core.hooksPath"],
                                capture_output=True, text=True)
         if hooks.returncode == 0:
             git(dest, "config", "core.hooksPath", hooks.stdout.strip())
         copies[repo] = dest
-    print(json.dumps({"project": str(copies[project]), "code": str(copies[team]),
-                      "project_commit": head(copies[project]), "code_commit": head(copies[team])}))
+    return {"project": str(copies[project]), "code": str(copies[team]),
+            "project_commit": head(copies[project]), "code_commit": head(copies[team])}
 
 
 def split_reviews(text):
@@ -71,57 +89,353 @@ def split_reviews(text):
     return chunks[0], [line for line in section.splitlines() if line.strip()], heading + tail
 
 
+def review_entries(lines):
+    """Keep report boundaries even when an interim entry ends the history."""
+    dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
+    for start, stop in zip(dated, dated[1:] + [len(lines)]):
+        yield start, stop, FINAL.fullmatch(lines[start])
+
+
 def next_round(tasks):
     _, lines, _ = split_reviews(tasks)
-    for line in reversed(lines):
-        record = FINAL.fullmatch(line)
-        if record and (record[4] == "nothing to fix" or COUNTS.fullmatch(record[4])):
-            return int(record[1]) + 1
+    for _, _, record in reversed(list(review_entries(lines))):
+        if record and (record["summary"] == "nothing to fix" or COUNTS.fullmatch(record["summary"])):
+            return int(record["round"]) + 1
     return 1
 
 
-def final_review(tasks):
-    _, lines, _ = split_reviews(tasks)
-    dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
-    record = FINAL.fullmatch(lines[dated[-1]]) if dated else None
-    if not record:
-        raise ValueError("latest review must be clean and cover all tasks")
-    round_no, code, companion, summary = record.groups()
+@dataclass
+class Finding:
+    criteria: frozenset
+    description: str
+    blocker: bool
+    accepted: bool = False
+
+
+def older_resolution(tasks, round_no, key, defined):
+    """A summary-only review can have its evidence in a linked task."""
+    sections = re.split(r"(?m)^## ", tasks)
+    links = [task for task in sections if re.match(r"T\d+: ", task)
+             and re.search(rf"\bround {round_no} {key}\b", task)]
+    if len(links) == 1 and "- Done: yes" in links[0].splitlines():
+        criteria = re.findall(r"(?m)^- Criteria: (AC\d+(?:, AC\d+)*)$", links[0])
+        if len(criteria) == 1:
+            ids = frozenset(criteria[0].split(", "))
+            if ids <= defined:
+                # No description to match. The next scope must cover all IDs.
+                return Finding(ids, "", False)
+    raise ValueError(f"missing or ambiguous older important finding {key}: require a full review")
+
+
+def check_entry(record, lines, latest, defined, successor_tasks, position):
+    """Earlier findings can be resolved in a later round."""
+    kind, round_no, code, _, summary = record.groups()
+    legacy = kind == "all tasks"
+    unmet = 0
     expected = dict.fromkeys("IPDN", 0)
     if summary != "nothing to fix":
         counts = COUNTS.fullmatch(summary)
-        if not counts or int(counts[1]):
+        # One Important finding can account for several unmet criteria.
+        if not counts or (int(counts[1]) and (latest or not int(counts[2]))):
             raise ValueError("unmet criterion or invalid review summary")
+        unmet = int(counts[1])
         expected = dict(zip("IPDN", map(int, counts.groups()[1:])))
-    # Older summaries have no details. A new block must account for every finding.
-    start = dated[-1] + 1
+    # Some older summaries have no details.
+    start = 1
+    blockers = []
+    findings = {}
+    covered = set()
+    if not legacy:
+        scope = SCOPE.fullmatch(lines[start]) if start < len(lines) else None
+        if not scope:
+            raise ValueError("invalid or missing review scope, reason, proof or blockers")
+        covered = set(scope["criteria"].split(", "))
+        unknown = covered - defined
+        if unknown:
+            raise ValueError(f"{kind} scope: unknown " + ", ".join(sorted(unknown)))
+        inherited = defined - covered
+        if kind == "full review" and inherited:
+            raise ValueError("full review scope: missing " + ", ".join(sorted(inherited)))
+        if scope["blockers"] != "none":
+            blockers = scope["blockers"].split(", ")
+        start += 1
+    link = None
+    resolutions = {}
+    if kind == "focused review":
+        if start >= len(lines) or not lines[start].startswith("  - Previous: "):
+            raise ValueError("missing previous entry for focused review")
+        link = lines[start]
+        start += 1
+        # Each ID belongs to Previous, even if this entry reuses it.
+        while start < len(lines) and lines[start].startswith("  - Resolved "):
+            line = lines[start]
+            match = RESOLUTION.fullmatch(line)
+            if not match:
+                target = line.split()[2:3]
+                key = target[0] if target and re.fullmatch(r"I[0-9]+", target[0]) else "?"
+                raise ValueError(f"entry {position - 1} {key}: invalid resolution or missing proof")
+            key = match[1]
+            ids = match[2].split(", ")
+            if key in resolutions:
+                raise ValueError(f"entry {position - 1} {key}: duplicate resolution")
+            if len(set(ids)) != len(ids):
+                raise ValueError(f"entry {position - 1} {key}: duplicate resolution criteria")
+            resolutions[key] = criterion_ids(match[2])
+            start += 1
     seen = dict.fromkeys(expected, 0)
     while start < len(lines) and lines[start].startswith("  - "):
         detail = FINDING.fullmatch(lines[start])
         if not detail or int(detail[2]) != seen[detail[1]] + 1:
             raise ValueError("invalid finding details")
+        if detail[1] == "I":
+            key = "I" + detail[2]
+            findings[key] = Finding(criterion_ids(detail[3]), detail[4], key in blockers)
         seen[detail[1]] += 1
         start += 1
-    if any(seen.values()) and seen != expected:
+    if (not legacy or any(seen.values())) and seen != expected:
         raise ValueError("finding details must match the review counts")
+    if legacy and unmet:
+        # Older entries lack blocker IDs, so their blockers can't be verified.
+        raise ValueError(f"entry {position}: older entry with unmet criteria: require a full review")
+    if blockers:
+        if len(set(blockers)) != len(blockers) or any(int(b[1:]) > seen["I"] for b in blockers):
+            raise ValueError("invalid blocker IDs")
+        if latest:
+            raise ValueError("resolve every blocker before publication")
+    blocked = {cid for f in findings.values() if f.blocker for cid in f.criteria}
+    if blocked - defined or unmet > len(blocked):
+        raise ValueError("unresolved blocker without verifiable criteria: require a full review")
     decisions = lines[start:]
-    if len(decisions) != expected["I"] or any(
-            not re.fullmatch(rf"- Accepted {code} round {round_no} I{n}: \S.*", line)
-            for n, line in enumerate(decisions, 1)):
+    previous_id = 0
+    accepted = set()
+    for decision in decisions:
+        # A later review can cover readiness evidence saved after this entry.
+        if not latest and re.fullmatch(r"- Evidence T[1-9]\d*: \S.*", decision):
+            continue
+        match = re.fullmatch(rf"- Accepted {code} round {round_no} I([1-9]\d*): \S.*", decision)
+        if not match or not previous_id < int(match[1]) <= expected["I"]:
+            raise ValueError("each important finding needs its recorded user decision")
+        previous_id = int(match[1])
+        key = "I" + match[1]
+        accepted.add(key)
+        finding = findings.get(key)
+        if finding:
+            if finding.blocker:
+                raise ValueError(f"entry {position} {key}: cannot accept a blocker")
+            finding.accepted = True
+    if latest and len(accepted) != expected["I"]:
         raise ValueError("each important finding needs its recorded user decision")
-    return code, companion, lines[dated[-1]:]
+    if not findings and len(accepted) != expected["I"]:
+        for number in range(1, expected["I"] + 1):
+            key = f"I{number}"
+            if key not in accepted:
+                findings[key] = older_resolution(successor_tasks, round_no, key, defined)
+    return link, covered, findings, resolutions
+
+
+def check_successor(position, findings, scope, successor, resolutions):
+    """Require one outcome per finding in the preceding final entry."""
+    for key in resolutions:
+        if key not in findings:
+            raise ValueError(f"entry {position} {key}: unknown resolution target")
+
+    carried = set()
+    for key, finding in findings.items():
+        matches = [number for number, item in successor.items()
+                   if item.criteria == finding.criteria and item.description == finding.description]
+        label = "unresolved blocker" if finding.blocker else "unresolved important finding"
+        context = f"entry {position}: {label} {key}"
+        if sum((finding.accepted, bool(matches), key in resolutions)) > 1:
+            raise ValueError(f"{context}: conflicting outcomes")
+        if finding.accepted:
+            continue
+        if matches:
+            if (len(matches) != 1 or matches[0] in carried
+                    or finding.blocker != successor[matches[0]].blocker):
+                raise ValueError(f"{context}: ambiguous carry or changed blocker, require a full review")
+            carried.add(matches[0])
+            continue
+        if key not in resolutions:
+            raise ValueError(f"{context}: missing resolution, require a full review")
+        if resolutions[key] != finding.criteria:
+            raise ValueError(f"{context}: resolution criteria changed")
+        missing = finding.criteria - scope
+        if missing:
+            raise ValueError(f"{context}: missing " + ", ".join(sorted(missing)))
+
+
+def check_history(repo, path, reviewed, target, prior, final_lines):
+    # Each state must be a prefix of the same final record. Its length
+    # therefore suffices to check progress along each edge, including merges.
+    lengths = {reviewed: len(prior)}
+    commits = git(repo, "rev-list", "--ancestry-path", "--parents", "--reverse",
+                  "--topo-order", reviewed + ".." + target).decode().splitlines()
+    for line in commits:
+        commit, *parents = line.split()
+        try:
+            _, saved, _ = split_reviews(git(repo, "show", commit + ":" + path).decode())
+        except (ValueError, subprocess.CalledProcessError) as error:
+            raise ValueError(f"{repo} {commit}: cannot read {path}. Request a fresh full review") from error
+        # Parents outside this ancestry can predate the reviewed base.
+        if (saved != final_lines[:len(saved)]
+                or any(len(saved) < lengths[p] for p in parents if p in lengths)):
+            raise ValueError(f"{repo} {commit}: committed review evidence changed since review: "
+                             f"{path}. Request a fresh full review")
+        lengths[commit] = len(saved)
+
+
+@dataclass
+class Evidence:
+    """Read-only export of authenticated events supplied by the host."""
+    identity: str
+    events: list
+
+    @classmethod
+    def load(cls, args):
+        if args.identity is None and args.evidence is None:
+            return None
+        if not args.identity or not args.evidence or not args.evidence.is_file():
+            raise ValueError("restore trusted evidence and repository identity and retry")
+        events = json.loads(args.evidence.read_bytes())
+        if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+            raise ValueError("restore trusted evidence and retry")
+        return cls(args.identity, events)
+
+    def check(self, feature, position, lines):
+        end = next((i for i in range(1, len(lines)) if not lines[i].startswith("  - ")), len(lines))
+        digest = hashlib.sha256("\n".join(lines[:end]).encode()).hexdigest()
+        key = dict(identity=self.identity, feature=feature, position=position)
+        matches = [event for event in self.events
+                   if all(event.get(k) == v for k, v in key.items())]
+        if (len(matches) != 1 or matches[0].get("report") != digest
+                or not isinstance(matches[0].get("reviewer"), str) or not matches[0]["reviewer"].strip()):
+            raise ValueError(f"entry {position}: unverified report, require a fresh full review")
+        # The report digest covers the finding text, its ID and the reviewed revisions.
+        decisions = matches[0].get("decisions", {})
+        record = FINAL.fullmatch(lines[0])
+        for line in lines[end:]:
+            if not line.startswith("- Accepted "):
+                continue
+            match = re.fullmatch(rf"- Accepted {record[3]} round {record['round']} (I[1-9]\d*): (\S.*)", line)
+            if not match:
+                raise ValueError(f"entry {position}: invalid decision, check the original report and retry")
+            finding, reason = match.groups()
+            decision = decisions.get(finding) if isinstance(decisions, dict) else None
+            if (not isinstance(decision, dict) or not isinstance(decision.get("user"), str)
+                    or not decision["user"].strip() or decision.get("reason") != reason):
+                raise ValueError(f"entry {position}: verify the user decision for {finding} before retrying")
+
+
+def final_review(project, team, feature, tasks, evidence=None, *, sources_only=False):
+    _, lines, _ = split_reviews(tasks)
+    finals = []
+    for start, stop, record in review_entries(lines):
+        # Only interim task reports can be skipped when selecting a source.
+        # A damaged final still occupies its position and prevents reuse.
+        if record or not re.match(r"^- [^,]+, T[1-9]\d*(?:-T[1-9]\d*)?, round ", lines[start]):
+            finals.append((start, stop, record))
+    if not finals or not finals[-1][2] or (not sources_only and finals[-1][1] != len(lines)):
+        raise ValueError("latest review must be clean and cover all tasks")
+    last, _, candidate = finals[-1]
+    path = feature + "/tasks.md"
+    inherited = set()
+    successor = None
+    successor_tasks = ""
+    for index in reversed(range(len(finals))):
+        start, stop, record = finals[index]
+        kind, number, code, companion, _ = record.groups()
+        if evidence:
+            evidence.check(feature, index + 1, lines[start:stop])
+        if sources_only:
+            if kind != "focused review":
+                return
+            if not index or finals[index - 1][2] is None:
+                raise ValueError("missing previous report, require a full review")
+            continue
+        if (team != project) != bool(companion):
+            raise ValueError("review must identify the correct code and companion commits")
+        defined = set()
+        if kind != "all tasks" or start != last:
+            spec = git(project, "show", f"{companion or code}:{feature}/spec.md").decode()
+            defined = set(re.findall(r"(?m)^- (AC[0-9]+):", spec))
+        if kind == "focused review":
+            header = re.split(r"(?m)^##+[ \t]", spec, maxsplit=1)[0]
+            if header.splitlines().count("Brief path: Accelerated") != 1:
+                raise ValueError("focused review requires the Accelerated path")
+        if kind == "all tasks" and any(old and old["round"] == number for _, _, old in finals[:index]):
+            # A task naming just the round and ID cannot distinguish these entries.
+            successor_tasks = ""
+        link, covered, findings, resolutions = check_entry(
+            record, lines[start:stop], start == last, defined, successor_tasks, index + 1)
+        # Walking backwards, every ID omitted by the next focused review
+        # must already exist here. Check this even at a legacy full base.
+        missing = inherited - defined
+        if missing:
+            raise ValueError("focused review scope: missing " + ", ".join(sorted(missing)))
+        if successor is not None:
+            check_successor(index + 1, findings, *successor)
+        successor = covered, findings, resolutions
+        inherited = defined - covered
+        if link is None:
+            break
+        if not index:
+            raise ValueError("focused review requires a full base")
+        previous_start, _, previous = finals[index - 1]
+        if previous is None:
+            raise ValueError("invalid previous entry")
+        _, previous_number, old_code, old_companion, _ = previous.groups()
+        revision = old_code + (f", companion {old_companion}" if old_companion else "")
+        if link != f"  - Previous: entry {index}, round {previous_number}, at {revision}":
+            raise ValueError("focused review does not match the previous entry")
+        if int(number) != int(previous_number) + 1:
+            raise ValueError("focused review round gap")
+        if bool(companion) != bool(old_companion):
+            raise ValueError("previous entry must identify the same repositories")
+
+        # Each reviewed snapshot must already include its predecessor, but
+        # never its own report. Other files can change between reviews.
+        before, after = old_companion or old_code, companion or code
+        git(team, "merge-base", "--is-ancestor", old_code, code)
+        if companion:
+            git(project, "merge-base", "--is-ancestor", before, after)
+        for rev, position in ((before, previous_start), (after, start)):
+            prefix, saved, _ = split_reviews(git(project, "show", rev + ":" + path).decode())
+            if rev == after:
+                successor_tasks = prefix
+            if saved != lines[:position]:
+                raise ValueError("review evidence changed between rounds")
+        check_history(project, path, before, after, lines[:previous_start], lines[:start])
+    return candidate[3], candidate[4], lines[last:]
 
 
 def check_delta(repo, reviewed, feature=None, additions=None):
     git(repo, "merge-base", "--is-ancestor", reviewed, "HEAD")
+    target = head(repo)
+    commits = git(repo, "rev-list", "--reverse", "--topo-order", "--parents",
+                  reviewed + ".." + target).decode().splitlines()
+    for line in commits:
+        commit, *parents = line.split()
+        if not parents:
+            raise ValueError(f"{repo} {commit}: unrelated root. Request a fresh review")
+        for parent in parents:
+            try:
+                check_changes(repo, parent, commit, feature, additions, reviewed)
+            except ValueError as error:
+                raise ValueError(f"{repo} {commit}: {error}. Request a fresh review") from error
+        if not feature:
+            raise ValueError(f"{repo} {commit}: team HEAD changed since review. Request a fresh review")
+    check_changes(repo, reviewed, target, feature, additions)
+
+
+def check_changes(repo, reviewed, target, feature, additions, base=None):
     paths = git(repo, "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
-                "--name-only", "-z", reviewed, "HEAD", "--").split(b"\0")
+                "--name-only", "-z", reviewed, target, "--").split(b"\0")
     for raw in filter(None, paths):
         path = os.fsdecode(raw)
         if not feature or path not in (feature + "/tasks.md", "CLAUDE.md"):
             raise ValueError("changed since review: " + path)
         blobs = []
-        for rev in (reviewed, "HEAD"):
+        for rev in (reviewed, target):
             if not git(repo, "ls-tree", rev, "--", path).startswith(b"100644 blob "):
                 raise ValueError("changed file type or mode: " + path)
             blobs.append(git(repo, "show", rev + ":" + path).decode())
@@ -144,17 +458,15 @@ def check_delta(repo, reviewed, feature=None, additions=None):
                 raise ValueError("project instructions changed since review")
         else:
             prefix, prior, tail = split_reviews(old)
-            if split_reviews(new) != (prefix, prior + additions, tail):
-                raise ValueError("task or prior review evidence changed since review")
-            # The final diff alone cannot distinguish an appended result from
-            # a result that was committed and later rewritten.
-            commits = git(repo, "rev-list", "--ancestry-path", "--full-history",
-                          reviewed + "..HEAD", "--", path).decode().splitlines()
-            final_lines = prior + additions
-            for commit in commits:
-                _, saved, _ = split_reviews(git(repo, "show", commit + ":" + path).decode())
-                if saved[:len(prior)] != prior or saved != final_lines[:len(saved)]:
-                    raise ValueError("committed review evidence changed since review")
+            new_prefix, saved, new_tail = split_reviews(new)
+            initial = prior
+            if base:
+                _, initial, _ = split_reviews(git(repo, "show", base + ":" + path).decode())
+            expected = initial + additions
+            if ((prefix, tail) != (new_prefix, new_tail) or saved[:len(prior)] != prior
+                    or saved != (expected[:len(saved)] if base else expected)):
+                raise ValueError("task or prior review evidence changed since review: " + path)
+
 
 
 def clean(repo):
@@ -162,7 +474,7 @@ def clean(repo):
         raise ValueError("verification needs a clean snapshot")
 
 
-def verify(project, team, feature):
+def verify(project, team, feature, *, worker=None, evidence=None):
     revisions = {repo: head(repo) for repo in (project, team)}
     for repo in revisions:
         clean(repo)
@@ -175,13 +487,17 @@ def verify(project, team, feature):
     items = [s for s in sections if re.match(r"T\d+:", s)]
     if not items or any(re.findall(r"(?m)^- Done: (.*)$", task) != ["yes"] for task in items):
         raise ValueError("every task must be done")
-    code, companion, additions = final_review(tasks)
-    if (team != project) != bool(companion):
-        raise ValueError("review must identify the correct code and companion commits")
+    code, companion, additions = final_review(project, team, feature, tasks, evidence)
     if companion:
         check_delta(team, code)
     check_delta(project, companion or code, feature, additions)
-    subprocess.run(["scripts/run-checks.sh"], cwd=project, check=True)
+    if worker is None:
+        # Legacy local diagnostics. Only protected host verification authorizes publication.
+        subprocess.run(["scripts/run-checks.sh"], cwd=project, check=True)
+    else:
+        checked = isolated_checks(project, team, "verify", worker)
+        if checked != {"project_commit": revisions[project], "code_commit": revisions[team]}:
+            raise ValueError("isolated checks ran on a different candidate")
     for repo, rev in revisions.items():
         clean(repo)
         if head(repo) != rev:
@@ -189,22 +505,201 @@ def verify(project, team, feature):
     print("Verified code commit " + revisions[team])
 
 
+def isolated_checks(project, team, operation, worker):
+    """Request one run from a trusted, host-selected isolation supervisor.
+
+    The supervisor establishes isolation before dependency setup or checks,
+    protects Git metadata, and tears down its worker even on interruption.
+    stdin carries the request. Reserve stdout for the supervisor's result.
+    Send candidate logs to stderr and never use them to decide success.
+    """
+    retry = "restore isolation and retry with fresh snapshots"
+    if worker is None or not worker.is_absolute():
+        raise ValueError("isolation unavailable: supply an absolute host worker path and retry")
+    worker = worker.resolve()
+    if (not worker.is_file() or not os.access(worker, os.X_OK)
+            or project in worker.parents or team in worker.parents):
+        raise ValueError("isolation unavailable: supply a worker outside both repositories and retry")
+
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            copies = snapshot(project, team, root / "candidate")
+            revisions = {key: copies[key] for key in ("project_commit", "code_commit")}
+            run = dict(revisions, run_id=secrets.token_hex(16), operation=operation)
+            request = dict(copies, **run)
+            process = subprocess.run(
+                [worker], cwd=root, input=json.dumps(request).encode(), stdout=subprocess.PIPE,
+                env={"PATH": os.defpath, "HOME": directory, "TMPDIR": directory})
+            if process.returncode:
+                raise ValueError(f"worker exited with status {process.returncode}")
+            try:
+                result = json.loads(process.stdout)
+            except ValueError:
+                raise ValueError("missing or invalid worker result") from None
+            if not isinstance(result, dict) or result.get("isolated") is not True:
+                raise ValueError("isolation unavailable")
+            if any(result.get(key) != value for key, value in run.items()):
+                raise ValueError("worker result does not match this run and its revisions")
+            if result.get("status") != "passed" or result.get("clean") is not True:
+                raise ValueError("worker checks failed or left a dirty snapshot")
+            for key, repo in (("project", project), ("code", team)):
+                copy = Path(copies[key])
+                clean(copy)
+                if head(copy) != revisions[key + "_commit"] or head(repo) != revisions[key + "_commit"]:
+                    raise ValueError("candidate moved during checks")
+            return revisions
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"{error}. {retry}") from error
+
+
+PIN_PROTOCOL = 1
+EVIDENCE_PROTOCOL = 1
+GIT_POLICY_PROTOCOL = 1
+WORKFLOW_FILES = (
+    "scripts/pr_candidate.py", "scripts/merge_check.py", "docs/workflow.md",
+    ".claude/skills/anchor/actions/pr.md", ".claude/skills/anchor/actions/review.md",
+    ".claude/skills/anchor/diagrams.md", ".claude/skills/spec-review/SKILL.md",
+)
+
+
+def pinned(project, team, args):
+    """Only the host supplies this launcher, its source, the full pin and the worker."""
+    def outside(path):
+        return all(path != repo and repo not in path.parents for repo in (project, team))
+
+    if not (sys.flags.isolated and sys.flags.no_site) or not outside(Path(__file__).resolve()):
+        raise ValueError("retry with python3 -I -S and a trusted launcher outside both repositories")
+    if not args.source or not args.source.is_absolute() or not outside(args.source.resolve()):
+        raise ValueError("retry with an absolute trusted source outside both repositories")
+    source = args.source.resolve()
+    authenticated = args.identity is not None or args.evidence is not None or args.action == "sources"
+    if authenticated and (not args.identity or not args.evidence or not args.evidence.is_absolute()
+                          or not outside(args.evidence.resolve())):
+        raise ValueError("restore independent evidence and identity and retry")
+    pin = args.pin or ""
+    if not re.fullmatch(HASH, pin):
+        raise ValueError("missing or invalid pin: retry with the full trusted commit ID")
+    try:
+        resolved = git(source, "rev-parse", "--verify", pin + "^{commit}").decode().strip()
+        if resolved != pin:
+            raise ValueError("pin must be the full commit ID")
+        paths = WORKFLOW_FILES if args.action == "prepare" else WORKFLOW_FILES[:1]
+        files = {}
+        for path in paths:
+            entry = git(source, "ls-tree", pin, "--", path)
+            if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+                raise ValueError("missing or invalid pinned file: " + path)
+            files[path] = git(source, "cat-file", "blob", pin + ":" + path)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"cannot verify pin: {error}. Restore the trusted source and retry") from error
+    script = files["scripts/pr_candidate.py"]
+    if f"PIN_PROTOCOL = {PIN_PROTOCOL}".encode() not in script.splitlines():
+        raise ValueError("incompatible pin: retry with a trusted revision supporting isolated verification")
+    if args.command == "protected":
+        if (not authenticated or not outside(Path(GIT))
+                or b"GIT_POLICY_PROTOCOL = 1" not in script.splitlines()):
+            raise ValueError("restore trusted Git policy, independent evidence and compatible pin")
+    if authenticated and b"EVIDENCE_PROTOCOL = 1" not in script.splitlines():
+        raise ValueError("incompatible evidence pin: restore a compatible trusted pin and retry")
+    if args.action == "prepare":
+        target = Path(args.argument).resolve()
+        if not outside(target):
+            raise ValueError("retry in a new directory outside both repositories")
+        target.mkdir(mode=0o700)
+        for path, content in files.items():
+            dest = target / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(content)
+        print(target)
+        return
+
+    command = [args.action, args.argument]
+    if args.action in ("verify", "isolated-checks"):
+        if not args.worker:
+            raise ValueError("isolation unavailable: supply the trusted worker and retry")
+        if args.action == "verify":
+            command[0] = "verify-isolated"
+        command.extend(["--worker", args.worker])
+    if authenticated and args.action in ("sources", "verify"):
+        command.extend(["--identity", args.identity, "--evidence", str(args.evidence)])
+    with tempfile.TemporaryDirectory() as directory:
+        verifier = Path(directory).resolve() / "pr_candidate.py"
+        if not outside(verifier):
+            raise ValueError("retry with a private temporary directory outside the candidate")
+        verifier.write_bytes(script)
+        if args.command == "protected":
+            command[:0] = ["--host-git", GIT]
+        result = subprocess.run([sys.executable, "-I", "-S", verifier, *command], cwd=project)
+        if result.returncode:
+            raise ValueError("pinned command failed: correct the reported problem and retry")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    global GIT
+    parser.add_argument("--host-git", type=Path)
     cmd = parser.add_subparsers(dest="command", required=True)
     cmd.add_parser("snapshot").add_argument("directory", type=Path)
     cmd.add_parser("verify").add_argument("feature")
     cmd.add_parser("next-round").add_argument("feature")
+    checks = cmd.add_parser("isolated-checks")
+    checks.add_argument("operation", choices=("review", "verify", "readiness", "merge"))
+    checks.add_argument("--worker", type=Path)
+    isolated = cmd.add_parser("verify-isolated")
+    isolated.add_argument("feature")
+    isolated.add_argument("--worker", type=Path, required=True)
+    sources = cmd.add_parser("sources")
+    sources.add_argument("feature")
+    for action in (sources, isolated):
+        action.add_argument("--identity")
+        action.add_argument("--evidence", type=Path)
+    trusted = cmd.add_parser("pinned", aliases=["protected"])
+    trusted.add_argument("--git-policy", type=Path)
+    trusted.add_argument("--source", type=Path)
+    trusted.add_argument("--identity")
+    trusted.add_argument("--evidence", type=Path)
+    trusted.add_argument("--pin")
+    trusted.add_argument("--worker", type=Path)
+    trusted.add_argument("action", choices=("prepare", "sources", "snapshot", "next-round", "verify", "isolated-checks"))
+    trusted.add_argument("argument")
     args = parser.parse_args()
+    if args.command == "protected" or args.host_git:
+        policy = args.git_policy if args.command == "protected" else args.host_git
+        if (not policy or not policy.is_absolute() or not policy.is_file()
+                or Path.cwd() in policy.resolve().parents or not os.access(policy, os.X_OK)):
+            raise ValueError("restore trusted Git policy outside the candidate and retry")
+        GIT = str(policy.resolve())
+    if args.command in ("pinned", "protected"):
+        # Ignore repository selection, replacement objects and config inherited from the caller.
+        for name in list(os.environ):
+            if name.startswith("GIT_"):
+                del os.environ[name]
+        os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_CONFIG_NOSYSTEM="1",
+                          GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file",
+                          GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
     project = Path(os.fsdecode(git(".", "rev-parse", "--show-toplevel")).strip()).resolve()
-    if args.command != "snapshot" and not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", args.feature):
+    if hasattr(args, "feature") and not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", args.feature):
         raise ValueError("expected specs/NNN-name")
     if args.command == "next-round":
         print(next_round(git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()))
         return
     team = team_repo(project)
-    if args.command == "snapshot":
-        snapshot(project, team, args.directory)
+    if args.command in ("pinned", "protected"):
+        pinned(project, team, args)
+    elif args.command == "verify-isolated":
+        verify(project, team, args.feature, worker=args.worker, evidence=Evidence.load(args))
+    elif args.command == "sources":
+        evidence = Evidence.load(args)
+        if not evidence:
+            raise ValueError("restore independent evidence and retry")
+        tasks = git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()
+        final_review(project, team, args.feature, tasks, evidence, sources_only=True)
+        print("Verified review sources")
+    elif args.command == "isolated-checks":
+        print(json.dumps(isolated_checks(project, team, args.operation, args.worker)))
+    elif args.command == "snapshot":
+        print(json.dumps(snapshot(project, team, args.directory)))
     else:
         verify(project, team, args.feature)
 

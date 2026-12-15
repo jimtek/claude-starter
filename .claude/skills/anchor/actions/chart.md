@@ -21,23 +21,45 @@ this action asks for approval or directs a stop for review of a draft or tests.
    approved and there's no finding, say so and stop.
    If the plan and tasks are approved and an unfinished task already covers
    this finding, name its exact build command and stop. Otherwise continue.
-   For a finding, also:
+   For a finding, reread `spec.md`, `plan.md` and `tasks.md` and recheck
+   current revisions in each applicable repo first, including after a lost
+   reply, restart or duplicate request. If any read or save fails, explain
+   the reason and exact retry steps, and stop. Also:
    - Match a review finding to its dated entry and ID. If a label repeats,
      use the code and companion hashes or entry position. Ask if ambiguous.
-     If the entry is missing, follow the save retry in review.md first.
-     Preserve the original entry and decisions. For an older summary, get
+     If the entry is missing or ends with an unfinished partial entry in
+     `Reviews`, follow the save retry in `review.md` first: complete only an
+     exact trailing prefix from the verified original report and confirm its
+     round and location, or stop and request that report when unavailable.
+     Preserve all prior entries and decisions. For an older summary, get
      missing details from the report. Never guess. Link the new task to the
      round, revisions, ID, affected criteria and expected proof. Name the
      task progress commit as the place to find the result.
      A diagnosis supplies reproduction evidence. Keep it with the task.
    - Search for every other place with the same problem, such as each similar
      action, and list them. One task fixes and tests them all.
+   - Check `Blockers:` on the entry's `Scope:` line and the blocker classes:
+     unmet criteria, regressions, security issues, data-loss risks and
+     missing required proof. Acceptance cannot waive a blocker in any round.
+     Never offer or record acceptance for a blocker.
    - If the review that produced this finding says round 3 or later and has
-     important findings, don't add more separate fixes. Tell me what the findings so far have in common,
-     propose one change of approach and stop. Once I agree to it, plan that
-     change as the finding. Also offer to accept the findings as known limits.
-     If I accept, record each decision after the finding details in tasks.md
-     using the format in pr.md. Never accept an unmet criterion. Stop.
+     important findings, don't add more separate fixes. Tell me what the
+     findings so far have in common, propose one change of approach and stop.
+     Once I agree to it, plan that change as the finding. For non-blocking
+     Important findings only, also offer to accept them as known limits;
+     blockers still require the agreed change of approach or a spec revision.
+     Each accepted non-blocking finding needs its own explicit user decision
+     and reason. For final decisions use the protected host procedure
+     under “Authenticated review evidence” in the trusted workflow.
+     Verify the report and capture each authenticated user decision
+     before its local save. Preserve old records. On retry recover the
+     same event and complete only the missing save. If capture never
+     succeeded, ask again for that outstanding decision. Stop on disagreement
+     or missing host support. Reread `tasks.md` before writing; on a concurrent conflict,
+     stop and show the differences. Record each accepted non-blocking finding
+     after the entry's finding details in ID order using the format in
+     `pr.md`, preserve matching decisions on retry, confirm the round and
+     `<spec folder>/tasks.md` under `Reviews`, and stop.
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the
    code involved.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the
@@ -68,8 +90,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
    new one. Commit the records and links with the approved plan
    (`Status: approved`).
 5. Write or update `tasks.md`: ordered tasks, each listing its criteria, with
-   every criterion covered. Keep finished tasks as they are. Add tasks for new
-   or changed criteria and for the finding, setting `tasks.md` back to `draft`.
+   every criterion covered. Keep finished tasks and the `Reviews` and `Later`
+   sections, including all finding details and user decisions, as they are.
+   Reread `tasks.md` before writing; on a concurrent conflict, stop and show
+   the differences. Add tasks for new or changed criteria and for the finding,
+   setting `tasks.md` back to `draft`.
    Split by behavior, not by example, so that no task's tests already pass when
    it starts. Size each so its implementation is one small commit that can be
    reviewed and reverted on its own. If a task changes approved tests, first try

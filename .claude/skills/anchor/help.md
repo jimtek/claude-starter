@@ -36,11 +36,14 @@ two outcomes under the draft, Claude asks which you expect. It checks only
 inputs that your request or your answers name. It then applies the project’s
 workflow approval policy to the spec.
 
-The current interview is the default. Request the Accelerated path for a
-short brief with the main behavior, recovery, deferred work and expected
-approval stops. The choice applies only to this feature. Say "Return to the
-current path" during the brief to switch back and keep your answers.
-Approving the brief still leads to planning under the project rules.
+The current 5-part standard interview is the default (no `Brief path:` line in
+`spec.md`) and keeps full final reviews in every round. Request the Accelerated
+path for a short brief with the main behavior, recovery, deferred work and
+expected approval stops. This records `Brief path: Accelerated` in the
+`spec.md` header for this feature only and allows focused follow-up final
+reviews after round 1 when prior coverage holds. Say "Return to the current
+path" during the brief to switch back and keep your answers. Approving the
+brief still leads to planning under the project rules.
 
     /anchor spec-feature [feature or spec folder]
 
@@ -72,10 +75,23 @@ Examples:
     /anchor plan-feature export drops the last row when a name has a comma
     /anchor plan-feature 001-export-invoices AC2: one empty row produces two records
 
+For a review finding, `chart` rereads `spec.md`, `plan.md` and `tasks.md`,
+matches the saved dated entry and ID (completing an unfinished trailing save
+from the verified report first if needed), and links the fix task to the round,
+revisions, ID, criteria and expected proof in the task completion commit.
+Blockers (`Blockers:` on `Scope:`, or unmet criteria, regressions, security
+issues, data-loss risks and missing required proof) cannot be accepted in any
+round. From round 3 on, `chart` proposes one change of approach instead of
+separate point fixes and allows explicit individual `- Accepted ...` decisions
+only for non-blocking Important findings, preserving earlier entries and
+decisions and confirming the round and `<spec folder>/tasks.md` under `Reviews`.
+
 ## build-feature / build
 Build one task. Claude draws the task's sequence, writes failing tests, and shows
 the evidence. After workflow approval, it implements the task, then checks
-the diagram against the code.
+the diagram against the code. For an approved verification-only task on
+unchanged code, it runs the required checks and records the tested revision and
+observations in the progress commit with `Test commit: none`.
 
     /anchor build-feature [task]
 
@@ -118,13 +134,80 @@ Examples:
     /anchor test-feature 001-AC5
 
 ## spec-review / review
-Check finished work against its spec, in a fresh context. Looks for bugs, missing
-tests, code written only to satisfy tests, and stale diagrams. Saves the returned review line in tasks.md.
+Check finished work against its spec in a fresh context with no chat history.
+Looks for unmet criteria, bugs, regressions, security and data-loss risks,
+missing tests, code written only for tests, and stale diagrams. Saves the
+dated entry, `Scope:`, any `Previous:` link, resolutions and findings under `Reviews`
+in `tasks.md` (uncommitted) and confirms the round and location.
 
     /anchor spec-review [spec folder]
 
 - `spec folder` (optional): a folder in `specs/`.
   If omitted: uses "Spec:" in CLAUDE.md.
+
+- **Standard vs. Accelerated scope:** Round 1 on either path and every final
+  round on the standard path (any spec without a single `Brief path:
+  Accelerated` line in its committed header, including older specs) run a
+  `full review` of the whole feature. On `Brief path: Accelerated`, round 2 and
+  later can run a `focused review` only when every reviewed revision is an
+  ancestor in its repo (both repos in a companion), each focused entry's
+  `Previous: entry K, round M, at <hashes>` matches the preceding final entry
+  with round `M + 1` back to a `full review` or clean `all tasks` base, saved
+  review history is unchanged, and every prior finding traces to verified
+  proof. An older `all tasks` entry with unmet criteria cannot serve as a
+  base because it does not identify its blockers. Request a fresh full review
+  even if later entries describe fixes.
+  Scope covers affected criteria for **evidence only** (unchanged spec and
+  code), the finding, fix, callers, dependencies and tests for a
+  **contained fix**, or every affected area for a **shared change**; missing,
+  stale or uncertain coverage falls back to a `full review`. Every final review
+  runs `scripts/run-checks.sh` in an isolated worker on the committed inputs.
+  The host supplies the trusted workflow and full pin. If either the pin or
+  worker is unavailable, restore it and retry `/anchor review <spec folder>`.
+  No clean review is saved. Interim reviews stay unchanged.
+- **Report sources.** Follow “Authenticated review evidence” in docs/workflow.md.
+  Verify earlier reports and decisions independently. Keep unverifiable
+  reports as history and start a fresh full base. Renew only missing
+  decisions for open non-blocking findings. Save authenticated events
+  first and finish only the missing save on retry. Use protected Git
+  and isolate all candidate hooks. Stop if the host cannot enforce this.
+- **Focused resolutions.** At each link, check every Important finding in
+  the entry named by `Previous:`. Require exactly one outcome. Keep its own
+  eligible decision, carry it with the same description, criteria and blocker
+  status, or record its verified resolution directly after `Previous:` and
+  before new findings. Each resolution uses the prior ID, all original
+  criteria in scope, a proof source and an observed result. For example,
+  `  - Resolved I1 [AC2]: T3 export test found the missing column`.
+  This resolves only I1. A second finding on AC2 needs its own outcome.
+  Count only current findings. Renumber carries in report order. If the
+  old I2 is the only remaining Important finding, it becomes I1. If it
+  blocks publication, write `Blockers: I1`. Give its earlier round and ID
+  outside the copied line. If a link is missing or ambiguous,
+  preserve the records and run `/anchor review <spec folder>` for a full review.
+- **Proof, blockers and next steps:** Locate proof in task completion commits
+  (`git log -p -- <feature>/tasks.md`), `- Evidence T<N>: ...` lines under
+  `Reviews`, and `- Accepted <code hash> round <round> I<N>: <reason>` lines
+  for individual decisions. Use older `all tasks` finding details when present.
+  For a summary, check matching decisions or linked tasks in `tasks.md`.
+  Even with zero unmet criteria, check the original evidence for blockers.
+  Unmet criteria, regressions, security issues, data-loss risks and missing
+  required proof are **blockers** (`Blockers:` on `Scope:`) and
+  cannot be waived; other Important findings require individual user decisions.
+  In a final review, agreed deferrals stay deferred unless they expose a material risk;
+  `Scope question:` lines pause before saving consequential scope changes. Next
+  steps: `/anchor chart <finding>` for blockers or fixes, `/anchor build <task>`
+  for open tasks or a stale `plan.md` diagram, `/anchor brief <spec folder>`
+  for spec changes, or `/anchor pr <spec folder>` when coverage is clean and
+  decided. Interim reviews report high-impact findings for a task range and
+  save the verified entry directly.
+- **Retries and guidance changes:** Rereads `tasks.md` and revisions after a
+  lost reply, restart or duplicate request; reuses a complete matching entry
+  (preserving trailing decisions), completes only an exact unfinished trailing
+  prefix from the verified report (or stops to request it), stops with
+  differences on conflicts, and gives retry steps on refusals. When guidance
+  changes, keep earlier entries and decisions intact and reassess whether their
+  revisions, links and proof still hold; run a fresh `full review` when they do
+  not.
 
 Example:
 
@@ -216,13 +299,42 @@ Example:
     /anchor handoff the export test is flaky, start there
 
 ## open-pr / pr
-Verify the committed feature, show the proposed PR, then publish after approval.
-Run it again to update the same PR or check its current CI status.
+Check review coverage and each finding's outcome. Show the proposed PR
+and any pending bookkeeping diff. After approval, commit the approved
+records and verify the candidate in a clean snapshot before publishing.
+Run the action again to update the same PR or check its current CI status.
 
     /anchor open-pr [spec folder]
 
-The default is the current feature. A final review line from Claude Code also
-works in Codex. In a companion, the team receives only its own PR.
+The host supplies the trusted source, full pin, isolated worker, Git
+policy and authenticated evidence. Check every commit against every
+parent, including merged and reverted changes. Keep the team revision
+fixed in a companion. Recheck the destination and policy before push.
+Use “Trusted final review and PR verification” in docs/workflow.md.
+A missing or incompatible pin or unavailable worker blocks publication.
+Restore the prerequisite and retry `/anchor pr <spec folder>`. Recheck the
+pin, heads and review evidence before pushing. Local verification alone
+cannot authorize publication.
+
+The default is the current feature. A verified final entry works across
+supported hosts. In a companion, bookkeeping commits stay in the companion and
+the team receives only its own PR.
+
+Verification checks the latest clean `full review`, older `all tasks` entry, or
+Accelerated `focused review` chain back to a full base across every applicable
+repo, checks each finding's outcome as described under review, rejects
+unreviewed changes or altered review history, and runs
+`scripts/run-checks.sh` before any push or PR creation. If the chain relies
+on an older `all tasks` entry with unmet criteria, stop and request a fresh
+full review with `/anchor review <spec folder>`. Blockers (`Blockers:`
+on `Scope:`, or unmet criteria, regressions, security issues, data-loss risks
+and missing required proof) block publication and cannot be waived. Each
+non-blocking Important finding requires its own explicit
+`- Accepted <code hash> round <round> I<N>: <finding and user's reason>`
+decision; approval to publish never counts as acceptance. Retries reread
+records and revisions, preserve earlier reviews and matching decisions, stop
+with differences on conflicts, and report the refusal reason and exact retry
+steps (such as `/anchor review <spec folder>` or `/anchor chart <finding>`).
 
 Example:
 

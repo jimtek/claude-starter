@@ -260,6 +260,30 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(run.stdout, "")
         self.assert_unchanged(before)
 
+    def test_merge_preserves_required_hook_refusal(self):
+        base = self.current_work_conflict()
+        policy = self.work.parent / "policy"
+        policy.write_text('#!/bin/sh\nif [ "$1" = commit ]; then echo "policy refused" >&2; exit 1; fi\nexec git "$@"\n')
+        policy.chmod(0o700)
+        before = self.state()
+        run = self.merge(base, "--git-policy", str(policy), "--expected-head",
+                         git(self.work, "rev-parse", "HEAD"))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("policy refused", run.stderr)
+        self.assertIn("aborted", run.stderr)
+        self.assert_unchanged(before)
+
+    def test_changed_git_inputs_stop_writes(self):
+        base = self.current_work_conflict()
+        before = self.state()
+        policy = self.work.parent / "policy"
+        policy.write_text('#!/bin/sh\nexec git "$@"\n')
+        policy.chmod(0o700)
+        run = self.merge(base, "--git-policy", str(policy), "--expected-head", "0" * 40)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("head changed", run.stderr)
+        self.assert_unchanged(before)
+
     def test_hook_blocks_the_merge_commit(self):
         base = self.current_work_conflict()
         hook = self.work / ".git/hooks/pre-commit"

@@ -52,6 +52,58 @@ class LocalTests(unittest.TestCase):
             local.register(*args)
             yield args, local.install(*args, source, pin)
 
+    def test_owned_merge_rollback(self):
+        # AC2, AC4: approval of the same base does not grant ownership.
+        from test_pr_candidate import git, commit
+        import subprocess
+        import sys
+        mode = self.root / "mode"
+        worker = f'''import json, subprocess
+from pathlib import Path
+request = json.load(sys.stdin)
+mode = Path({str(mode)!r}).read_text()
+repo = Path(request["repository"])
+def git(*args):
+    subprocess.run(["git", "-C", repo, *args], check=True)
+if request["argv"][0] == mode:
+    if mode == "merge":
+        git(*request["argv"])
+    (repo / "other").write_text("preserve")
+    git("add", "other")
+if request["argv"][0] == "commit":
+    sys.exit(1)
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            head = git(repo, "rev-parse", "HEAD")
+            git(repo, "switch", "-qc", "base")
+            (repo / "app").write_text("upstream")
+            base = commit(repo)
+            git(repo, "switch", "-q", "topic")
+            grant = dict(repository=str(repo), branch="topic",
+                         heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                         tree=git(repo, "write-tree"),
+                         argv=["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base])
+            for scenario in ("owned", "merge", "commit"):
+                with self.subTest(team=repo.name, scenario=scenario):
+                    mode.write_text(scenario)
+                    with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                        result = subprocess.run(
+                            [sys.executable, "-IS", active.launcher.parent / "merge_check.py",
+                             "merge", "--base-sha", base, "--expected-head", head,
+                             "--git-policy", active.git_policy, "--registered-roots", *args[1:]],
+                            cwd=repo, env=env, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+                    if scenario == "owned":
+                        self.assertIn("merge was aborted", result.stderr)
+                        self.assertEqual(git(repo, "status", "--porcelain"), "")
+                    else:
+                        self.assertTrue((repo / ".git/MERGE_HEAD").exists(), result.stderr)
+                        self.assertEqual(git(repo, "show", ":other"), "preserve")
+                        git(repo, "merge", "--abort")
+
     def test_protected_branch_identity(self):
         self.check_commit_identity("tag")
 

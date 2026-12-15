@@ -1297,6 +1297,30 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                         lookup=lookup if existing else lambda route: None,
                                         approve=lambda scope: False, submit=self.fail)
 
+    def test_companion_handoff_references_stop_before_pr_lookup(self):
+        # AC5. Handoffs use ranges and the review record's full set of finding IDs.
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            references = ("Specs 042–077 merged", "Features **042** and 077", "042 N2",
+                          "042 I1", "042-P3", "042: D4", "042 / T5", "042 `AC6`",
+                          f"{number}/042", f"{number} and 042 walkthroughs")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in references:
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    local.publish_local(*args, default_branch="main", existing=existing,
+                                        title="Issues #042 and #077", body="HTTP 404 and 500, 100–200 rows",
+                                        lookup=lookup if existing else lambda route: None,
+                                        approve=lambda scope: False, submit=self.fail)
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

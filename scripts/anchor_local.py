@@ -21,7 +21,9 @@ def roots(home, project, team):
             not root.is_dir() or within(home, root) or (home.exists() and within(root, home))
             for root in pair):
         raise ValueError("use a canonical private directory outside both repositories")
-    if pair[0] != pair[1] and any(within(a, b) for a, b in (pair, pair[::-1])):
+    if pair[0].samefile(pair[1]):
+        pair[1] = pair[0]
+    elif any(within(a, b) for a, b in (pair, pair[::-1])):
         raise ValueError("nested repository roots")
     return list(map(str, pair))
 
@@ -53,8 +55,11 @@ def policy(home, project, team):
         if info.st_uid != os.getuid() or info.st_mode & 0o077 or record.is_symlink():
             raise ValueError("insecure policy location")
         data = record.read_text(encoding="utf-8")
-        mode = json.loads(data)["mode"]
-        if data != registration(pair, mode):
+        saved = json.loads(data)
+        mode, registered = saved["mode"], saved["roots"]
+        if (data != registration(registered, mode) or len(registered) != 2
+                or not all(Path(old).resolve(strict=True) == Path(old) and Path(old).samefile(now)
+                           for old, now in zip(registered, pair))):
             raise ValueError("repository or policy mismatch")
         return mode
     except (OSError, KeyError, TypeError, ValueError) as error:
@@ -168,6 +173,23 @@ def installation(home, project, team):
         raise ValueError("restore the approved installation and retry") from error
 
 
+def identity_fallback(session):
+    """Export only the two identity defaults, excluding includes and callbacks."""
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL")
+           if key in os.environ}
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["TMPDIR"] = str(session)
+    for key in ("user.name", "user.email"):
+        value = subprocess.run(["git", "config", "--global", "--no-includes", "--get", key],
+                               cwd=session, env=env, capture_output=True, text=True)
+        if value.returncode == 1:
+            continue
+        if value.returncode:
+            raise ValueError("check global Git identity settings and retry")
+        subprocess.run(["git", "config", "--file", str(session / "identity"), key,
+                        value.stdout.rstrip("\n")], cwd=session, env=env, check=True)
+
+
 @contextmanager
 def git_session(home, project, team, *, default_branch, approval=None, next_line=None):
     """Trusted caller supplies the default branch and any exact write decision."""
@@ -178,7 +200,15 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
         session = Path(directory)
         copies = session / "copies"
         copies.mkdir(mode=0o700)
-        record = dict(roots=roots(home, project, team), pin=active.pin,
+        pair = roots(home, project, team)
+        if approval:
+            target = Path(approval["repository"])
+            if not target.is_absolute() or not any(target.samefile(root) for root in pair):
+                raise ValueError("write destination differs from registration")
+            approval = dict(approval, repository=next(root for root in pair if target.samefile(root)))
+            if approval["argv"][0] in ("commit", "merge"):
+                identity_fallback(session)
+        record = dict(roots=pair, pin=active.pin,
                       default=default_branch, approval=approval, next_line=next_line)
         (session / "request").write_text(json.dumps(record), encoding="utf-8")
         yield active, dict(PATH=os.environ["PATH"], ANCHOR_SESSION=directory,

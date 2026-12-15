@@ -80,6 +80,14 @@ def check_activation(session, scripts, request):
             "installation changed")
 
 
+def check_identity(repo):
+    for key in ("user.name", "user.email"):
+        value = subprocess.run(command(repo, "config", "--no-includes", "--get", key),
+                               env=ENV, capture_output=True)
+        require(value.returncode == 0 and value.stdout.strip(),
+                "configure Git user.name and user.email locally or globally and retry")
+
+
 def prepare_merge(repo, private, head, base, next_line, scripts):
     """Use the existing resolver on committed objects only, with callbacks disabled."""
     subprocess.run(command(private.parent, "clone", "-q", "--no-local", "--no-checkout", "--",
@@ -89,7 +97,7 @@ def prepare_merge(repo, private, head, base, next_line, scripts):
     read(private, "checkout", "-q", "--detach", head)
     read(private, "remote", "remove", "origin")
     for key in ("user.name", "user.email"):
-        read(private, "config", key, read(repo, "config", "--get", key))
+        read(private, "config", key, read(repo, "config", "--no-includes", "--get", key))
     env = dict(ENV, GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="core.hooksPath",
                GIT_CONFIG_VALUE_0="/dev/null", GIT_CONFIG_KEY_1="core.fsmonitor",
                GIT_CONFIG_VALUE_1="false")
@@ -122,6 +130,7 @@ def apply_merge(repo, roots, request, args, session, scripts):
         check_activation(session, scripts, request)
 
     recheck()
+    check_identity(repo)
     with tempfile.TemporaryDirectory(dir=session / "copies") as directory:
         private = Path(directory) / "proposal"
         report = prepare_merge(repo, private, head, base, next_line, scripts)
@@ -152,6 +161,8 @@ def write(repo, roots, request, args, worker):
     require(grant and args == grant["argv"])
     require((args[:2] == ["commit", "-m"] and len(args) == 3) or args[0] == "push")
     require(live_inputs(repo, roots, request, args) == grant)
+    if args[0] == "commit":
+        check_identity(repo)
     check_hook(worker, roots, grant)
     require(live_inputs(repo, roots, request, args) == grant, "proposed Git inputs changed")
 
@@ -163,19 +174,25 @@ def main(args):
     request = json.loads((session / "request").read_text())
     check_activation(session, scripts, request)
     roots = list(map(Path, request["roots"]))
+    ENV["GIT_CONFIG_GLOBAL"] = str(session / "identity")
+
+    def registered(path):
+        return next((root for root in roots if root.samefile(path)), path)
+
     copies = session / "copies"
     source = scripts.parent / "source"
     if args == ["--version"]:
         os.execvpe("git", ["git", "--version"], ENV)
     if args[:5] == ["clone", "-q", "--no-checkout", "--no-local", "--"] and len(args) == 7:
         src, dest = [Path(a).resolve() for a in args[-2:]]
-        require((src in roots or copies in src.parents) and copies in dest.parents and not dest.exists())
+        require((registered(src) in roots or copies in src.parents) and copies in dest.parents and not dest.exists())
         check_config(src)
         cmd = command(copies, *args)
     else:
         repo = Path.cwd()
         if args[0] == "-C":
             repo, args = Path(args[1]).resolve(strict=True), args[2:]
+        repo = registered(repo)
         op = args[0]
         disposable = copies in repo.parents
         if repo == source:

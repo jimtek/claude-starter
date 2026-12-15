@@ -1437,6 +1437,45 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                                 lookup=lookup if existing else lambda route: None,
                                                 approve=lambda scope: False, submit=self.fail)
 
+    def test_private_records_without_feature_numbers_and_shared_paths(self):
+        # AC5. Match structured private records even when the feature number is absent.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            project, team = args[1:3]
+            private = "docs/decisions/0042-export-policy.md"
+            shared = "docs/export_policy.md"
+            (project / private).parent.mkdir()
+            (project / private).write_text("# Private export decision\n")
+            for repo in (project, team):
+                (repo / shared).parent.mkdir(exist_ok=True)
+                (repo / shared).write_text("# Public export guide\n")
+            commit(team)
+            folder = project / "specs/042-export"
+            folder.mkdir()
+            heading = "## T8: Compare export rows before writing"
+            finding = "I2 [AC3]: The exporter misses rows after a retry."
+            (folder / "tasks.md").write_text(f"{heading}\n## Reviews\n  - {finding}\n")
+            commit(project)
+            self.save_fixture_review(args, project / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (heading, heading.split(": ")[1], finding, finding.split(": ")[1], private):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"Public export guide in {shared} for issue #042: P1 crash"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

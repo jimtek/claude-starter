@@ -52,6 +52,72 @@ class LocalTests(unittest.TestCase):
             local.register(*args)
             yield args, local.install(*args, source, pin)
 
+    def test_session_directory_identity(self):
+        self.session_merge(alias=True)
+
+    def test_session_commit_identity(self):
+        self.session_merge(alias=False)
+
+    def session_merge(self, alias):
+        # AC2, AC4: use one registration through discovery and merge.
+        import os
+        import subprocess
+        import sys
+        from unittest.mock import patch
+        from test_pr_candidate import git, commit
+        config = self.root / "global"
+        hooks = self.root / "callbacks"
+        hooks.mkdir()
+        marker = self.root / "called"
+        hook = hooks / "pre-commit"
+        hook.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\nexit 1\n')
+        hook.chmod(0o700)
+        for args, _ in self.git_fixture(
+                'import json\nprint(json.dumps(dict(json.load(sys.stdin), isolated=True, status="passed")))'):
+            with self.subTest(layout=args[2].name):
+                repo = args[2]
+                head = git(repo, "rev-parse", "HEAD")
+                git(repo, "switch", "-qc", "base")
+                (repo / "app").write_text("update")
+                base = commit(repo)
+                git(repo, "switch", "-q", "topic")
+                if alias:
+                    other = repo.with_name(repo.name.upper())
+                    if not other.exists():
+                        other.symlink_to(repo, target_is_directory=True)
+                    args = (args[0], other if repo == self.project else self.project, other)
+                else:
+                    for key in ("user.name", "user.email"):
+                        git(repo, "config", "--unset", key)
+                grant = dict(repository=str(repo), branch="topic",
+                             heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                             tree=git(repo, "write-tree"),
+                             argv=["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base])
+                for missing in ((False,) if alias else (True, False)):
+                    config.write_text(f"[core]\n hooksPath = {hooks}\n" + (
+                        "" if missing else "[user]\n name = Trusted\n email = trusted@example.invalid\n"))
+                    with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(config)):
+                        with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                            outside = subprocess.run([active.git_policy, "-C", self.root, "rev-parse", "HEAD"],
+                                                     env=env, capture_output=True)
+                            self.assertNotEqual(outside.returncode, 0)
+                            run = subprocess.run(
+                                [sys.executable, "-IS", active.launcher.parent / "merge_check.py",
+                                 "merge", "--base-sha", base, "--expected-head", head,
+                                 "--git-policy", active.git_policy, "--registered-roots", *args[1:]],
+                                cwd=repo, env=env, capture_output=True, text=True)
+                    self.assertFalse(marker.exists())
+                    if missing:
+                        self.assertNotEqual(run.returncode, 0)
+                        self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+                        with self.subTest(missing=True):
+                            self.assertIn("user.email", run.stderr)
+                    else:
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        expected = "Test" if alias else "Trusted"
+                        self.assertEqual(git(repo, "show", "-s", "--format=%an/%cn", "HEAD"),
+                                         expected + "/" + expected)
+
     def test_prepare_merge_before_live_write(self):
         # AC2, AC4: the second check must still see the original checkout.
         from test_pr_candidate import git, commit

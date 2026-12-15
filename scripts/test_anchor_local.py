@@ -7,6 +7,74 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def test_registration_creates_private_parents(self):
+        # AC1, AC2. A fresh installation has no Anchor directories yet.
+        import io, json, sys
+        from unittest.mock import patch
+        import anchor_worker
+        source, pin = self.distribution()
+        runtime = dict(docker="/bin/echo", socket=str(self.root/"socket"), image="sha256:"+"a"*64)
+        before = self.root.stat().st_mode
+        for team in (self.project, self.team):
+            for action in ("setup" if team == self.project else "adopt", "migrate"):
+                home = self.root / (team.name + action) / "anchor" / "private"
+                args = home, self.project, team
+                argv = ["ctl", action, *map(str, args), "--source", str(source), "--pin", pin]
+                mode = "authenticated" if action == "migrate" else "local"
+                if action == "migrate":
+                    argv.extend(["--mode", mode])
+                data = json.dumps(dict(runtimes=[runtime]))
+                with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(data)), \
+                        patch.object(anchor_worker, "select_runtime", return_value=runtime):
+                    result = local.command_line()
+                self.assertEqual((result["mode"], result["pin"]), (mode, pin))
+                self.assertEqual(local.policy(*args), mode)
+                for path in (home, home.parent, home.parent.parent):
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+                saved = (home/"policy.json").read_bytes()
+                with self.assertRaises(ValueError):
+                    local.register(*args)
+                self.assertEqual((home/"policy.json").read_bytes(), saved)
+                (home/"policy.json").unlink()
+                for check in (local.status, local.register, local.policy):
+                    with self.assertRaises(ValueError):
+                        check(*args)
+                with self.assertRaises(ValueError):
+                    local.configure(*args, source, pin, operation="upgrade", runtimes=[runtime])
+                self.assertFalse((home/"policy.json").exists())
+        self.assertEqual(self.root.stat().st_mode, before)
+
+    def test_registration_refuses_redirected_parents(self):
+        # AC1, AC2. Redirect immediately before the last mkdir.
+        import os
+        from unittest.mock import patch
+        for team in (self.project, self.team):
+            parent = self.root / ("base-" + team.name)
+            home = parent / "private"
+            args = home, self.project, team
+            parent.write_text("keep")
+            with self.assertRaises((OSError, ValueError)):
+                local.register(*args)
+            self.assertEqual(parent.read_text(), "keep")
+            parent.unlink()
+            parent.mkdir()
+            moved = parent.with_suffix(".old")
+            mkdir = os.mkdir
+            def redirect(path, *values, **kwargs):
+                if Path(path).name == home.name:
+                    parent.rename(moved)
+                    parent.symlink_to(team)
+                return mkdir(path, *values, **kwargs)
+            with patch.object(os, "mkdir", redirect), self.assertRaises((ValueError, OSError)):
+                local.register(*args)
+            self.assertTrue(parent.is_symlink())
+            self.assertEqual(list(team.iterdir()), [])
+            with self.assertRaises(ValueError):
+                local.register(*args)
+            parent.unlink()
+            local.register(*args)
+            self.assertEqual(local.policy(*args), "local")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

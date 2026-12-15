@@ -1,4 +1,13 @@
-For the setup PR follow setup.md. For a feature PR start with “Trusted
+For the setup PR follow setup.md. For a feature PR read the mode from the independent installation.
+For local mode use the installed controller's `verify_local` after approved
+bookkeeping. It requires the original private response and decisions, the
+same-mode coverage chain and all intervening parent comparisons. It runs
+the full suite in isolation and rechecks the inputs. Match both reported
+revisions. If evidence is unavailable, keep the existing history and run
+a fresh full review. Never switch modes or substitute local diagnostics.
+Verification alone grants no publication approval.
+
+For authenticated mode start with “Trusted
 final review and PR verification” in the host's trusted docs/workflow.md.
 Require `pinned prepare` before resolving the folder or reading candidate
 files. Continue only from the prepared action, workflow and helpers.

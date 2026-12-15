@@ -552,5 +552,31 @@ def save_response(evidence, key, heads):
                 response=record["response"], key=key)
 
 
+def local_coverage(pair, feature, evidence):
+    import pr_candidate as verifier
+    heads, contents = committed_inputs(*pair, feature)
+    checked_heads(pair, heads)
+    reviewed, companion, additions = verifier.final_review(*pair, feature, contents["tasks"], evidence)
+    if companion:
+        verifier.check_delta(pair[1], reviewed)
+    verifier.check_delta(pair[0], companion or reviewed, feature, additions)
+    return heads
+
+
 def verify_local(home, project, team, feature, *, default_branch):
-    raise NotImplementedError
+    """Return the checked commits. No write or publication is authorized here."""
+    args = home, project, team
+    evidence = LocalEvidence(*args)
+    pair = tuple(map(Path, roots(*args)))
+    with verified_session(args, default_branch) as (active, _):
+        try:
+            heads = local_coverage(pair, feature, evidence)
+            checked = run_checks(*args, "verify", default_branch=default_branch)
+            if checked != dict(project_commit=heads[0], code_commit=heads[1]):
+                raise ValueError("worker checked different revisions")
+            if active != installation(*args) or local_coverage(pair, feature, evidence) != heads:
+                raise ValueError("controls or inputs changed, repeat verification")
+            checked_heads(pair, heads)
+            return checked
+        except subprocess.CalledProcessError as error:
+            raise ValueError("cannot establish reviewed ancestry, request a fresh full review") from error

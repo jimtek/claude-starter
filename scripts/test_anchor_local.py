@@ -131,6 +131,97 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             self.save_fixture_review(args, path)
             yield args, path, remote
 
+    def test_companion_hook_selection(self):
+        # AC4: an adopted companion keeps starter files but disables its hook path.
+        import anchor_worker
+        from unittest.mock import patch
+        import pr_candidate as verifier
+        from test_pr_candidate import git, init, commit
+        from anchor_git import hook_manifest
+        repo = self.project / "private"
+        init(repo)
+        git(repo, "branch", "-M", "main")
+        hooks = repo / ".githooks"
+        hooks.mkdir()
+        hook = hooks / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        head = commit(repo)
+        (self.home / "copies").mkdir(parents=True)
+        request = dict(roots=[str(repo)] * 2, repository=str(repo), heads=[head] * 2,
+                       branch="main", argv=["commit", "-m", "record"], tree=git(repo, "write-tree"))
+        for active in (True, False):
+            with patch.object(verifier, "GIT", "git"), patch.object(anchor_worker, "run_container") as run:
+                with patch.object(verifier, "head", return_value=head), patch.object(
+                        verifier, "snapshot", side_effect=lambda *a: self.hook_copy(repo, a[-1])):
+                    anchor_worker.hook_checks(dict(request, required=hook_manifest(hooks) if active else None),
+                                              self.home, {})
+                self.assertEqual(["./.githooks/pre-commit"] in run.call_args.args[-1], active)
+
+    @staticmethod
+    def hook_copy(repo, target):
+        from test_pr_candidate import git
+        copy = target / "tree" / "repo"
+        copy.parent.mkdir(parents=True)
+        git(target, "clone", "-q", str(repo), str(copy))
+        return dict(project=str(copy))
+
+    def test_adoption_metadata(self):
+        # AC2, AC4: preserve disabled starter pushes and editor metadata.
+        from test_pr_candidate import git
+        for args, _ in self.git_fixture(""):
+            git(args[1], "config", "remote.starter.pushurl", "DISABLED")
+            git(args[2], "config", "branch.topic.vscode-merge-base", "origin/main")
+            with local.git_session(*args, default_branch="main"):
+                self.assertEqual(git(args[1], "config", "remote.starter.pushurl"), "DISABLED")
+
+    def test_private_publication_fields(self):
+        # AC5: validate both fields before contacting the PR host.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            if args[1] == args[2]:
+                continue
+            for private in ("../project/docs/handoff.md", path.parent.name, git(args[1], "rev-parse", "HEAD^")):
+                for field in ("body", "title"):
+                    with self.subTest(field=field, private=private):
+                        values = dict(title="Checks", body="Tested")
+                        values[field] += " " + private
+                        with self.assertRaisesRegex(ValueError, "private"):
+                            local.publish_local(*args, default_branch="main", **values, approve=None,
+                                                lookup=lambda route: self.fail("private content"), submit=None)
+
+    def test_host_https_transport(self):
+        # AC4: simulate a private remote with no real network or credential access.
+        import os, json, subprocess, shutil
+        from test_pr_candidate import git
+        url = "https://github.com/example/project.git"
+        shim = self.root / "git"
+        shim.write_text("#!/bin/sh\n" + r'''
+case " $* " in
+  *" ls-remote "*)
+    case "$*" in
+      *"credential.https://github.com/example/project.git.helper="*" auth git-credential"*) exit 0;;
+      *) exit 8;;
+    esac;;
+esac
+''' + 'exec "' + shutil.which("git") + '" "$@"\n')
+        shim.chmod(0o755)
+        helper = self.root / "gh"
+        helper.write_text("#!/bin/sh\nexit 1\n")
+        helper.chmod(0o755)
+        for args, _ in self.git_fixture(""):
+            git(args[2], "remote", "add", "origin", url)
+            (args[0] / "github.json").write_text(json.dumps(dict(destination=url, gh=str(helper))))
+            with local.git_session(*args, default_branch="main") as (active, env):
+                env["PATH"] = str(self.root) + os.pathsep + env["PATH"]
+                run = subprocess.run([active.git_policy, "-C", args[2], "anchor-remote", url, "topic"],
+                                     env=env, capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                git(args[2], "remote", "set-url", "origin", url + "2")
+                run = subprocess.run([active.git_policy, "-C", args[2], "anchor-remote", url + "2", "topic"],
+                                     env=env, capture_output=True)
+                self.assertNotEqual(run.returncode, 0)
+
     def test_private_main_bookkeeping(self):
         # AC4, AC5: private progress stays on companion main, never the team default branch.
         from test_pr_candidate import git

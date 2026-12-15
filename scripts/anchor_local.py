@@ -822,7 +822,8 @@ def copies_numbered_record(project, revision, public, numbers):
     import pr_candidate as verifier
 
     def words(text):
-        return " " + " ".join(re.findall(r"\w+", text.casefold())) + " "
+        # Treat underscores like other Markdown delimiters on both sides.
+        return " " + " ".join(re.findall(r"[^\W_]+", text.casefold())) + " "
 
     draft = words(public)
 

@@ -817,8 +817,11 @@ def verify_local(home, project, team, feature, *, default_branch):
             raise ValueError("cannot establish reviewed ancestry, request a fresh full review") from error
 
 
-def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit):
+def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit,
+                  existing=None):
     """The installed host owns all three callbacks. Only the public fields reach the service."""
+    if existing is not None:
+        raise NotImplementedError("intentional PR updates are not implemented")
     import difflib
     import pr_candidate as verifier
     args = home, project, team

@@ -136,6 +136,15 @@ def install(home, project, team, source, pin):
     distribution_git(bare, "init", "--bare", "--object-format=" + ("sha1" if len(pin) == 40 else "sha256"))
     distribution_git(bare, "fetch", "--no-tags", source, pin + ":refs/heads/approved")
     controls = validate_installation(stage, pin, create=True)
+    # These are directly executed by the verifier. A valid Python file
+    # can still lack a usable interpreter or reside on a noexec volume.
+    for executable in (controls.git_policy, controls.worker):
+        try:
+            subprocess.run([executable, "--anchor-probe"], cwd=stage, check=True,
+                           env={"PATH": os.environ["PATH"], "PYTHONNOUSERSITE": "1"},
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError(f"cannot launch {executable.name}") from error
     pending = stage / "activate"
     pending.write_text(json.dumps([stage.name, pin]), encoding="utf-8")
     if policy(home, project, team) != mode:

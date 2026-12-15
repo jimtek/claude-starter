@@ -37,6 +37,52 @@ def registration(pair, mode):
     return json.dumps({"roots": pair, "mode": mode, "checksum": hashlib.sha256(data).hexdigest()})
 
 
+def install_home(parent, home, flags):
+    """Publish an already opened private directory without replacing a competing name."""
+    import ctypes
+    from contextlib import ExitStack
+
+    # os.rename can silently remove an existing empty directory.
+    api = {"darwin": ("renameatx_np", 4), "linux": ("renameat2", 1)}
+    if sys.platform not in api:
+        raise ValueError("registration requires exclusive directory rename")
+    symbol, exclusive = api[sys.platform]  # RENAME_EXCL or RENAME_NOREPLACE
+    rename = getattr(ctypes.CDLL(None, use_errno=True), symbol, None)
+    if rename is None:
+        raise ValueError("registration requires " + symbol)
+
+    def remove_if_ours(directory, entry, fd):
+        try:
+            info = os.stat(entry, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if os.path.samestat(os.fstat(fd), info):
+            os.rmdir(entry, dir_fd=directory)
+
+    stage = ".anchor-" + secrets.token_hex(16)
+    name = home.name
+    with ExitStack() as cleanup:
+        os.mkdir(stage, 0o700, dir_fd=parent)
+        staging = os.open(stage, flags, dir_fd=parent)
+        cleanup.callback(os.close, staging)
+        cleanup.callback(remove_if_ours, parent, stage, staging)
+        os.mkdir(name, 0o700, dir_fd=staging)
+        held = os.open(name, flags, dir_fd=staging)
+        cleanup.callback(os.close, held)
+        cleanup.callback(remove_if_ours, staging, name, held)
+        if not os.path.samefile(home.parent, parent) or home.parent.resolve(strict=True) != home.parent:
+            raise ValueError("private parent changed during registration")
+        raw = os.fsencode(name)
+        if rename(staging, raw, parent, raw, exclusive):
+            raise OSError(ctypes.get_errno(), "cannot install private home exclusively, retry at a safe destination",
+                          str(home))
+        opened = os.open(name, flags, dir_fd=parent)
+        cleanup.callback(os.close, opened)
+        if not os.path.sameopenfile(held, opened):
+            raise ValueError("private home replaced during registration, retry at a safe destination")
+        return os.dup(held)
+
+
 def register(home, project, team, mode="local"):
     """Only trusted setup may create a registration. Never initialize on read."""
     data = registration(roots(home, project, team), mode)
@@ -49,8 +95,11 @@ def register(home, project, team, mode="local"):
             try:
                 child = os.open(name, flags, dir_fd=parent)
             except FileNotFoundError:
-                os.mkdir(name, 0o700, dir_fd=parent)
-                child = os.open(name, flags, dir_fd=parent)
+                if current == home:
+                    child = install_home(parent, home, flags)
+                else:
+                    os.mkdir(name, 0o700, dir_fd=parent)
+                    child = os.open(name, flags, dir_fd=parent)
             else:
                 if current == home:
                     os.close(child)

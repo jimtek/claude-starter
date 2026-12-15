@@ -550,3 +550,7 @@ def save_response(evidence, key, heads):
     number, path = evidence.save(key, heads)
     return dict(mode="local", round=number, path=str(path), heads=heads,
                 response=record["response"], key=key)
+
+
+def verify_local(home, project, team, feature, *, default_branch):
+    raise NotImplementedError

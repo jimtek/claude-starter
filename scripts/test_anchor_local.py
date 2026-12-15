@@ -52,6 +52,63 @@ class LocalTests(unittest.TestCase):
             local.register(*args)
             yield args, local.install(*args, source, pin)
 
+    def test_prepare_merge_before_live_write(self):
+        # AC2, AC4: the second check must still see the original checkout.
+        from test_pr_candidate import git, commit
+        import subprocess
+        import sys
+        mode = self.root / "mode"
+        worker = f'''import json, os
+from pathlib import Path
+request = json.load(sys.stdin)
+mode = Path({str(mode)!r}).read_text()
+repo = Path(request["repository"])
+if request["argv"][0] == "merge":
+    if mode == "edit":
+        (repo / "CLAUDE.md").write_text("private edit")
+    if mode == "upgrade":
+        (Path(os.environ["ANCHOR_SESSION"]).parent / "current").write_text("[]")
+elif (repo / ".git/MERGE_HEAD").exists() or (repo / "app").read_text() != "old":
+    sys.exit(1)
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            head = git(repo, "rev-parse", "HEAD")
+            git(repo, "switch", "-qc", "base")
+            (repo / "app").write_text("upstream")
+            base = commit(repo)
+            git(repo, "switch", "-q", "topic")
+            grant = dict(repository=str(repo), branch="topic",
+                         heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                         tree=git(repo, "write-tree"),
+                         argv=["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base])
+            current = args[0] / "current"
+            original = current.read_bytes()
+            for scenario in ("edit", "upgrade", "clean"):
+                with self.subTest(team=repo.name, scenario=scenario):
+                    mode.write_text(scenario)
+                    with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                        result = subprocess.run(
+                            [sys.executable, "-IS", active.launcher.parent / "merge_check.py",
+                             "merge", "--base-sha", base, "--expected-head", head,
+                             "--git-policy", active.git_policy, "--registered-roots", *args[1:]],
+                            cwd=repo, env=env, capture_output=True, text=True)
+                    current.write_bytes(original)
+                    self.assertFalse((repo / ".git/MERGE_HEAD").exists(), result.stderr)
+                    self.assertEqual(result.returncode == 0, scenario == "clean", result.stderr)
+                    if scenario == "clean":
+                        self.assertEqual(git(repo, "show", "-s", "--format=%P", "HEAD"), head + " " + base)
+                        self.assertEqual((repo / "app").read_text(), "upstream")
+                    else:
+                        self.assertNotIn("Nothing was merged", result.stderr)
+                        self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+                        self.assertEqual((repo / "app").read_text(), "old")
+                        self.assertEqual(git(repo, "write-tree"), grant["tree"])
+                    if scenario == "edit":
+                        self.assertEqual((repo / "CLAUDE.md").read_text(), "private edit")
+                        (repo / "CLAUDE.md").unlink()
+
     def test_owned_merge_rollback(self):
         # AC2, AC4: approval of the same base does not grant ownership.
         from test_pr_candidate import git, commit

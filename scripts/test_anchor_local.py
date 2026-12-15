@@ -131,6 +131,28 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             self.save_fixture_review(args, path)
             yield args, path, remote
 
+    def test_private_main_bookkeeping(self):
+        # AC4, AC5: private progress stays on companion main, never the team default branch.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            if args[1] == args[2]:
+                continue
+            git(args[1], "branch", "-m", "main")
+            heads = [git(root, "rev-parse", "HEAD") for root in args[1:3]]
+            store = local.LocalEvidence(*args[:3])
+            reply = self.reply(dict(project=args[1], code=args[2], round=2, heads=heads, run_id="demo"))
+            key = store.capture(args[3], heads, path.read_text(), reply["response"], reply["entry"])
+            store.save(key, heads)
+            records = []
+            def submit(route, previous, title, body, revision):
+                records.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+            local.publish_local(*args, default_branch="main", title="Checks", body="Verified",
+                                approve=lambda scope: True, lookup=lambda route: records[-1] if records else None,
+                                submit=submit)
+            self.assertEqual(git(args[1], "rev-parse", "main^"), heads[0])
+            self.assertEqual(git(remote, "rev-parse", "topic"), heads[1])
+            self.assertEqual(git(remote, "branch", "--list", "main"), "")
+
     def test_local_publication_requires_exact_approval(self):
         # AC4: a decision belongs only to the displayed operation.
         from test_pr_candidate import git

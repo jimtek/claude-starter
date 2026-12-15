@@ -52,6 +52,56 @@ class LocalTests(unittest.TestCase):
             local.register(*args)
             yield args, local.install(*args, source, pin)
 
+    def test_protected_branch_identity(self):
+        self.check_commit_identity("tag")
+
+    def test_commit_parent_stays_bound(self):
+        self.check_commit_identity("merge")
+
+    def check_commit_identity(self, change):
+        # AC2, AC4: branch names and staged content alone do not identify a commit.
+        from test_pr_candidate import git
+        import subprocess
+        marker = self.root / "during-check"
+        worker = f'''import json
+from pathlib import Path
+request = json.load(sys.stdin)
+marker = Path({str(marker)!r})
+if marker.exists():
+    (Path(request["repository"]) / ".git/MERGE_HEAD").write_bytes(marker.read_bytes())
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            parent = git(repo, "rev-parse", "HEAD")
+            if change == "tag":
+                git(repo, "branch", "-m", "main")
+                git(repo, "tag", "main")
+            else:
+                side = git(repo, "commit-tree", "HEAD^{tree}", "-p", parent, "-m", "side")
+                marker.write_text(side + "\n")
+            (repo / "app").write_text("ready")
+            git(repo, "add", "app")
+            for retry in (False, True):
+                command = ["commit", "-m", "approved"]
+                grant = dict(repository=str(repo), argv=command,
+                             branch=git(repo, "symbolic-ref", "--short", "HEAD"),
+                             heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                             tree=git(repo, "write-tree"))
+                with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                    result = subprocess.run([active.git_policy, "-C", repo, *command],
+                                            env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, retry, result.stderr)
+                if retry:
+                    self.assertEqual(git(repo, "show", "-s", "--format=%P", "HEAD"), parent)
+                else:
+                    self.assertEqual(git(repo, "rev-parse", "HEAD"), parent)
+                    if change == "tag":
+                        git(repo, "branch", "-m", "topic")
+                    else:
+                        marker.unlink()
+                        (repo / ".git/MERGE_HEAD").unlink()
+
     def test_local_policy_precedes_discovery(self):
         # AC2: no fallback to Git when the approved tool disappears.
         from test_pr_candidate import git

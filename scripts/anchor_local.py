@@ -419,3 +419,7 @@ class LocalEvidence:
         if path.read_bytes() != expected or expected.count(record["entry"].encode()) != 1:
             raise ValueError("cannot confirm a unique saved entry, inspect the history")
         return record["round"], path
+
+
+def local_review(home, project, team, feature, *, default_branch, preflight, dispatch):
+    raise NotImplementedError

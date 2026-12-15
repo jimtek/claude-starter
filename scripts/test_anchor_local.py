@@ -7,6 +7,86 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def test_push_requires_approved_remote_head(self):
+        # AC2, AC4. Change the bare ref after the last check, at Git invocation.
+        import os, shlex, shutil, subprocess
+        from test_pr_candidate import commit, git
+        worker = 'import json\nprint(json.dumps(dict(json.load(sys.stdin), isolated=True, status="passed")))'
+        real = shlex.quote(shutil.which("git"))
+        shim, marker = self.root / "git", self.root / "attempt"
+        ref = "refs/heads/topic"
+        for args, active in self.git_fixture(worker):
+            repo = args[2]
+            remote = self.root / ("remote-" + repo.name)
+            git(remote.parent, "init", "--bare", "-q", str(remote))
+            git(repo, "remote", "add", "origin", str(remote))
+            first = git(repo, "rev-parse", "HEAD")
+            (repo/"app").write_text("next")
+            old = commit(repo)
+            (repo/"app").write_text("final")
+            target = commit(repo)
+            divergent = git(repo, "commit-tree", "HEAD^{tree}", "-m", "unrelated")
+            git(remote, "fetch", "-q", str(repo), target, divergent)
+            zero = "0" * len(target)
+            argv = ["push", "origin", target + ":" + ref]
+            for expected, competing in ((old, zero), (old, first), (zero, first), (old, target)):
+                git(remote, "update-ref", ref, expected)
+                marker.unlink(missing_ok=True)
+                shim.write_text(f"""#!/bin/sh
+set -e
+case " $* " in
+  *" push "*)
+    {real} -C {shlex.quote(str(remote))} update-ref {ref} {competing} {expected}
+    touch {shlex.quote(str(marker))};;
+esac
+exec {real} "$@"
+""")
+                shim.chmod(0o755)
+                grant = dict(repository=str(repo), branch="topic", argv=argv, destination=str(remote),
+                             tree=git(repo, "write-tree"), remote_head=expected,
+                             heads=[git(root, "rev-parse", "HEAD") for root in args[1:]])
+                with local.git_session(*args, default_branch="main", approval=grant) as (installed, env):
+                    env["PATH"] = str(self.root) + os.pathsep + env["PATH"]
+                    result = subprocess.run([installed.git_policy, "-C", repo, *argv], env=env, capture_output=True)
+                self.assertTrue(marker.exists(), result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(git(remote, "for-each-ref", "--format=%(objectname)", ref),
+                                 "" if competing == zero else competing)
+
+    def test_push_preserves_fast_forward_only(self):
+        # AC4, AC5. Even approval of a divergent head cannot authorize rewriting it.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            repo = args[2]
+            ref = "refs/heads/topic"
+            git(repo, "commit", "-q", "--allow-empty", "-m", "advance")
+            self.save_fixture_review(args, path)
+            revision = git(repo, "rev-parse", "HEAD")
+            parent = git(repo, "rev-parse", "HEAD^")
+            other = git(repo, "commit-tree", "HEAD^{tree}", "-m", "other")
+            git(remote, "fetch", "-q", str(repo), revision, other)
+            writes = []
+            def approve(scope):
+                self.assertEqual(scope.get("remote_ref"), ref)
+                self.assertEqual(scope["remote_head"], git(remote, "rev-parse", ref))
+                return True
+            def submit(route, prior, title, body, target):
+                writes.append(dict(route=route, number=1, title=title, body=body, revision=target))
+            def publish():
+                return local.publish_local(*args, default_branch="main", title="Checks", body="Tested",
+                                           approve=approve, submit=submit,
+                                           lookup=lambda route: writes[-1] if writes else None)
+            git(remote, "update-ref", ref, other)
+            with self.assertRaisesRegex(ValueError, "fast-forward|approval"):
+                publish()
+            self.assertEqual(git(remote, "rev-parse", ref), other)
+            self.assertFalse(writes)
+            git(remote, "update-ref", ref, parent)
+            self.assertEqual(publish()["revision"], revision)
+            self.assertEqual(git(remote, "rev-parse", ref), revision)
+            self.assertEqual(len(writes), 1)
+
+
     def merge_projects(self):
         import os, json, shutil, subprocess, sys
         from test_merge_check import CLAUDE

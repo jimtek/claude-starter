@@ -61,6 +61,38 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc
 
+    def test_registered_roots_allow_independent_checkout_policy(self):
+        self.trusted_source()
+        host = self.root / "host"
+        init(host)
+        marker = self.root / "dispatch"
+        policy = host / "policy"
+        policy.write_text('#!/bin/sh\necho called >> "' + str(marker) + '"\nexec git "$@"\n')
+        policy.chmod(0o700)
+        commit(host)
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ok")
+        commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        commit(self.repo)
+        roots = ["--registered-roots", str(self.repo), str(team)]
+        for repo in (team, self.repo):
+            inside = repo / "policy"
+            inside.write_bytes(policy.read_bytes())
+            inside.chmod(0o700)
+            alias = repo.with_name(repo.name.upper())
+            if not alias.exists():
+                alias.symlink_to(repo, target_is_directory=True)
+            run = self.protected_call(*roots, "--git-policy", str(alias / "policy"))
+            self.assertNotEqual(run.returncode, 0)
+            self.assertFalse(marker.exists())
+        run = self.protected_call(*roots, "--git-policy", str(policy))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(marker.exists())
+        self.assertEqual(json.loads(run.stdout)["code_commit"], git(team, "rev-parse", "HEAD"))
+
     def test_no_policy_calls_from_either_checkout(self):
         self.trusted_source()
         team = self.root / "team"

@@ -95,6 +95,28 @@ class MergeCheckTests(unittest.TestCase):
         return (git(self.work, "rev-parse", "HEAD"), git(self.work, "branch", "--show-current"),
                 git(self.work, "status", "--porcelain"))
 
+    def test_registered_roots_protect_merge_discovery(self):
+        host = self.work.parent / "host"
+        host.mkdir()
+        git(host, "init", "-q")
+        marker = self.work.parent / "dispatch"
+        policy = host / "policy"
+        policy.write_text('#!/bin/sh\necho called >> "' + str(marker) + '"\nexec git "$@"\n')
+        policy.chmod(0o700)
+        roots = ["--registered-roots", str(self.other), str(self.work),
+                 "--expected-head", git(self.work, "rev-parse", "HEAD")]
+        for repo in (self.work, self.other):
+            inside = repo / "policy"
+            inside.write_bytes(policy.read_bytes())
+            inside.chmod(0o700)
+            run = self.check(*roots, "--git-policy", str(inside))
+            self.assertNotEqual(run.returncode, 0)
+            self.assertFalse(marker.exists())
+            inside.unlink()
+        run = self.check(*roots, "--git-policy", str(policy))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(marker.exists())
+
     def test_no_policy_calls_from_checkout_before_merge(self):
         base = self.current_work_conflict()
         marker = self.work.parent / "called"

@@ -16,7 +16,7 @@ READ = {"rev-parse", "show", "status", "ls-tree", "ls-files", "merge-base", "mer
         "rev-list", "diff", "cat-file", "write-tree", "log"}
 CONFIG = re.compile(
     r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|hookspath)"
-    r"|user\.(name|email)|remote\.[^.]+\.(url|fetch)|branch\..+\.(remote|merge)"
+    r"|user\.(name|email)|remote\.[^.]+\.(url|fetch)|branch\..+\.(remote|merge|vscode-merge-base)|remote\.starter\.pushurl"
     r"|extensions\.objectformat")
 HASH = r"(?:[a-f0-9]{40}|[a-f0-9]{64})"
 
@@ -39,6 +39,9 @@ def check_config(repo):
     keys = read(repo, "config", "--local", "--no-includes", "--name-only", "--list")
     require(all(CONFIG.fullmatch(k) for k in keys.splitlines()), "unsupported local Git configuration")
     require(Path(read(repo, "rev-parse", "--show-toplevel")).samefile(repo))
+    if "remote.starter.pushurl" in keys.splitlines():
+        require(read(repo, "config", "--local", "--get-all", "remote.starter.pushurl") == "DISABLED",
+                "preserve disabled starter pushes")
     if "core.hookspath" in keys.splitlines():
         require(read(repo, "config", "--local", "--get-all", "core.hooksPath") == ".githooks",
                 "unsupported hook directory")
@@ -69,7 +72,7 @@ def live_inputs(repo, roots, request, argv, *, private_review=False):
         actual["destination"] = destinations[0]
         require(actual["destination"].startswith("https://") or Path(actual["destination"]).is_absolute())
         if "remote_head" in (request.get("approval") or {}):
-            actual["remote_head"] = remote_head(repo, actual["destination"], branch)
+            actual["remote_head"] = remote_head(repo, actual["destination"], branch, request)
     return actual
 
 
@@ -261,11 +264,34 @@ def destination(repo):
     return urls[0]
 
 
-def remote_head(repo, url, branch):
+def transport(url, session, request):
+    """Use only a registered GitHub CLI for this exact repository, never a project helper."""
+    if not url.startswith("https://"):
+        return []
+    options = ["-c", "http.followRedirects=false"]
+    config = session.parent / "github.json"
+    if not os.path.lexists(config):
+        return options
+    require(config.is_file() and not config.is_symlink(), "restore the trusted GitHub registration")
+    auth = json.loads(config.read_bytes())
+    require(auth["destination"] == url and re.fullmatch(r"https://github[.]com/[\w.-]+/[\w.-]+", url)
+            and not any(part in (".", "..") for part in url.split("/")), "unregistered GitHub destination")
+    gh = Path(auth["gh"])
+    require(gh.is_absolute() and gh.resolve(strict=True) == gh and gh.is_file() and os.access(gh, os.X_OK)
+            and re.fullmatch(r"[/A-Za-z0-9._+-]+", str(gh))
+            and not any(Path(root) in gh.parents for root in request["roots"]), "restore trusted GitHub CLI")
+    # Only gh needs its standard configuration. Keep user Git settings disabled.
+    ENV["GH_CONFIG_DIR"] = str(Path.home() / ".config" / "gh")
+    ENV["GH_PROMPT_DISABLED"] = "1"
+    return options + ["-c", "credential.useHttpPath=true", "-c",
+                      f"credential.{url}.helper={gh} auth git-credential"]
+
+
+def remote_head(repo, url, branch, request):
     require(url == destination(repo), "push destination changed")
     ref = "refs/heads/" + branch
     read(repo, "check-ref-format", ref)
-    line = read(repo, "ls-remote", "--refs", "--", url, ref)
+    line = read(repo, *transport(url, Path(os.environ["ANCHOR_SESSION"]), request), "ls-remote", "--refs", "--", url, ref)
     if not line:
         return "0" * len(read(repo, "rev-parse", "HEAD"))
     revision, name = line.split("\t")
@@ -388,14 +414,16 @@ def main(args):
         elif op == "fetch":
             require(len(args) == 4 and args[1] == "--quiet" and args[3] == request["default"]
                     and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", args[2]))
-            require(read(repo, "remote", "get-url", args[2]).startswith("https://"))
+            url = read(repo, "remote", "get-url", args[2])
+            require(url.startswith("https://"))
+            args = [*transport(url, session, request), *args]
         elif args == ["anchor-destination"]:
             require(repo == roots[1])
             print(destination(repo))
             return
         elif op == "anchor-remote" and len(args) == 3:
             require(repo == roots[1])
-            print(remote_head(repo, *args[1:]))
+            print(remote_head(repo, *args[1:], request))
             return
         elif args == ["anchor-bookkeeping"]:
             return bookkeeping(repo, roots, request, session, scripts)
@@ -410,7 +438,8 @@ def main(args):
             write(repo, roots, request, args, scripts / "anchor_worker.py")
             check_publication(session, request)
             if op == "push":
-                args[1] = request["approval"]["destination"]
+                url = request["approval"]["destination"]
+                args = [*transport(url, session, request), "push", url, args[2]]
         cmd = command(repo, *args)
     check_activation(session, scripts, request)
     os.execvpe("git", cmd, ENV)

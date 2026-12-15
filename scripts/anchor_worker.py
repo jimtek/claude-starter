@@ -182,7 +182,7 @@ def hook_checks(q, session, runtime):
             hook = hooks / "pre-push"
             if hook.is_symlink():
                 raise ValueError("unsupported hook link")
-            if hook.exists():
+            if "pre-push" in (q["required"] or {}):
                 # Never invent a successful check without an approved remote baseline.
                 if "remote_head" not in q:
                     raise ValueError("supply a verified remote head for pre-push")
@@ -195,7 +195,7 @@ def hook_checks(q, session, runtime):
                 hook = hooks / name
                 if hook.is_symlink():
                     raise ValueError("unsupported hook link")
-                if hook.exists():
+                if name in (q["required"] or {}):
                     params = [] if name.startswith("pre-") else [".git/COMMIT_EDITMSG"]
                     if name == "prepare-commit-msg":
                         params.append("merge" if "merge_head" in q else "message")

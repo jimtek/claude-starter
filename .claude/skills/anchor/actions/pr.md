@@ -10,6 +10,13 @@ companion paths, private spec IDs and review records out of both public
 fields. Prepare one exact saved review entry plus its approved decisions
 or start with committed bookkeeping. Keep other changes separate.
 
+Use the registered GitHub HTTPS origin and the host's GitHub CLI for
+private access. The adapter restricts its credential helper to that exact
+destination. Keep credentials out of the controller input, hooks and
+worker. Restore the host registration or sign in separately if needed.
+Never change the disabled starter push URL or enable a starter hook on
+companion main. Active hooks must pass in isolation.
+
 The trusted application supplies three callbacks.
 
 - `lookup(route)` queries open requests for the same destination repository,

@@ -616,11 +616,15 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         names = branches()
         url = read(team, "anchor-destination")
         route = dict(destination=url, base=default_branch, head=names[1])
-        public = title + "\n" + body
-        if project != team and (any(value in public for value in (str(project), str(home), feature, heads[0]))
-                                or re.search(r"(?i)\bspecs?/\d{3}-|\bspec[ -]+" + feature[6:9] +
-                                             r"\b|, companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
-            raise ValueError("remove private companion information")
+        if project != team:
+            public = (title + "\n" + body).casefold()
+            history = re.findall(r", companion ([a-f0-9]{40,64})", contents["tasks"])
+            private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
+                       heads[0][:7], *(value[:7] for value in history)]
+            if (any(value.casefold() in public for value in private)
+                    or re.search(r"\bspecs?/\d{3}-|\bspec[ -]+" + feature[6:9] +
+                                 r"\b|, companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
+                raise ValueError("remove private companion references")
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError("restore the original tasks file")
         data = path.read_bytes()

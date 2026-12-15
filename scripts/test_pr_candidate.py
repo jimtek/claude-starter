@@ -61,6 +61,48 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc
 
+    def test_local_final_counts_once(self):
+        # AC3, AC5: legacy, local and interim entries share one history.
+        import pr_candidate as verifier
+        for code, _ in self.finding_histories([None]):
+            self.finding_entry(code, 1, None)
+            self.record(scope="T1", marker="", summary="1 nit")
+            self.finding_entry(code, 2, "AC1, AC2, AC3, AC5", findings=("[AC2]: Missing title",))
+            text = self.tasks.read_text().replace(", full review,", ", local full review,")
+            self.tasks.write_text(text)
+            commit(self.repo)
+            self.record(scope="T1-T2", marker="", summary="nothing to fix")
+            with self.subTest(companion=bool(code)):
+                self.assertEqual(self.invoke("next-round", FEATURE).stdout.strip(), "3")
+                _, lines, _ = verifier.split_reviews(self.tasks.read_text())
+                entries = list(verifier.review_entries(lines))
+                self.assertEqual([record["round"] for _, _, record in entries if record], ["1", "2"])
+                start, end, entry = entries[2]
+                _, _, findings, _ = verifier.check_entry(
+                    entry, lines[start:end], False, {"AC1", "AC2", "AC3", "AC5"}, "", 2)
+                self.assertEqual(findings["I1"].description, "Missing title")
+
+    def test_local_record_cannot_supply_authenticated_coverage(self):
+        import pr_candidate as verifier
+        from unittest.mock import Mock
+        for code, _ in self.finding_histories([None]):
+            team = self.root / "team" if code else self.repo
+            base = self.finding_entry(code, 1, "AC1, AC2, AC3, AC5")
+            self.finding_entry(code, 2, "AC2", base)
+            text = self.tasks.read_text()
+            first = text.replace(", full review,", ", local full review,")
+            second = text.replace(", focused review,", ", local focused review,")
+            local = Mock(mode="local")
+            auth = Mock(mode="authenticated")
+            with self.subTest(companion=bool(code)):
+                for history, source in ((first, auth), (second, local), (second, auth), (second, None)):
+                    with self.assertRaisesRegex(ValueError, "mode|local"):
+                        verifier.final_review(self.repo, team, FEATURE, history, source, sources_only=True)
+                both = first.replace(", focused review,", ", local focused review,")
+                verifier.final_review(self.repo, team, FEATURE, both, local, sources_only=True)
+                self.assertEqual(verifier.next_round(both), 3)
+                self.assertEqual(self.tasks.read_text(), text)
+
     def test_mixed_registration_workflow(self):
         # AC1, AC2: preserve distinct spellings of a shared parent.
         import anchor_local

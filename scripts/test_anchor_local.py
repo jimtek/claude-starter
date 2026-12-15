@@ -52,6 +52,85 @@ class LocalTests(unittest.TestCase):
             local.register(*args)
             yield args, local.install(*args, source, pin)
 
+    def test_worker_refreshes_only_candidate_revisions(self):
+        # AC1, AC2: a fresh request can follow either repository moving.
+        from test_pr_candidate import git, commit
+        worker = '''import json
+q = json.load(sys.stdin)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+'''
+        for args, active in self.git_fixture(worker):
+            if args[1] != args[2]:
+                (args[1] / "docs").mkdir()
+                (args[1] / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                commit(args[1])
+            for root in dict.fromkeys(args[1:]):
+                (root / "update").write_text(root.name)
+                commit(root)
+                result = local.run_checks(*args, "review", default_branch="main")
+                self.assertEqual(result, dict(project_commit=git(args[1], "rev-parse", "HEAD"),
+                                              code_commit=git(args[2], "rev-parse", "HEAD")))
+                self.assertEqual(local.installation(*args), active)
+
+    def test_local_worker_refuses_stale_results(self):
+        from test_pr_candidate import commit
+        mode = self.root / "mode"
+        worker = f'''import json
+from pathlib import Path
+q = json.load(sys.stdin)
+mode = Path({str(mode)!r}).read_text()
+if mode == "stale":
+    q["run_id"] = "old"
+if mode == "dirty":
+    (Path(q["project"]) / "changed").write_text("dirty")
+if mode == "failed":
+    sys.exit(1)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+'''
+        for args, active in self.git_fixture(worker):
+            if args[1] != args[2]:
+                (args[1] / "docs").mkdir()
+                (args[1] / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                commit(args[1])
+            for case in ("stale", "dirty", "failed"):
+                mode.write_text(case)
+                with self.assertRaises(ValueError):
+                    local.run_checks(*args, "verify", default_branch="main")
+                self.assertFalse(list(args[0].glob("session-*")))
+            self.assertEqual(local.installation(*args), active)
+
+    def test_runtime_lifecycle(self):
+        # AC2: exercise supervisor cleanup without starting candidate commands.
+        import anchor_worker as worker
+        from unittest.mock import patch
+        for failure in ("load", "setup", "suite", "none"):
+            calls = []
+
+            def fake(runtime, *argv, **kwargs):
+                calls.append(argv)
+                if argv[0] == "run" and failure in argv:
+                    raise ValueError("runtime refusal")
+                return b""
+
+            with patch.object(worker, "docker", fake, create=True):
+                with self.subTest(failure=failure):
+                    runtime = {"image": "sha256:" + "a" * 64}
+                    if failure == "none":
+                        worker.run_container(runtime, self.project, ".", [["setup"], ["suite"]])
+                    else:
+                        with self.assertRaises(ValueError):
+                            worker.run_container(runtime, self.project, ".", [["setup"], ["suite"]])
+                    self.assertEqual(calls[-1][:2], ("volume", "rm"))
+                    runs = [args for args in calls if args[0] == "run"]
+                    self.assertEqual(len(runs), {"load": 1, "setup": 2}.get(failure, 3))
+                    for call in runs:
+                        self.assertIn("--network=none", call)
+                        self.assertIn("--read-only", call)
+                        self.assertNotIn(str(self.project), call)
+                    self.assertTrue(any(call[:2] == ("rm", "-f") for call in calls))
+        with self.assertRaises(ValueError):
+            worker.select_runtime([])
+
     def test_backing_directory_identity(self):
         # AC2, AC4: a .git file can point to separate or shared metadata.
         import subprocess

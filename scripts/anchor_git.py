@@ -358,6 +358,9 @@ def write(repo, roots, request, args, worker):
         bind_identity(repo, request)
     required = required_hooks(repo)
     check_hook(worker, roots, grant, required)
+    if args[0] == "push" and request.get("publication"):
+        print("check-pr", flush=True)
+        require(sys.stdin.buffer.readline() == b"push\n", "PR confirmation missing")
     if args[0] == "commit":
         bind_identity(repo, request)
     require(live_inputs(repo, roots, request, args) == grant, "proposed Git inputs changed")
@@ -458,6 +461,11 @@ def main(args):
             require(repo in roots and len(args) == 3)
             return apply_merge(repo, roots, request, args, session, scripts)
         else:
+            if op == "anchor-push":
+                require(request.get("publication"))
+                op = args[0] = "push"
+            elif op == "push":
+                require(not request.get("publication"))
             write(repo, roots, request, args, scripts / "anchor_worker.py")
             check_publication(session, request)
             if op == "push":

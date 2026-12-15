@@ -855,6 +855,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
                        heads[0][:7], *(value[:7] for value in history)]
             if (any(value.casefold() in public for value in private)
+                    or re.search(r"(?<!\d)" + feature[6:9] + r"(?:-ac|[ \t-]+t)\d+", public)
                     or re.search(r"\bspecs?/\d{3}-|\bspec[ -]+" + feature[6:9] +
                                  r"\b|, companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
                 raise ValueError("remove private companion references")
@@ -920,11 +921,25 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         def write(repo, branch, argv, **extra):
             grant = dict(repository=str(repo), argv=argv, heads=heads, branch=branch,
                          tree=read(repo, "rev-parse", "HEAD^{tree}"), **extra)
-            with verified_session(args, default_branch, approval=grant, publication=publication) as (installed, _):
+            with verified_session(args, default_branch, approval=grant, publication=publication) as (installed, env):
                 if installed != active:
                     raise ValueError("installation changed, request fresh approval")
                 recheck(heads, baseline)
-                return read(repo, *(["anchor-bookkeeping"] if argv[0] == "commit" else argv))
+                if argv[0] == "commit":
+                    return read(repo, "anchor-bookkeeping")
+                # Only the controller can query the host. Closing the pipe refuses the push.
+                cmd = [installed.git_policy, "-C", repo, "anchor-push", *argv[1:]]
+                with subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as push:
+                    if push.stdout.readline() != b"check-pr\n":
+                        raise ValueError("push check failed, request fresh approval")
+                    try:
+                        if current() != prior:
+                            raise ValueError("PR changed, request fresh approval")
+                    except (TimeoutError, subprocess.TimeoutExpired) as error:
+                        raise ValueError("PR lookup timed out, request fresh approval") from error
+                    push.communicate(b"push\n")
+                    if push.returncode:
+                        raise subprocess.CalledProcessError(push.returncode, cmd)
 
         recheck(heads, baseline)
         if current() != prior:

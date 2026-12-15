@@ -319,7 +319,9 @@ refusal and retry the same action after restoring the prerequisite.
   response when the private save was damaged before the history changed.
   Show the developer the path, digest, byte count, heads and private backup
   path. Ask for consent to preserve those bytes and replace only that
-  record with the verified response. Refusal leaves it untouched. The
+  record with the verified response. An earlier history backup requires
+  a full review. It grants no permission to replace a private record,
+  even on the same revisions. Refusal leaves the record untouched. The
   controller verifies the backup and inputs before replacement. Retry
   the review command after interruption. Once capture succeeds, the
   controller resumes the history save without another reviewer.

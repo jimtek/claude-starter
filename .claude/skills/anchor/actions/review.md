@@ -31,7 +31,9 @@ damaged private record at the fresh full entry's key. Keep the controller
 running. Show the path, byte count, digest, revisions and private backup
 location only to the developer. Ask before preserving those exact bytes
 and replacing the damaged record with this verified response. Return true
-only with consent. Never send this event to a reviewer or worker.
+only with consent. Ask separately even if the developer already approved
+history recovery on these revisions. Never send this event to a reviewer
+or worker.
 
 If the installed command sends `merge`, follow “Local final reviews”
 in the installed workflow. Obtain separate consent for the displayed

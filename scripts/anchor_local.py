@@ -407,7 +407,7 @@ class LocalEvidence:
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise ValueError("original unavailable, preserve history and request a fresh full review") from error
 
-    def capture(self, feature, heads, base, response, entry, *, recovered=False, recover=None):
+    def capture(self, feature, heads, base, response, entry, *, recover=None):
         from pr_candidate import FINAL, SCOPE, next_round, review_entries, review_mode, split_reviews
         lines = entry.splitlines()
         header = FINAL.fullmatch(lines[0]) if lines else None
@@ -436,14 +436,13 @@ class LocalEvidence:
             except ValueError:
                 if header[1] != "full review":
                     raise
-                # A damaged capture can predate any insertion in tasks.md.
-                # Only an approved history recovery already covers its displaced original.
+                # A history backup determines review scope only. This replacement
+                # needs consent for the exact private record, even on the same heads.
                 archive = self.directory / ("damaged-" + key + "-" + secrets.token_hex(12))
-                if not recovered:
-                    offer = dict(path=str(path), backup=str(archive), heads=list(heads),
-                                 sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
-                    if not callable(recover) or recover(offer) is not True:
-                        raise ValueError(f"private recovery declined, preserve {path} and retry /anchor review {feature}")
+                offer = dict(path=str(path), backup=str(archive), heads=list(heads),
+                             sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
+                if not callable(recover) or recover(offer) is not True:
+                    raise ValueError(f"private recovery declined, preserve {path} and retry /anchor review {feature}")
                 self.validate()
                 checked_heads(self.args[1:], heads)
                 if path.is_symlink() or path.read_bytes() != raw:
@@ -713,7 +712,7 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         if installation(*args) != active:
             raise ValueError("installed controls changed during review")
         checked_heads(pair, heads)
-        key = evidence.capture(feature, heads, base, response, entry, recovered=full, recover=recover)
+        key = evidence.capture(feature, heads, base, response, entry, recover=recover)
         checked_heads(pair, heads)
         return save_response(evidence, key, heads)
 

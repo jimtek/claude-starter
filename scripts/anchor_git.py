@@ -364,6 +364,29 @@ def write(repo, roots, request, args, worker):
     require(required_hooks(repo) == required, "required hooks changed")
 
 
+def push_approved(repo, session, request, scripts, refspec):
+    """An exact lease can allow rewrites, so prove ancestry independently first."""
+    grant = request["approval"]
+    url, old = grant["destination"], grant.get("remote_head")
+    revision, ref = refspec.split(":", 1)
+    require(old and re.fullmatch(HASH, old) and len(old) == len(revision),
+            "require the approved remote revision or confirmed absence")
+    creating = old == "0" * len(revision)
+    if not creating:
+        # Ignore local grafts when proving the actual parents of the verified commit.
+        ancestry = subprocess.run(command(repo, "merge-base", "--is-ancestor", old, revision),
+                                  env=dict(ENV, GIT_GRAFT_FILE=str(session / "no-grafts")))
+        require(ancestry.returncode == 0, "cannot prove fast-forward from approved remote revision")
+    expected = "" if creating else old
+    args = [*transport(url, session, request), "push", "--porcelain",
+            f"--force-with-lease={ref}:{expected}", url, refspec]
+    check_activation(session, scripts, request)
+    output = subprocess.check_output(command(repo, *args), env=ENV)
+    # An already up-to-date reply can mean someone else won the race.
+    updates = [line[:1] for line in output.splitlines() if line[1:2] == b"\t"]
+    require(updates == ([b"*"] if creating else [b" "]), "remote update changed, request fresh approval")
+
+
 def main(args):
     scripts = Path(__file__).resolve().parent
     session = Path(os.environ["ANCHOR_SESSION"]).resolve(strict=True)
@@ -438,8 +461,7 @@ def main(args):
             write(repo, roots, request, args, scripts / "anchor_worker.py")
             check_publication(session, request)
             if op == "push":
-                url = request["approval"]["destination"]
-                args = [*transport(url, session, request), "push", url, args[2]]
+                return push_approved(repo, session, request, scripts, args[2])
         cmd = command(repo, *args)
     check_activation(session, scripts, request)
     os.execvpe("git", cmd, ENV)

@@ -33,7 +33,9 @@ The trusted application supplies three callbacks.
   one record with route, number, title, body and revision from headRefOid.
   Stop on ambiguous results, errors or conflicting human edits.
 - `approve(scope)` shows the entire proposal including the private diff,
-  both branches and revisions, destination, mode and public text. Ask the
+  both branches and revisions, destination, mode and public text. Show
+  `remote_ref` and `remote_head`. Display an all-zero head as “branch
+  absent”. Approval covers only that exact starting state. Ask the
   user once to commit this bookkeeping, verify, push and create or update
   this PR. Return true only for that explicit decision. Never accept
   findings, authorize a merge or reuse the decision on a retry.
@@ -152,8 +154,9 @@ update one PR. The user merges it.
    from the plan's Test strategy. Give its observed result for this candidate,
    or mark it pending and say what remains to be checked. In a
    companion keep private paths, spec IDs and companion review history out of
-   the team PR. Show the destination, base, source branch, body, and any
-   pending bookkeeping diff to commit (or note when matching bookkeeping is
+   the team PR. Show the destination, base, source branch, body,
+   full destination ref, current remote revision or confirmed absence, and
+   any pending bookkeeping diff to commit (or note when matching bookkeeping is
    already committed). Ask once for approval to commit any pending bookkeeping
    diff, verify the candidate, push and create or update this PR. Tool
    permissions still apply. If the user declines, stop.
@@ -190,9 +193,13 @@ update one PR. The user merges it.
    check or access issue and rerunning `/anchor pr <spec folder>`).
 5. Recheck the destination, Git policy and authenticated records. Reread the independent source and pin, both original heads, the branch
    identity and review evidence in `tasks.md` before pushing. On any change since verification,
-   stop, show the differences and return to fresh verification (showing
-   any scope change) before publishing. Push the verified SHA to
-   the approved source branch with an explicit refspec and a normal push.
+   stop, show the differences and require fresh approval and verification.
+   Use the protected host to update only the approved destination ref to
+   the verified SHA. Require a conditional write against the exact approved
+   remote SHA or confirmed absence. For an existing branch independently
+   prove fast-forward ancestry first. Refuse missing proof, stale state or
+   an unsupported host. Never rewrite history. Verify the resulting remote
+   SHA before submitting the PR.
    Look up an open PR by head repo, head branch, base repo and base branch.
    Reuse it on retries. Create one only when none matches. For GitHub use
    `gh pr create` or update the matching PR. Supply multiline text with

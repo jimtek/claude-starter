@@ -464,8 +464,15 @@ For publication check all commits since the final reviewed revision
 against every parent, including merged side branches and reverted edits.
 Only approved bookkeeping may change in the project. Keep team HEAD fixed
 in a companion. On refusal identify the repository, commit and path.
-Recheck the policy, evidence, approved destination, ref update and heads
-immediately before push. Restore missing prerequisites and retry from
+Show the full destination ref and expected remote revision or absence
+before approval. Recheck policy, evidence, destination and both heads
+immediately before push. In both modes require a conditional update of
+that ref against the approved value. For an existing branch independently
+prove the approved revision is an ancestor of the verified commit. Never
+use a tracking branch as a substitute or permit a history rewrite.
+On refusal stop before PR submission and obtain fresh approval. On a lost
+reply query the destination before retrying. Confirm the verified revision
+before submitting a PR. Restore missing prerequisites and retry from
 fresh inputs. Never use publication approval to waive a finding.
 
 ### Final review readiness

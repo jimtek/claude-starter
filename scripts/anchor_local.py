@@ -744,10 +744,12 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             return dict(found)
 
         publication = dict(branches=names, policy=evidence.binding, sources=evidence.sources.copy())
+        remote_ref = "refs/heads/" + names[1]
         baseline = remote()
         prior = current()
         scope = dict(mode="local", route=route, branches=names, heads=heads, title=title,
-                     body=body, bookkeeping=diff, existing=prior, remote_head=baseline, pin=active.pin)
+                     body=body, bookkeeping=diff, existing=prior, remote_ref=remote_ref,
+                     remote_head=baseline, pin=active.pin)
         if approve(json.loads(json.dumps(scope))) is not True:
             raise ValueError("publication declined, explicit approval required")
 
@@ -788,9 +790,11 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         recheck(heads, baseline)
         if baseline != revision:
             try:
-                write(team, names[1], ["push", "origin", revision + ":refs/heads/" + names[1]],
+                write(team, names[1], ["push", "origin", revision + ":" + remote_ref],
                       destination=url, remote_head=baseline)
-            except (TimeoutError, subprocess.CalledProcessError):
+            except subprocess.CalledProcessError as error:
+                raise ValueError("push refused or unconfirmed, inspect the branch and request fresh approval") from error
+            except (TimeoutError, subprocess.TimeoutExpired):
                 if remote() != revision:
                     raise ValueError("push unconfirmed, inspect the destination before retrying")
         found = current()

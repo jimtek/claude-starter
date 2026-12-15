@@ -340,7 +340,10 @@ parent, including merged and reverted changes. Keep the team revision
 fixed in a companion. Recheck the destination and policy before push.
 Use “Local final reviews” in docs/workflow.md for local mode. One explicit
 approval covers the displayed bookkeeping, recheck, push and PR write.
-It cannot accept findings or merge. Reconcile timeouts before retrying.
+It cannot accept findings or merge. Check the full remote branch ref and
+its expected revision or absence. Changes require fresh approval. Only
+branch creation and fast-forward updates are allowed. Reconcile timeouts
+before retrying.
 For authenticated mode use “Trusted final review and PR verification”.
 A missing or incompatible pin or unavailable worker blocks publication.
 Restore the prerequisite and retry `/anchor pr <spec folder>`. Recheck the

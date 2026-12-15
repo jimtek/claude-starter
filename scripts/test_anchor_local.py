@@ -52,6 +52,55 @@ class LocalTests(unittest.TestCase):
             local.register(*args)
             yield args, local.install(*args, source, pin)
 
+    def test_backing_directory_identity(self):
+        # AC2, AC4: a .git file can point to separate or shared metadata.
+        import subprocess
+        from test_pr_candidate import git
+        marker = self.root / "metadata"
+        worker = f'''import json, shutil
+from pathlib import Path
+request = json.load(sys.stdin)
+marker = Path({str(marker)!r})
+if marker.exists():
+    target = Path(marker.read_text())
+    backup = target.rename(target.with_name(target.name + "-prior"))
+    shutil.copytree(backup, target)
+    marker.unlink()
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            origin = args[2]
+            for layout in ("linked", "separate"):
+                with self.subTest(repo=origin.name, layout=layout):
+                    name = layout + "-" + origin.name
+                    repo = self.root / name
+                    if layout == "linked":
+                        git(origin, "worktree", "add", "-qb", name, str(repo))
+                        target = origin / ".git"
+                    else:
+                        target = self.root / ("metadata-" + name)
+                        git(origin, "clone", "-q", "--separate-git-dir", str(target),
+                            str(origin), str(repo))
+                        git(repo, "switch", "-qc", name)
+                        git(repo, "config", "user.name", "Test")
+                        git(repo, "config", "user.email", "test@example.invalid")
+                    pair = self.root / ("home-" + name), repo if origin == self.project else self.project, repo
+                    local.register(*pair)
+                    local.install(*pair, self.root / "distribution", controls.pin)
+                    marker.write_text(str(target))
+                    (repo / "app").write_text("update")
+                    git(repo, "add", "app")
+                    grant = dict(repository=str(repo), branch=name, argv=["commit", "-m", "checked"],
+                                 heads=[git(root, "rev-parse", "HEAD") for root in pair[1:]],
+                                 tree=git(repo, "write-tree"))
+                    for retry in (False, True):
+                        with local.git_session(*pair, default_branch="main", approval=grant) as (active, env):
+                            run = subprocess.run([active.git_policy, "-C", repo, *grant["argv"]],
+                                                 env=env, text=True, capture_output=True)
+                        self.assertFalse(marker.exists(), run.stderr)
+                        self.assertEqual(run.returncode == 0, retry, run.stderr)
+                        self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], not retry)
+
     def test_session_refuses_identity_drift(self):
         # AC2, AC4: even an identical clone is a different write destination.
         from test_pr_candidate import git

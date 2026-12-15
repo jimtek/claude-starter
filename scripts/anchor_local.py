@@ -192,7 +192,7 @@ def identity_fallback(session):
 
 
 @contextmanager
-def git_session(home, project, team, *, default_branch, approval=None, next_line=None):
+def git_session(home, project, team, *, default_branch, approval=None, next_line=None, publication=None):
     """Trusted caller supplies the default branch and any exact write decision."""
     active = installation(home, project, team)
     if not default_branch:
@@ -217,7 +217,7 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
                 info = path.lstat()
                 identities.append((info.st_dev, info.st_ino))
         record = dict(roots=pair, pin=active.pin, directories=identities,
-                      default=default_branch, approval=approval, next_line=next_line)
+                      default=default_branch, approval=approval, next_line=next_line, publication=publication)
         request = session / "request"
         request.write_text(json.dumps(record), encoding="utf-8")
         record["storage"] = json.loads(subprocess.check_output(
@@ -283,6 +283,7 @@ class LocalEvidence:
         self.args = home, project, team
         self.project = Path(project).resolve(strict=True)
         self.directory = home / "reports"
+        self.sources = {}
         self.binding = self.registration()
         self.directory.mkdir(mode=0o700, exist_ok=True)
         self.validate()
@@ -381,7 +382,9 @@ class LocalEvidence:
 
     def check(self, feature, position, lines):
         end = next((i for i in range(1, len(lines)) if not lines[i].startswith("  - ")), len(lines))
-        record = self.original(self.key(feature, position, "\n".join(lines[:end])))
+        key = self.key(feature, position, "\n".join(lines[:end]))
+        record = self.original(key)
+        self.sources[key] = digest(record)
         if self.lines(record) != [line for line in lines if not re.fullmatch(r"- Evidence T[1-9]\d*: \S.*", line)]:
             raise ValueError("review decisions differ from the saved original")
 
@@ -583,4 +586,133 @@ def verify_local(home, project, team, feature, *, default_branch):
 
 
 def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit):
-    raise NotImplementedError
+    """The installed host owns all three callbacks. Only the public fields reach the service."""
+    import difflib
+    import pr_candidate as verifier
+    args = home, project, team
+    evidence = LocalEvidence(*args)
+    project, team = pair = tuple(map(Path, roots(*args)))
+    relative = feature + "/tasks.md"
+    path = project / relative
+    if not title.strip() or not body.strip():
+        raise ValueError("supply the proposed title and body")
+
+    def read(repo, *cmd):
+        return verifier.git(repo, *cmd).decode().strip()
+
+    def branches():
+        names = []
+        for repo in pair:
+            ref = read(repo, "symbolic-ref", "HEAD")
+            if (not ref.startswith("refs/heads/") or
+                    (repo == team and ref[11:] in ("main", "master", default_branch))):
+                raise ValueError("require a non-default feature branch")
+            names.append(ref[11:])
+        return names
+
+    with verified_session(args, default_branch) as (active, _):
+        heads, contents = committed_inputs(*pair, feature)
+        checked_heads(pair, heads, relative)
+        names = branches()
+        url = read(team, "anchor-destination")
+        route = dict(destination=url, base=default_branch, head=names[1])
+        public = title + "\n" + body
+        if project != team and (any(value in public for value in (str(project), str(home), feature, heads[0]))
+                                or re.search(r"(?i)\bspecs?/\d{3}-|\bspec[ -]+" + feature[6:9] +
+                                             r"\b|, companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
+            raise ValueError("remove private companion information")
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError("restore the original tasks file")
+        data = path.read_bytes()
+        original = contents["tasks"]
+        pending = data != original.encode()
+        if pending:
+            code, companion, added = verifier.final_review(*pair, feature, data.decode(), evidence)
+            _, _, tail = verifier.split_reviews(original)
+            offset = len(original) - len(tail) + bool(tail)
+            start = "" if original[:offset].endswith("\n") else "\n"
+            expected = original[:offset] + start + "\n".join(added) + "\n\n" + original[offset:]
+            if [companion or code, code] != heads or expected.encode() != data:
+                raise ValueError("bookkeeping differs from the reviewed inputs")
+        else:
+            local_coverage(pair, feature, evidence)
+        diff = "".join(difflib.unified_diff(original.splitlines(True), data.decode().splitlines(True),
+                                            relative, relative))
+        def remote():
+            return read(team, "anchor-remote", url, names[1])
+
+        def current():
+            found = lookup(route.copy())
+            if found is None:
+                return None
+            if (found.get("route") != route or not found.get("number")
+                    or found.get("title") != title or found.get("body") != body):
+                raise ValueError("conflicting PR or human edit, preserve it and request fresh approval")
+            return dict(found)
+
+        publication = dict(branches=names, policy=evidence.binding, sources=evidence.sources.copy())
+        baseline = remote()
+        prior = current()
+        scope = dict(mode="local", route=route, branches=names, heads=heads, title=title,
+                     body=body, bookkeeping=diff, existing=prior, remote_head=baseline, pin=active.pin)
+        if approve(json.loads(json.dumps(scope))) is not True:
+            raise ValueError("publication declined, explicit approval required")
+
+        def recheck(expected, remote_revision):
+            if (installation(*args) != active or branches() != names
+                    or read(team, "anchor-destination") != url
+                    or path.resolve(strict=True) != path or path.read_bytes() != data
+                    or remote() != remote_revision):
+                raise ValueError("publication scope changed, request fresh approval")
+            evidence.validate()
+            if any(digest(evidence.original(key)) != value for key, value in publication["sources"].items()):
+                raise ValueError("original evidence changed, request fresh approval")
+            checked_heads(pair, expected, relative if pending else None)
+
+        def write(repo, branch, argv, **extra):
+            grant = dict(repository=str(repo), argv=argv, heads=heads, branch=branch,
+                         tree=read(repo, "rev-parse", "HEAD^{tree}"), **extra)
+            with verified_session(args, default_branch, approval=grant, publication=publication) as (installed, _):
+                if installed != active:
+                    raise ValueError("installation changed, request fresh approval")
+                recheck(heads, baseline)
+                return read(repo, *(["anchor-bookkeeping"] if argv[0] == "commit" else argv))
+
+        recheck(heads, baseline)
+        if current() != prior:
+            raise ValueError("PR changed, request fresh approval")
+        if pending:
+            revision = write(project, names[0], ["commit", "-m", "Record local final review"],
+                             path=relative, content=hashlib.sha256(data).hexdigest())
+            heads = [revision, revision if project == team else heads[1]]
+            pending = False
+        verified = verify_local(*args, feature, default_branch=default_branch)
+        if [verified["project_commit"], verified["code_commit"]] != heads:
+            raise ValueError("verified revisions changed, request fresh approval")
+        revision = heads[1]
+        if current() != prior:
+            raise ValueError("PR changed, request fresh approval")
+        recheck(heads, baseline)
+        if baseline != revision:
+            try:
+                write(team, names[1], ["push", "origin", revision + ":refs/heads/" + names[1]],
+                      destination=url, remote_head=baseline)
+            except (TimeoutError, subprocess.CalledProcessError):
+                if remote() != revision:
+                    raise ValueError("push unconfirmed, inspect the destination before retrying")
+        found = current()
+        recheck(heads, revision)
+        if local_coverage(pair, feature, evidence) != heads:
+            raise ValueError("coverage changed, repeat verification")
+        if found and found.get("revision") == revision:
+            return found
+        if found != prior:
+            raise ValueError("PR changed, inspect before retrying")
+        try:
+            submit(route.copy(), prior, title, body, revision)
+        except TimeoutError:
+            pass
+        found = current()
+        if not found or found.get("revision") != revision or remote() != revision:
+            raise ValueError("PR unconfirmed, inspect the remote before retrying /anchor pr")
+        return found

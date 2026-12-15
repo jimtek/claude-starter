@@ -1,11 +1,42 @@
 For the setup PR follow setup.md. For a feature PR read the mode from the independent installation.
-For local mode use the installed controller's `verify_local` after approved
+## Local publication
+
+Use the installed controller's `publish_local` for the whole operation.
+Supply the registered pair, feature, default branch and public title and
+body. Follow the template, merge and testing guidance below. Check the
+merge with the installed scripts/merge_check.py before approval. If a
+merge is needed stop and repeat review on the resulting commits. Keep
+companion paths, private spec IDs and review records out of both public
+fields. Prepare one exact saved review entry plus its approved decisions
+or start with committed bookkeeping. Keep other changes separate.
+
+The trusted application supplies three callbacks.
+
+- `lookup(route)` queries open requests for the same destination repository,
+  head and base. Return null for confirmed absence only. Otherwise return
+  one record with route, number, title, body and revision from headRefOid.
+  Stop on ambiguous results, errors or conflicting human edits.
+- `approve(scope)` shows the entire proposal including the private diff,
+  both branches and revisions, destination, mode and public text. Ask the
+  user once to commit this bookkeeping, verify, push and create or update
+  this PR. Return true only for that explicit decision. Never accept
+  findings, authorize a merge or reuse the decision on a retry.
+- `submit(route, previous, title, body, revision)` rechecks the host before
+  writing. Create only on confirmed absence. Update only the exact matching
+  previous request, preserving human edits. Never retry a write internally.
+  Signal a timeout on a lost response so the controller checks the remote.
+  After a refusal inspect the reported state and rerun `/anchor pr` with
+  fresh approval. Confirm CI for the returned revision as in step 6 below.
+
+The controller runs `verify_local` after approved
 bookkeeping. It requires the original private response and decisions, the
 same-mode coverage chain and all intervening parent comparisons. It runs
 the full suite in isolation and rechecks the inputs. Match both reported
 revisions. If evidence is unavailable, keep the existing history and run
 a fresh full review. Never switch modes or substitute local diagnostics.
 Verification alone grants no publication approval.
+
+## Authenticated publication
 
 For authenticated mode start with “Trusted
 final review and PR verification” in the host's trusted docs/workflow.md.

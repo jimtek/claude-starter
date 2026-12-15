@@ -44,7 +44,7 @@ def check_config(repo):
                 "unsupported hook directory")
 
 
-def live_inputs(repo, roots, request, argv):
+def live_inputs(repo, roots, request, argv, *, private_review=False):
     for root in set(roots):
         check_config(root)
     ref = read(repo, "symbolic-ref", "HEAD")
@@ -53,10 +53,13 @@ def live_inputs(repo, roots, request, argv):
     if argv[0] in ("commit", "merge"):
         state = Path(read(repo, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD"
         require(not os.path.lexists(state), "unexpected merge in progress")
-    require(branch not in ("main", "master", request["default"]), "protected default branch")
+    if not (private_review and repo == roots[0] != roots[1] and branch == "main"):
+        require(branch not in ("main", "master", request["default"]), "protected default branch")
+    if private_review:
+        read(repo, "diff-index", "--cached", "--quiet", "HEAD", "--")
     actual = dict(repository=str(repo), argv=argv, branch=branch,
                   heads=[read(root, "rev-parse", "HEAD") for root in roots],
-                  tree=read(repo, "write-tree"))
+                  tree=read(repo, "rev-parse", "HEAD^{tree}") if private_review else read(repo, "write-tree"))
     if argv[0] == "push":
         require(len(argv) == 3 and not argv[1].startswith("-"))
         revision = read(repo, "rev-parse", "HEAD")
@@ -65,6 +68,8 @@ def live_inputs(repo, roots, request, argv):
         require(len(destinations) == 1)
         actual["destination"] = destinations[0]
         require(actual["destination"].startswith("https://") or Path(actual["destination"]).is_absolute())
+        if "remote_head" in (request.get("approval") or {}):
+            actual["remote_head"] = remote_head(repo, actual["destination"], branch)
     return actual
 
 
@@ -124,6 +129,25 @@ def git_directories(roots):
             info = path.stat()
             observed.append([info.st_dev, info.st_ino])
     return observed
+
+
+def check_publication(session, request):
+    scope = request.get("publication")
+    if not scope:
+        return
+    home = session.parent
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+    policy = home / "policy.json"
+    require(not policy.is_symlink() and digest(policy.read_text()) == scope["policy"], "policy changed")
+    for key, expected in scope["sources"].items():
+        require(re.fullmatch("[a-f0-9]{64}", key))
+        path = home / "reports" / key
+        require(path.resolve(strict=True) == path)
+        saved = json.loads(path.read_bytes())
+        require(digest(saved["record"]) == saved["digest"] == expected, "original evidence changed")
+    for root, branch in zip(request["roots"], scope["branches"]):
+        require(read(root, "symbolic-ref", "HEAD") == "refs/heads/" + branch, "publication branch changed")
 
 
 def check_activation(session, scripts, request):
@@ -230,6 +254,75 @@ def apply_merge(repo, roots, request, args, session, scripts):
         print(json.dumps(report))
 
 
+def destination(repo):
+    urls = read(repo, "remote", "get-url", "--push", "--all", "origin").splitlines()
+    require(len(urls) == 1 and (re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9_./-]+", urls[0])
+                                or Path(urls[0]).is_absolute()), "require one explicit origin destination")
+    return urls[0]
+
+
+def remote_head(repo, url, branch):
+    require(url == destination(repo), "push destination changed")
+    ref = "refs/heads/" + branch
+    read(repo, "check-ref-format", ref)
+    line = read(repo, "ls-remote", "--refs", "--", url, ref)
+    if not line:
+        return "0" * len(read(repo, "rev-parse", "HEAD"))
+    revision, name = line.split("\t")
+    require(name == ref and re.fullmatch(HASH, revision), "ambiguous remote branch")
+    return revision
+
+
+def bookkeeping(repo, roots, request, session, scripts):
+    """Build only the approved blob in a private index. Keep the live index locked at installation."""
+    grant = request["approval"]
+    path = grant["path"]
+    require(repo == roots[0] and re.fullmatch(r"specs/\d{3}-[a-z0-9-]+/tasks.md", path))
+    argv = ["commit", "-m", "Record local final review"]
+    head = grant["heads"][0]
+    required = required_hooks(repo)
+    file = repo / path
+
+    def recheck():
+        check_activation(session, scripts, request)
+        check_publication(session, request)
+        bind_identity(repo, request)
+        require(file.resolve(strict=True) == file and file.is_file())
+        require(hashlib.sha256(file.read_bytes()).hexdigest() == grant["content"], "bookkeeping changed")
+        require(dict(live_inputs(repo, roots, request, argv, private_review=True), path=path, content=grant["content"]) == grant)
+        require(grant["tree"] == read(repo, "rev-parse", head + "^{tree}"))
+        require(required_hooks(repo) == required, "hooks changed")
+
+    recheck()
+    data = file.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == grant["content"])
+    blob = subprocess.check_output(command(repo, "hash-object", "-w", "--stdin"), input=data, env=ENV).decode().strip()
+    private = session / "bookkeeping-index"
+    env = dict(ENV, GIT_INDEX_FILE=str(private))
+    def staged(*args):
+        return subprocess.check_output(command(repo, *args), env=env).decode().strip()
+
+    staged("read-tree", head)
+    staged("update-index", "--cacheinfo", "100644", blob, path)
+    tree = staged("write-tree")
+    check_hook(scripts / "anchor_worker.py", roots, dict(grant, tree=tree), required)
+    recheck()
+    revision = read(repo, "commit-tree", tree, "-p", head, "-m", argv[-1])
+    index = Path(read(repo, "rev-parse", "--absolute-git-dir")) / "index"
+    lock = index.with_name("index.lock")
+    with lock.open("xb") as stream:
+        try:
+            stream.write(private.read_bytes())
+            stream.flush()
+            recheck()
+            read(repo, "update-ref", "refs/heads/" + grant["branch"], revision, head)
+            os.replace(lock, index)
+        except BaseException:
+            lock.unlink(missing_ok=True)
+            raise
+    print(revision)
+
+
 def write(repo, roots, request, args, worker):
     grant = request["approval"]
     require(grant and args == grant["argv"])
@@ -296,6 +389,16 @@ def main(args):
             require(len(args) == 4 and args[1] == "--quiet" and args[3] == request["default"]
                     and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", args[2]))
             require(read(repo, "remote", "get-url", args[2]).startswith("https://"))
+        elif args == ["anchor-destination"]:
+            require(repo == roots[1])
+            print(destination(repo))
+            return
+        elif op == "anchor-remote" and len(args) == 3:
+            require(repo == roots[1])
+            print(remote_head(repo, *args[1:]))
+            return
+        elif args == ["anchor-bookkeeping"]:
+            return bookkeeping(repo, roots, request, session, scripts)
         elif op == "anchor-identity":
             require(repo in roots)
             print(json.dumps(commit_identity(repo)))
@@ -305,6 +408,9 @@ def main(args):
             return apply_merge(repo, roots, request, args, session, scripts)
         else:
             write(repo, roots, request, args, scripts / "anchor_worker.py")
+            check_publication(session, request)
+            if op == "push":
+                args[1] = request["approval"]["destination"]
         cmd = command(repo, *args)
     check_activation(session, scripts, request)
     os.execvpe("git", cmd, ENV)

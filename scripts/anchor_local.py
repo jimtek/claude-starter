@@ -232,4 +232,16 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
 
 
 def run_checks(home, project, team, operation, *, default_branch):
-    raise NotImplementedError
+    """Start a new protected session without changing the installed verifier."""
+    if operation not in ("readiness", "merge", "review", "verify"):
+        raise ValueError("unsupported worker operation")
+    with git_session(home, project, team, default_branch=default_branch) as (active, env):
+        result = subprocess.run([sys.executable, "-IS", active.launcher, "--registered-roots",
+                                 project, team, "--host-git", active.git_policy, "isolated-checks",
+                                 operation, "--worker", active.worker], cwd=project, env=env,
+                                text=True, capture_output=True)
+        if result.returncode:
+            raise ValueError(f"restore isolation and retry {operation}: {result.stderr.strip()}")
+        if active != installation(home, project, team):
+            raise ValueError("installation changed, retry checks")
+        return json.loads(result.stdout)

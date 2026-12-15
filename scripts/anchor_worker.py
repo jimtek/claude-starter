@@ -1,17 +1,252 @@
 #!/usr/bin/env -S python3 -IS
-"""Run installed checks in a disposable worker."""
+"""Trusted controller for disposable checks. Never mount a host path."""
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import subprocess
 import sys
+import tarfile
+import tempfile
 
 ANCHOR_WORKER_PROTOCOL = 1
 
 
+def docker(runtime, *argv, stdin=None):
+    env = dict(PATH=os.defpath, HOME=runtime["client"], DOCKER_CONFIG=runtime["client"],
+               DOCKER_HOST="unix://" + runtime["socket"])
+    proc = subprocess.run([runtime["docker"], *argv], cwd=runtime["client"], env=env,
+                          stdin=stdin or subprocess.DEVNULL, timeout=1800 if argv[0] == "run" else 30,
+                          stdout=sys.stderr if argv[0] == "run" else subprocess.PIPE,
+                          stderr=sys.stderr if argv[0] == "run" else subprocess.DEVNULL, check=True)
+    return (proc.stdout or b"").strip()
+
+
 def select_runtime(runtimes):
-    raise NotImplementedError
+    for runtime in runtimes:
+        try:
+            image = runtime["image"]
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+                continue
+            if not all(Path(runtime[k]).is_absolute() for k in ("docker", "socket", "client")):
+                continue
+            if not Path(runtime["socket"]).is_socket():
+                continue
+            found = docker(runtime, "image", "inspect", "--format", "{{.Id}}", image)
+            if found == image.encode():
+                return runtime
+        except (KeyError, TypeError, OSError, subprocess.SubprocessError):
+            continue
+    raise ValueError("restore an approved local runtime and image before retrying")
+
+
+def archive_permissions(info):
+    if not (info.isfile() or info.isdir() or info.issym() or info.islnk()):
+        raise ValueError("unsupported file in snapshot")
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    info.mode = 0o755 if info.isdir() or info.mode & 0o111 else 0o644
+    return info
 
 
 def run_container(runtime, tree, directory, checks):
-    raise NotImplementedError
+    name = "anchor-" + secrets.token_hex(16)
+    image = runtime["image"]
+    common = ["--name", name, "--network=none", "--read-only", "--cap-drop=ALL",
+              "--security-opt=no-new-privileges", "--pull=never", "--pids-limit=256",
+              "--memory=2g", "--cpus=2", "--log-driver=none"]
+    scratch = name + "-scratch"
+    volumes = []
+
+    def run(*args, stdin=None):
+        try:
+            docker(runtime, "run", *common, *args, stdin=stdin)
+        finally:
+            docker(runtime, "rm", "-f", name)
+
+    try:
+        for volume in (name, scratch):
+            volumes.append(volume)
+            docker(runtime, "volume", "create", volume)
+        with tempfile.TemporaryFile() as stream:
+            with tarfile.open(fileobj=stream, mode="w") as tar:
+                tar.add(tree, arcname="tree", filter=archive_permissions)
+            stream.seek(0)
+            run("-i", "--user=0:0", "-v", name + ":/work", "-v", scratch + ":/tmp",
+                "-w", "/work", "--entrypoint", "/bin/sh", image, "-ec",
+                "chmod 1777 /tmp && exec tar --no-same-owner -xf -", "load", stdin=stream)
+        for check in checks:
+            run("--user=65534:65534", "-v", name + ":/work:ro", "-v", scratch + ":/tmp",
+                "-w", "/work/tree/" + directory, "-e", "HOME=/tmp",
+                "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory",
+                "-e", "GIT_CONFIG_VALUE_0=*", "--entrypoint", check[0], image, *check[1:])
+    finally:
+        failures = []
+        for volume in reversed(volumes):
+            try:
+                docker(runtime, "volume", "rm", volume)
+            except (OSError, subprocess.SubprocessError):
+                failures.append(volume)
+        if failures:
+            raise ValueError("verify worker cleanup before retrying: " + ", ".join(failures))
+
+
+def suite(q, session, runtime):
+    tree = Path.cwd() / "candidate/tree"
+    operation = q["operation"]
+    if operation not in ("readiness", "review", "verify", "merge") or not re.fullmatch("[a-f0-9]{32}", q["run_id"]):
+        raise ValueError("invalid isolated check")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import pr_candidate as verifier
+    verifier.GIT = str(Path(__file__).with_name("anchor_git.py"))
+    os.environ["ANCHOR_SESSION"] = str(session)
+    pair = list(map(Path, json.loads((session / "request").read_text())["roots"]))
+    copies = verifier.snapshot_roots(pair, tree.parent)
+
+    def verify():
+        for live, root, key in zip(pair, copies, ("project", "code")):
+            if not root.samefile(q[key]) or root.resolve() != root:
+                raise ValueError("worker input differs from expected snapshot")
+            if verifier.head(root) != q[key + "_commit"] or verifier.head(live) != q[key + "_commit"]:
+                raise ValueError("worker revision changed")
+            verifier.clean(root)
+
+    verify()
+    checks = list(runtime.get("setup", []))
+    if operation == "readiness":
+        if not runtime.get("readiness"):
+            raise ValueError("restore approved readiness checks")
+        checks.extend(runtime["readiness"])
+    else:
+        checks.append(["./scripts/run-checks.sh"])
+    run_container(runtime, tree, str(copies[0].relative_to(tree)), checks)
+    verify()
+    return {key: q[key] for key in ("run_id", "operation", "project_commit", "code_commit")}
+
+
+def hook_checks(q, session, runtime):
+    """Give the worker only a copy of the proposed tree, never the live Git directory."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import anchor_git as policy
+    import pr_candidate as verifier
+    verifier.GIT = str(Path(__file__).with_name("anchor_git.py"))
+    roots = list(map(Path, q["roots"]))
+    repo = Path(q["repository"])
+    if repo not in roots or [verifier.head(root) for root in roots] != q["heads"]:
+        raise ValueError("hook inputs changed")
+    action = q["argv"][0]
+    if action not in ("merge", "commit", "push"):
+        raise ValueError("unsupported hook operation")
+    with tempfile.TemporaryDirectory(dir=session / "copies") as directory:
+        tree = Path(directory)
+        copies = verifier.snapshot(*roots, tree / "candidate")
+        target = Path(copies["project" if repo == roots[0] else "code"])
+        env = dict(PATH=os.defpath, HOME=directory, GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file",
+                   GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+
+        def private(*args, data=None):
+            return subprocess.check_output(policy.command(target, *args), env=env, input=data)
+
+        if "prepared" in q:
+            prepared = Path(q["prepared"]).resolve(strict=True)
+            if session / "copies" not in prepared.parents or verifier.head(prepared) != q["revision"]:
+                raise ValueError("missing prepared merge")
+            private("fetch", "--no-tags", str(prepared), q["revision"])
+        elif action == "commit":
+            pack = subprocess.check_output(policy.command(repo, "pack-objects", "--stdout", "--revs"),
+                                           env=env, input=(q["tree"] + "\n").encode())
+            private("unpack-objects", "-q", data=pack)
+        ref = "refs/heads/" + q["branch"]
+        private("update-ref", ref, q["heads"][roots.index(repo)])
+        private("symbolic-ref", "HEAD", ref)
+        if action != "push":
+            private("read-tree", "--reset", "-u", q["tree"])
+            if private("write-tree").decode().strip() != q["tree"]:
+                raise ValueError("hook tree changed")
+        if "merge_head" in q:
+            (target / ".git/MERGE_HEAD").write_text(q["merge_head"] + "\n")
+        message = q["argv"][-1] if q["argv"][:2] == ["commit", "-m"] else ""
+        if "revision" in q:
+            message = private("show", "-s", "--format=%B", q["revision"]).decode()
+        (target / ".git/COMMIT_EDITMSG").write_text(message + "\n")
+        checks = list(runtime.get("setup", []))
+        hooks = target / ".githooks"
+        # Never silently skip private hooks that are absent from a clone.
+        configured = subprocess.run([verifier.GIT, "-C", repo, "config", "--local", "core.hooksPath"],
+                                    capture_output=True, text=True)
+        if configured.returncode == 1:
+            common = Path(verifier.git(repo, "rev-parse", "--path-format=absolute",
+                                       "--git-common-dir").decode().strip())
+            for name in ("pre-commit", "prepare-commit-msg", "commit-msg", "pre-merge-commit", "pre-push"):
+                if os.access(common / "hooks" / name, os.X_OK):
+                    raise ValueError("move required private hooks to the approved isolated hook directory")
+        elif configured.returncode or configured.stdout.strip() != ".githooks":
+            raise ValueError("cannot determine required hooks")
+        if hooks.is_symlink():
+            raise ValueError("unsupported hook directory")
+        if action == "push":
+            hook = hooks / "pre-push"
+            if hook.is_symlink():
+                raise ValueError("unsupported hook link")
+            if hook.exists():
+                # Never invent a successful check without an approved remote baseline.
+                if "remote_head" not in q:
+                    raise ValueError("supply a verified remote head for pre-push")
+                update = " ".join((ref, q["heads"][roots.index(repo)], ref, q["remote_head"]))
+                checks.append(["/bin/sh", "-ec", 'echo "$1" | .githooks/pre-push "$2" "$3"',
+                               "push", update, q["argv"][1], q["destination"]])
+        else:
+            names = ["pre-merge-commit"] if action == "merge" else ["pre-commit", "prepare-commit-msg", "commit-msg"]
+            for name in names:
+                hook = hooks / name
+                if hook.is_symlink():
+                    raise ValueError("unsupported hook link")
+                if hook.exists():
+                    params = [] if name.startswith("pre-") else [".git/COMMIT_EDITMSG"]
+                    if name == "prepare-commit-msg":
+                        params.append("merge" if "merge_head" in q else "message")
+                    checks.append(["./.githooks/" + name, *params])
+        base = tree / "candidate/tree"
+        run_container(runtime, base, str(target.relative_to(base)), checks or [["/bin/true"]])
+    return q
+
+
+def interrupted(*_):
+    raise SystemExit("worker interrupted")
+
+
+def main():
+    hook = sys.argv[1:] == ["--anchor-hook"]
+    session = Path(os.environ["ANCHOR_SESSION"]) if hook else Path.cwd().parents[1]
+    session = session.resolve(strict=True)
+    home = Path(__file__).resolve().parents[2]
+    if session.parent != home or not session.name.startswith("session-"):
+        raise ValueError("worker requires a private session")
+    record = home / "runtimes.json"
+    if record.is_symlink() or not record.is_file():
+        raise ValueError("restore approved worker runtimes and retry")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from pr_candidate import within
+    roots = list(map(Path, json.loads((session / "request").read_text())["roots"]))
+    runtimes = [runtime for runtime in json.loads(record.read_text())
+                if all(not within(Path(runtime[key]), root)
+                       for key in ("docker", "socket") for root in roots)]
+    q = json.load(sys.stdin)
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, interrupted)
+    with tempfile.TemporaryDirectory(dir=session) as client:
+        runtime = select_runtime([dict(item, client=client) for item in runtimes])
+        result = hook_checks(q, session, runtime) if hook else suite(q, session, runtime)
+    if not hook:
+        result["clean"] = True
+    print(json.dumps(dict(result, isolated=True, status="passed")))
 
 
 if __name__ == "__main__" and sys.argv[1:] != ["--anchor-probe"]:
-    raise NotImplementedError
+    try:
+        main()
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        sys.exit(f"Isolated worker stopped: {error}")

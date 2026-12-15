@@ -350,7 +350,7 @@ class LocalEvidence:
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise ValueError("original unavailable, preserve history and request a fresh full review") from error
 
-    def capture(self, feature, heads, base, response, entry):
+    def capture(self, feature, heads, base, response, entry, *, recovered=False):
         from pr_candidate import FINAL, SCOPE, next_round, review_entries, review_mode, split_reviews
         lines = entry.splitlines()
         header = FINAL.fullmatch(lines[0]) if lines else None
@@ -370,7 +370,19 @@ class LocalEvidence:
         record = dict(feature=feature, heads=list(heads), base=base, response=response,
                       entry=entry, position=position, round=int(header["round"]), decisions={})
         if self.path(key).exists():
-            if dict(self.original(key), decisions={}) != record:
+            try:
+                prior = self.original(key)
+            except ValueError:
+                # A fresh reviewer can return the identical entry and thus the same key.
+                path = self.path(key)
+                if not recovered or path.is_symlink() or not path.is_file():
+                    raise
+                damaged = path.read_bytes()
+                archive = self.directory / ("damaged-" + key + "-" + secrets.token_hex(12))
+                atomic_save(archive, damaged)
+                self.persist(key, record, damaged)
+                return key
+            if dict(prior, decisions={}) != record:
                 raise ValueError("conflicting original report")
         else:
             self.persist(key, record)
@@ -497,7 +509,50 @@ def checked_heads(pair, heads, allowed=None):
             raise ValueError(f"{name} working files changed, inspect the checkout")
 
 
-def local_review(home, project, team, feature, *, default_branch, preflight, dispatch):
+def recover_pending(evidence, pair, heads, feature, base, recover):
+    """Separate only an approved insertion at the review boundary. Never parse it as evidence."""
+    import difflib
+    import pr_candidate as verifier
+    name = feature + "/tasks.md"
+    path = pair[0] / name
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError("require the original tasks file")
+    prefix = "pending-" + digest([evidence.binding, feature, heads]) + "-"
+    saved = path.read_bytes()
+    if saved == base.encode():
+        return any(evidence.directory.glob(prefix + "*"))
+    checked_heads(pair, heads, name)
+    _, _, tail = verifier.split_reviews(base)
+    boundary = len(base) - len(tail) + (1 if tail else 0)
+    before, after = base[:boundary].encode(), base[boundary:].encode()
+    middle = saved[len(before):len(saved)-len(after)]
+    diff = "".join(difflib.unified_diff(base.splitlines(True),
+                   saved.decode(errors="backslashreplace").splitlines(True),
+                   fromfile="committed", tofile=str(path)))
+    conflict = f"{path}: preserve conflicting edits and inspect before recovery\n{diff}"
+    lines = middle.removeprefix(b"\n" if not before.endswith(b"\n") else b"").split(b"\n")
+    header = re.match(rb"- \d{4}-\d{2}-\d{2}, local (?:full|focused) review, round (\d+), ", lines[0])
+    if (saved != before + middle + after or not header
+            or header[1] != str(verifier.next_round(base)).encode()
+            or any(line and not line.startswith((b"  - ", b"- Accepted ")) for line in lines[1:])):
+        raise ValueError(conflict)
+    backup = evidence.directory / (prefix + hashlib.sha256(saved).hexdigest())
+    offer = dict(path=str(path), diff=diff, backup=str(backup), heads=heads.copy())
+    if not callable(recover) or recover(offer) is not True:
+        raise ValueError(f"{path}: retry /anchor review {feature} for recovery or preserve manually\n{diff}")
+    evidence.validate()
+    if not backup.exists():
+        atomic_save(backup, saved)
+    if backup.is_symlink() or backup.read_bytes() != saved:
+        raise ValueError("private recovery copy changed, inspect " + str(backup))
+    checked_heads(pair, heads, name)
+    if path.resolve(strict=True) != path:
+        raise ValueError(conflict)
+    atomic_save(path, base.encode(), saved)
+    return True
+
+
+def local_review(home, project, team, feature, *, default_branch, preflight, dispatch, recover=None):
     """Only the independent host supplies the preflight and fresh reviewer adapters."""
     import pr_candidate as verifier
     args = home, project, team
@@ -526,6 +581,7 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
             return save_response(evidence, pending[0], heads)
         if not callable(dispatch) or not callable(preflight):
             raise ValueError("restore the independent reviewer and preflight before retrying")
+        full = recover_pending(evidence, pair, heads, feature, base, recover)
         checked_heads(pair, heads)
         info = dict(feature=feature, mode="local", pin=active.pin, heads=heads.copy(),
                     workflow=str(workflow), round=verifier.next_round(base))
@@ -540,7 +596,7 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         checked_heads(copies, heads)
         scope = "full"
         header = re.split(r"(?m)^##+[ \t]", contents["spec"], maxsplit=1)[0]
-        if header.splitlines().count("Brief path: Accelerated") == 1:
+        if not full and header.splitlines().count("Brief path: Accelerated") == 1:
             try:
                 verifier.final_review(*copies, feature, base, evidence, sources_only=True)
                 scope = "focused eligible"
@@ -566,7 +622,7 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         if installation(*args) != active:
             raise ValueError("installed controls changed during review")
         checked_heads(pair, heads)
-        key = evidence.capture(feature, heads, base, response, entry)
+        key = evidence.capture(feature, heads, base, response, entry, recovered=full)
         checked_heads(pair, heads)
         return save_response(evidence, key, heads)
 
@@ -925,6 +981,7 @@ def command_line():
 
     if opts.action == "review":
         return local_review(*args, opts.feature, default_branch=opts.base, preflight=preflight,
+                            recover=lambda offer: exchange("recovery", **offer),
                             dispatch=lambda request: exchange("dispatch", request=request))
     merge = merge_status(args, opts.base)
     content = exchange("draft", merge=merge)

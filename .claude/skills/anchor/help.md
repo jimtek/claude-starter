@@ -173,6 +173,9 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   or authenticated reviewer record is needed in local mode. After a failed
   save retry `/anchor review <spec folder>` on unchanged inputs. Preserve
   conflicting history and require a fresh full review if the original is lost.
+  Check the proposed diff and private copy location. Approve recovery only
+  to separate that pending text from committed history. Decline to leave
+  it in place. Retry the same review command after interruption.
 - **Authenticated report sources.** For restricted installations follow “Authenticated review evidence” in docs/workflow.md.
   Verify earlier reports and decisions independently. Keep unverifiable
   reports as history and start a fresh full base. Renew only missing

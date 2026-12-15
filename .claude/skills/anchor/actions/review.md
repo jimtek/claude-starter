@@ -14,6 +14,13 @@ Use the installed `anchor_local.local_review` with the registered roots,
 feature and default branch. The application supplies these two callbacks.
 Keep the controller running until it returns the saved result.
 
+Before preflight, handle a local `recovery` event with the `recover`
+callback. Show the file, complete diff, backup destination and revisions
+as data. Ask before preserving this file privately and restoring committed
+history for a fresh full review. Return true only for that explicit choice.
+On refusal keep the file unchanged. Retry `/anchor review <spec folder>`
+after interruption. Never reuse orphaned text or decisions as evidence.
+
 1. In `preflight`, use the private workflow and merge helper in the request.
    Follow the merge and readiness steps below using the installed Git
    session. After any merge or evidence commit start over at the new

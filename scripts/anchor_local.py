@@ -854,11 +854,14 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             history = re.findall(r", companion ([a-f0-9]{40,64})", contents["tasks"])
             private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
                        heads[0][:7], *(value[:7] for value in history)]
-            # Check bare feature names against the committed folders so "100-item" stays public.
+            # Match names and numbered headings against committed features, not arbitrary counts.
             mentioned = set(re.findall(r"(?<!\d)\d{3}-[a-z0-9-]+", public))
-            if mentioned:
+            headings = set(re.findall(r"(?<![\w#])(?<!http )(?<!issue )(\d{3}):(?=[ \t]+\S)", public))
+            if mentioned or headings:
                 folders = verifier.git(project, "ls-tree", "-d", "-z", "--name-only", heads[0] + ":specs")
-                if mentioned.intersection(os.fsdecode(folders).split("\0")):
+                names_in_specs = os.fsdecode(folders).split("\0")
+                numbers = {name[:3] for name in names_in_specs if re.fullmatch(r"\d{3}-[a-z0-9-]+", name)}
+                if mentioned.intersection(names_in_specs) or headings.intersection(numbers):
                     raise ValueError("remove private companion references")
             if (any(value.casefold() in public for value in private)
                     or re.search(r"(?<!\d)\d{3}[ \t-]+(?:ac|t)\d+", public)

@@ -245,3 +245,8 @@ def run_checks(home, project, team, operation, *, default_branch):
         if active != installation(home, project, team):
             raise ValueError("installation changed, retry checks")
         return json.loads(result.stdout)
+
+
+class LocalEvidence:
+    def __init__(self, home, project, team):
+        raise NotImplementedError

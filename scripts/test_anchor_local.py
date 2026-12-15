@@ -17,6 +17,70 @@ class LocalTests(unittest.TestCase):
         self.project.mkdir()
         self.team.mkdir()
 
+    def distribution(self):
+        from test_pr_candidate import init, commit
+        from pr_candidate import WORKFLOW_FILES
+        source = self.root / "distribution"
+        init(source)
+        for name in (*WORKFLOW_FILES, "scripts/anchor_local.py"):
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
+        for tool in ("git", "worker"):
+            path = source / ("scripts/anchor_" + tool + ".py")
+            path.write_text("#!/usr/bin/env python3\nANCHOR_" + tool.upper() + "_PROTOCOL = 1\n")
+            path.chmod(0o755)
+        return source, commit(source)
+
+    def test_install_uses_independent_pin(self):
+        from test_pr_candidate import git, commit
+        source, pin = self.distribution()
+        verifier = source / "scripts/pr_candidate.py"
+        expected = verifier.read_bytes()
+        verifier.write_text("raise SystemExit('wrong revision')")
+        incompatible = commit(source)
+        for team in (self.project, self.team):
+            args = self.root / ("private-" + team.name), self.project, team
+            local.register(*args)
+            local.install(*args, source, pin)
+            active = local.installation(*args)
+            self.assertEqual(active.pin, pin)
+            self.assertEqual(active.launcher.read_bytes(), expected)
+            self.assertEqual(git(active.source, "rev-parse", pin), pin)
+            self.assertTrue(active.source.is_relative_to(args[0]))
+            alias = team / "substitute"
+            git(team, 'clone', '-q', str(source), str(alias))
+            for bad, revision in ((alias, pin), (source, pin[:8]), (source, incompatible)):
+                with self.assertRaises(ValueError):
+                    local.install(*args, bad, revision)
+                self.assertEqual(local.installation(*args), active)
+            for path in (active.launcher, active.git_policy, active.worker):
+                saved = path.read_bytes()
+                path.write_text("changed")
+                with self.assertRaises(ValueError):
+                    local.installation(*args)
+                path.write_bytes(saved)
+                self.assertEqual(local.installation(*args), active)
+
+    def test_interrupted_upgrade_preserves_restrictions(self):
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+        source, pin = self.distribution()
+        (source / "docs/workflow.md").write_text("new version")
+        updated = commit(source)
+        for team in (self.project, self.team):
+            args = self.root / ("private-" + team.name), self.project, team
+            local.register(*args, mode="authenticated")
+            local.install(*args, source, pin)
+            before = local.installation(*args)
+            with patch.object(local.os, "replace", side_effect=InterruptedError):
+                with self.assertRaises(InterruptedError):
+                    local.install(*args, source, updated)
+            self.assertEqual(local.installation(*args), before)
+            local.install(*args, source, updated)
+            self.assertEqual(local.installation(*args).pin, updated)
+            self.assertEqual(local.policy(*args), "authenticated")
+
     def test_registration_rejects_directory_aliases(self):
         for root in (self.project, self.team):
             alias = self.root / root.name.upper()

@@ -1350,6 +1350,34 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                                 lookup=lookup if existing else lambda route: None,
                                                 approve=lambda scope: False, submit=self.fail)
 
+    def test_formatted_references_and_older_companion_revisions(self):
+        # AC5. The private commit predates review and is absent from the feature history.
+        from test_pr_candidate import git
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            old = git(args[1], "rev-parse", "HEAD")
+            git(args[1], "commit", "--allow-empty", "-qm", "Advance private notes")
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (f"_{number} AC5_", "__042 N2__", f"Companion `{old[:7]}` records T16",
+                                 f"From **{old[:12]}**", old):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"Tested `{request['revision']}` for _#123: i18n_"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

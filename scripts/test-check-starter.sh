@@ -267,6 +267,16 @@ hook_case "a commit on main" blocked main
 hook_case "a commit on a branch" allowed feature
 hook_case "a commit on a branch that only starts with main" allowed main-menu
 
+section "Local review"
+run_case "the local review worker is missing" "missing file: scripts/anchor_worker.py" \
+  'rm -f scripts/anchor_worker.py'
+run_case "the local review instructions are missing" "local review: missing mode guidance" \
+  'edit .claude/skills/anchor/help.md "/Local final reviews/d"'
+run_case "the local review suite is omitted" "local review: missing controller tests" \
+  'edit scripts/run-checks.sh "/test_anchor_local.py/d" && chmod +x scripts/run-checks.sh'
+run_case "the local review controller is unprotected" "protected path: Edit(/scripts/anchor_local.py)" \
+  'settings drop "Edit(/scripts/anchor_local.py)"'
+
 section "Check script"
 run_case "run-checks.sh is missing" "missing file: scripts/run-checks.sh" \
   'rm -f scripts/run-checks.sh'

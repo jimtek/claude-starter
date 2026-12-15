@@ -131,6 +131,49 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             self.save_fixture_review(args, path)
             yield args, path, remote
 
+    def test_setup_registers_local_final_review(self):
+        # AC1, AC5: installation and subsequent discovery are normal commands.
+        import json, subprocess, sys
+        from test_pr_candidate import commit, init
+        source, _ = self.distribution()
+        for script in ("anchor_git.py", "anchor_worker.py"):
+            (source / "scripts" / script).write_bytes(Path(__file__).with_name(script).read_bytes())
+        pin = commit(source)
+        for root in (self.project, self.team):
+            init(root / "app")
+        for team in (self.project, self.team):
+            home = self.root / (team.name + "-home")
+            project, code = self.project / "app", team / "app"
+            action = "setup" if project == code else "adopt"
+            runtime = dict(docker="/bin/echo", socket="/tmp/synthetic.sock", image="sha256:" + "a"*64)
+            result = local.configure(home, project, code, source, pin, operation=action, runtimes=[runtime])
+            self.assertEqual(result["mode"], "local")
+            self.assertEqual(json.loads((home / "runtimes.json").read_text()), [runtime])
+            self.assertEqual(Path(result["controller"]).parent, local.installation(home, project, code).worker.parent)
+            info = subprocess.check_output([sys.executable, "-IS", result["controller"], "status",
+                                            home, project, code], text=True)
+            self.assertEqual(json.loads(info), result)
+            self.assertEqual(result["pin"], pin)
+            self.assertIn("/anchor review", result["next"])
+
+    def test_upgrade_keeps_authenticated_mode(self):
+        # AC1: preserve prior requirements even without an available worker.
+        source, pin = self.distribution()
+        for team in (self.project, self.team):
+            args = self.root / ("auth-" + team.name), self.project, team
+            local.register(*args, mode="authenticated")
+            result = local.configure(*args, source, pin, operation="upgrade", runtimes=[])
+            self.assertEqual(result["mode"], "authenticated")
+            self.assertFalse((args[0] / "runtimes.json").exists())
+            with self.assertRaises(ValueError):
+                local.configure(*args, source, pin, operation="upgrade", runtimes=[], mode="local")
+            with self.assertRaises(ValueError):
+                local.LocalEvidence(*args)
+            (args[0] / "policy.json").unlink()
+            with self.assertRaises(ValueError):
+                local.configure(*args, source, pin, operation="upgrade", runtimes=[])
+            self.assertFalse((args[0] / "policy.json").exists())
+
     def test_companion_hook_selection(self):
         # AC4: an adopted companion keeps starter files but disables its hook path.
         import anchor_worker

@@ -103,6 +103,57 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             entry += "\n  - I1 [AC1]: Layout problem"
         return dict(run_id=request["run_id"], entry=entry, response="Local review\n" + entry)
 
+    def save_fixture_review(self, args, path, blocker=False):
+        from test_pr_candidate import git, commit
+        store = local.LocalEvidence(*args[:3])
+        heads = [git(repo, "rev-parse", "HEAD") for repo in args[1:3]]
+        req = dict(project=args[1], code=args[2], round=path.read_text().count("local full review") + 1,
+                   heads=heads, run_id="fixture")
+        entry = self.reply(req, blocker)["entry"]
+        if blocker:
+            entry = entry.replace("Blockers: none", "Blockers: I1")
+        key = store.capture(args[3], heads, path.read_text(), "Independent response\n" + entry, entry)
+        store.save(key, heads)
+        commit(args[1])
+        return key
+
+    def test_local_history_checks_each_parent(self):
+        # AC4: a clean endpoint cannot hide a reverted side branch.
+        from test_pr_candidate import git, commit
+        for args, path in self.review_projects():
+            repo = args[2]
+            self.save_fixture_review(args, path)
+            git(repo, "switch", "-qc", "side-" + repo.name)
+            (repo / "app").write_text("unreviewed")
+            bad = commit(repo)
+            git(repo, "revert", "--no-edit", bad)
+            git(repo, "switch", "-q", "topic")
+            git(repo, "merge", "--no-ff", "-qm", "merge", "side-" + repo.name)
+            with self.assertRaisesRegex(ValueError, bad):
+                local.verify_local(*args, default_branch="main")
+            self.save_fixture_review(args, path)
+            result = local.verify_local(*args, default_branch="main")
+            self.assertEqual(result["code_commit"], git(repo, "rev-parse", "HEAD"))
+
+    def test_local_pr_requires_matching_original(self):
+        # AC3, AC4: decisions and local text cannot waive blockers or replace originals.
+        from test_pr_candidate import commit
+        for args, path in self.review_projects():
+            self.save_fixture_review(args, path, blocker=True)
+            with self.assertRaisesRegex(ValueError, "blocker"):
+                local.verify_local(*args, default_branch="main")
+            key = self.save_fixture_review(args, path)
+            record = args[0] / "reports" / key
+            saved = record.read_bytes()
+            record.unlink()
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                local.verify_local(*args, default_branch="main")
+            record.write_bytes(saved)
+            path.write_text(path.read_text().replace("nothing to fix", "0 unmet, 0 important, 0 pre-existing, 0 diagram, 0 nit"))
+            commit(args[1])
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                local.verify_local(*args, default_branch="main")
+
     def test_local_review_requires_fresh_reviewer(self):
         # AC1–3: no dispatch or stale reply cannot create evidence.
         for args, path in self.review_projects():

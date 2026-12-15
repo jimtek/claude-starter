@@ -7,6 +7,120 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def interrupted_focused_reviews(self):
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+        for args, path in self.review_projects():
+            spec = path.with_name("spec.md")
+            spec.write_text("Brief path: Accelerated\n" + spec.read_text())
+            commit(args[1])
+            store = local.LocalEvidence(*args[:3])
+            first = self.save_fixture_review(args, path)
+            previous = store.original(first)["entry"].split(", at ")[1].split(", clean:")[0]
+            def focused(request):
+                result = self.reply(request)
+                entry = result["entry"].replace("local full review", "local focused review")
+                entry += "\n  - Previous: entry 1, round 1, at " + previous
+                return dict(result, entry=entry, response="Follow-up\n" + entry)
+            scopes = []
+            def run(dispatch, recover=None):
+                def respond(request):
+                    self.assertEqual(request["checks"], request["heads"])
+                    scopes.append(request["scope"])
+                    return dispatch(request)
+                return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                          dispatch=respond, recover=recover)
+            base = path.read_bytes()
+            with patch.object(local, "save_response", side_effect=OSError("interrupted")) as save:
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    run(focused)
+            self.assertEqual(scopes, ["focused eligible"])
+            self.assertEqual(path.read_bytes(), base)
+            scopes.clear()
+            yield args, path, store, save.call_args.args[1], run, focused, scopes
+
+    def test_damaged_focused_capture_requires_full_review(self):
+        # AC2, AC3. Resume an intact original. Never guess which legacy file to replace.
+        from test_pr_candidate import commit
+        for args, path, store, key, run, focused, scopes in self.interrupted_focused_reviews():
+            with self.subTest(layout=args[2].name):
+                base = path.read_bytes()
+                private = {p: p.read_bytes() for p in store.directory.iterdir()}
+                saved = run(self.fail, self.fail)
+                self.assertEqual(saved["key"], key)
+                self.assertEqual(path.read_text().count("local focused review"), 1)
+                self.assertFalse(scopes)
+                path.write_bytes(base)
+                record = store.path(key)
+                record.write_bytes(b"legacy damage")
+                # The private capture is now missing its pending reference.
+                with self.assertRaisesRegex(ValueError, "fresh full review"):
+                    run(focused, self.fail)
+                self.assertEqual(scopes, ["full"])
+                self.assertEqual(path.read_bytes(), base)
+                (args[1] / "app").write_text("next revision")
+                commit(args[1])
+                # A stale reference cannot authorize a prompt on new revisions.
+                for old, data in private.items():
+                    if not old.exists():
+                        old.write_bytes(data)
+                result = run(self.reply, self.fail)
+                self.assertEqual(scopes, ["full", "full"])
+                self.assertEqual(result["round"], 2)
+                self.assertEqual(record.read_bytes(), b"legacy damage")
+
+    def test_focused_capture_restart_preserves_consent(self):
+        # AC3. A full reply has a different key from the interrupted focused reply.
+        import hashlib
+        from unittest.mock import patch
+        for args, path, store, key, run, focused, scopes in self.interrupted_focused_reviews():
+            with self.subTest(layout=args[2].name):
+                base = path.read_bytes()
+                record = store.path(key)
+                damaged = b"broken focused capture"
+                record.write_bytes(damaged)
+                other = store.path("f" * 64)
+                other.write_bytes(b"unrelated")
+                offers = []
+                def approve(offer):
+                    self.assertEqual(offer["path"], str(record))
+                    self.assertEqual(offer["sha256"], hashlib.sha256(damaged).hexdigest())
+                    offers.append(offer)
+                    return True
+                with self.assertRaisesRegex(ValueError, "private recovery declined"):
+                    run(self.reply, lambda offer: not approve(offer))
+                self.assertEqual(scopes, ["full"])
+                self.assertFalse(Path(offers[-1]["backup"]).exists())
+                with self.assertRaisesRegex(ValueError, "fresh full review"):
+                    run(focused, self.fail)
+                with patch.object(local, "atomic_save", side_effect=OSError("backup failed")):
+                    with self.assertRaisesRegex(OSError, "backup failed"):
+                        run(self.reply, approve)
+                self.assertEqual(record.read_bytes(), damaged)
+                def change(offer):
+                    record.write_bytes(b"changed")
+                    return True
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    run(self.reply, change)
+                self.assertEqual(record.read_bytes(), b"changed")
+                record.write_bytes(damaged)
+                scopes.clear()
+                offers.clear()
+                with patch.object(local, "save_response", side_effect=OSError("restart")):
+                    with self.assertRaisesRegex(OSError, "restart"):
+                        run(self.reply, approve)
+                self.assertEqual(path.read_bytes(), base)
+                self.assertEqual(len(offers), 1)
+                self.assertEqual(Path(offers[0]["backup"]).read_bytes(), damaged)
+                result = run(self.fail, self.fail)
+                self.assertEqual(run(self.fail, self.fail), result)
+                self.assertEqual(scopes, ["full"])
+                self.assertNotEqual(result["key"], key)
+                self.assertEqual(store.original(result["key"])["decisions"], {})
+                self.assertEqual(path.read_text().count("local full review, round 2"), 1)
+                self.assertNotIn("local focused review", path.read_text())
+                self.assertEqual(other.read_bytes(), b"unrelated")
+
     def test_history_backup_does_not_authorize_private_recovery(self):
         # AC3. A second interruption on the same heads needs its own consent.
         import hashlib

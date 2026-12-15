@@ -70,15 +70,19 @@ def team_repo(project):
     return team
 
 
+def snapshot_roots(registered, target):
+    base = Path(os.path.commonpath(registered))
+    return [target / "tree" / repo.relative_to(base) for repo in registered]
+
+
 def snapshot(project, team, target):
-    base = Path(os.path.commonpath([project, team]))
     target = target.resolve()
     if any(within(target, repo) for repo in (project, team)):
         raise ValueError("choose a new snapshot directory outside the repositories")
     target.mkdir()  # Refuse to reuse or overwrite a snapshot.
     copies = {}
-    for repo in dict.fromkeys((project, team)):
-        dest = target / "tree" / repo.relative_to(base)
+    pair = (project, team)
+    for repo, dest in dict(zip(pair, snapshot_roots(pair, target))).items():
         dest.parent.mkdir(parents=True, exist_ok=True)
         revision = head(repo)
         subprocess.run([GIT, "clone", "-q", "--no-checkout", "--no-local", "--", repo, dest], check=True)
@@ -580,7 +584,7 @@ WORKFLOW_FILES = (
 def pinned(project, team, args):
     """Only the host supplies this launcher, its source, the full pin and the worker."""
     def outside(path):
-        return all(not within(path, repo) for repo in (project, team))
+        return all(not within(path, repo) for repo in (project, team, *args.live_roots))
 
     if not (sys.flags.isolated and sys.flags.no_site) or not outside(Path(__file__).resolve()):
         raise ValueError("retry with python3 -I -S and a trusted launcher outside both repositories")
@@ -630,7 +634,7 @@ def pinned(project, team, args):
 
     command = [args.action, args.argument]
     if args.action in ("verify", "isolated-checks"):
-        if not args.worker:
+        if not args.worker or not outside(args.worker.resolve()):
             raise ValueError("isolation unavailable: supply the trusted worker and retry")
         if args.action == "verify":
             command[0] = "verify-isolated"
@@ -651,15 +655,43 @@ def pinned(project, team, args):
             raise ValueError("pinned command failed: correct the reported problem and retry")
 
 
-def unsafe_policy(policy, registered):
+def bind_snapshot(args):
+    """The host owns the snapshot destination and keeps the live registration."""
+    args.live_roots = []
+    target = getattr(args, "snapshot_directory", None)
+    if target is None:
+        return
+    if (args.command != "protected" or not args.registered_roots or not target.is_absolute()
+            or args.action in ("prepare", "snapshot")
+            or (args.action == "isolated-checks" and args.argument not in ("review", "verify"))):
+        raise ValueError("use the registered live roots and a private snapshot for review")
+    if any(not root.is_absolute() for root in args.registered_roots):
+        raise ValueError("use absolute registered roots")
+    live = [root.resolve(strict=True) for root in args.registered_roots]
+    target = target.resolve(strict=True)
+    copies = snapshot_roots(live, target)
+    if (any(within(target, root) or within(root, target) for root in live)
+            or any(root.resolve(strict=True) != root for root in copies)):
+        raise ValueError("expected separate private snapshot roots")
+    args.live_roots = live
+    args.registered_roots = copies
+
+
+def check_snapshot_heads(args):
+    if args.live_roots:
+        for live, copy in zip(args.live_roots, args.registered_roots):
+            if head(live) != head(copy):
+                raise ValueError("snapshot differs from live registration, retry with fresh copies")
+
+
+def unsafe_policy(policy, registered, live):
     if registered:
         if any(not root.is_absolute() or not root.is_dir() for root in registered):
             return True
         if not registered[0].samefile(Path.cwd()):
             return True
         return any(parent.samefile(root) for parent in policy.resolve(strict=True).parents
-                   for root in registered)
-
+                   for root in (*registered, *live))
 
     # Both helpers must run standalone. Git cannot discover the second
     # checkout safely until we know the policy is external.
@@ -696,6 +728,7 @@ def main():
         action.add_argument("--evidence", type=Path)
     trusted = cmd.add_parser("pinned", aliases=["protected"])
     trusted.add_argument("--registered-roots", nargs=2, type=Path, default=argparse.SUPPRESS)
+    trusted.add_argument("--snapshot-directory", type=Path)
     trusted.add_argument("--git-policy", type=Path)
     trusted.add_argument("--source", type=Path)
     trusted.add_argument("--identity")
@@ -705,10 +738,11 @@ def main():
     trusted.add_argument("action", choices=("prepare", "sources", "snapshot", "next-round", "verify", "isolated-checks"))
     trusted.add_argument("argument")
     args = parser.parse_args()
+    bind_snapshot(args)
     if args.command == "protected" or args.host_git:
         policy = args.git_policy if args.command == "protected" else args.host_git
         if (not policy or not policy.is_absolute() or not policy.is_file()
-                or unsafe_policy(policy, args.registered_roots) or not os.access(policy, os.X_OK)):
+                or unsafe_policy(policy, args.registered_roots, args.live_roots) or not os.access(policy, os.X_OK)):
             raise ValueError("restore trusted Git policy outside the candidate and retry")
         GIT = str(policy.resolve())
     if args.command in ("pinned", "protected"):
@@ -730,7 +764,9 @@ def main():
                                          zip(args.registered_roots, (project, team))):
         raise ValueError("discovered repositories differ from trusted registration")
     if args.command in ("pinned", "protected"):
+        check_snapshot_heads(args)
         pinned(project, team, args)
+        check_snapshot_heads(args)
     elif args.command == "verify-isolated":
         verify(project, team, args.feature, worker=args.worker, evidence=Evidence.load(args))
     elif args.command == "sources":

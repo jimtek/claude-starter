@@ -11,7 +11,10 @@ Use the installed controller's `publish_local` for the whole operation.
 Supply the registered pair, feature, default branch and public title and
 body. Follow the template, merge and testing guidance below. Check the
 merge with the installed scripts/merge_check.py before approval. If a
-merge is needed stop and repeat review on the resulting commits. Keep
+merge is needed, follow the installed workflow's `merge` event procedure.
+Ask separately for the displayed standalone Current work merge. Stop after
+the merge checks. Show the new revision, kept lines and required review
+command. Never take publication approval as merge consent. Keep
 companion paths, private spec IDs and review records out of both public
 fields. Prepare one exact saved review entry plus its approved decisions
 or start with committed bookkeeping. Keep other changes separate.

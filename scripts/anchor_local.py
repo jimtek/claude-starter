@@ -592,7 +592,10 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         checked_heads(pair, heads)
         info = dict(feature=feature, mode="local", pin=active.pin, heads=heads.copy(),
                     workflow=str(workflow), round=verifier.next_round(base))
-        if preflight(dict(info, heads=heads.copy())) != heads:
+        ready = preflight(dict(info, heads=heads.copy()))
+        if isinstance(ready, dict) and ready.get("merged") is True:
+            return ready
+        if ready != heads:
             raise ValueError("merge or readiness check missing or changed, retry on current commits")
         checked_heads(pair, heads)
         checks = run_checks(*args, "review", default_branch=default_branch)
@@ -876,20 +879,68 @@ def exchange(event, **details):
     return message["result"]
 
 
-def merge_status(args, default_branch):
+def merge_status(args, default_branch, feature, *, for_pr=False, expected=None):
+    """A merge ends this attempt. Only a fresh review may cover the new revision."""
     import pr_candidate as verifier
     _, project, team = args
+    standalone = project.samefile(team)
     with verified_session(args, default_branch) as (active, env):
-        check = subprocess.run([sys.executable, "-IS", active.worker.with_name("merge_check.py"),
-                                "check", "--registered-roots", project, team, "--git-policy",
-                                active.git_policy, "--expected-head", verifier.head(team), "--base", default_branch],
-                               cwd=team, env=env, capture_output=True, text=True)
-        if check.returncode:
-            raise ValueError("restore base access and retry: " + check.stderr.strip())
-        result = json.loads(check.stdout)
-        if result["status"] != "clean":
-            raise ValueError("resolve merge conflicts and repeat /anchor review: " + check.stdout)
-        return result
+        head = verifier.head(team)
+        if expected is not None and expected != head:
+            raise ValueError("review revision changed before merge check")
+
+        def invoke_merge(session, action, *options):
+            process = subprocess.run(
+                [sys.executable, "-IS", active.worker.with_name("merge_check.py"),
+                 action, "--registered-roots", project, team, "--git-policy", active.git_policy,
+                 "--expected-head", head, *options], cwd=team, env=session, capture_output=True, text=True)
+            if process.returncode:
+                raise ValueError(process.stderr.strip() or "merge check failed")
+            return json.loads(process.stdout)
+
+        options = ["--base", default_branch]
+        if standalone:
+            options.append("--current-work")
+        result = invoke_merge(env, "check", *options)
+        if result["status"] == "clean":
+            return result
+        if not standalone or result["status"] != "current-work" or result["paths"] != ["CLAUDE.md"]:
+            raise ValueError("resolve merge conflicts and repeat /anchor review: " + json.dumps(result))
+
+        pair, heads = (project, team), [head, head]
+        checked_heads(pair, heads)
+        ref = verifier.git(team, "symbolic-ref", "HEAD").decode().strip()
+        branch = ref.removeprefix("refs/heads/")
+        if branch == ref or branch in ("main", "master", default_branch):
+            raise ValueError("require a non-default feature branch")
+        base = result["base_sha"]
+        next_line = "/anchor review" if for_pr else None
+        grant = dict(repository=str(team), branch=branch, heads=heads,
+                     tree=verifier.git(team, "rev-parse", "HEAD^{tree}").decode().strip(),
+                     argv=["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base])
+        if exchange("merge", branch=branch, head=head, base=default_branch, base_sha=base,
+                    paths=result["paths"], next_line=next_line) is not True:
+            raise ValueError("merge declined, resolve the conflict before review or CI")
+        checked_heads(pair, heads)
+        if invoke_merge(env, "check", *options) != result:
+            raise ValueError("merge inputs changed, request fresh approval")
+        with verified_session(args, default_branch, approval=grant, next_line=next_line) as (current, session):
+            if active != current:
+                raise ValueError("installation changed before merge")
+            checked_heads(pair, heads)
+            merged = invoke_merge(session, "merge", "--base-sha", base,
+                                  *(["--next", next_line] if next_line else []))
+        revision = merged["merge_sha"]
+        if not merged["merged"] or verifier.head(team) != revision:
+            raise ValueError("inspect the changed merge result before review")
+        try:
+            checks = run_checks(*args, "merge", default_branch=default_branch)
+            if checks != dict(project_commit=revision, code_commit=revision):
+                raise ValueError("isolated merge revisions changed")
+            checked_heads(pair, [revision, revision])
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise ValueError(f"merge {revision} kept {merged['kept']}, checks failed: {error}") from error
+        return dict(merged, checks=checks, next="/anchor review " + feature)
 
 
 def local_profile(profile, pair):
@@ -988,14 +1039,18 @@ def command_line():
         raise ValueError("supply the spec folder")
 
     def preflight(request):
-        merge = merge_status(args, opts.base)
+        merge = merge_status(args, opts.base, opts.feature, expected=request["heads"][1])
+        if merge.get("merged"):
+            return merge
         return exchange("preflight", request=request, merge=merge)
 
     if opts.action == "review":
         return local_review(*args, opts.feature, default_branch=opts.base, preflight=preflight,
                             recover=lambda offer: exchange("recovery", **offer),
                             dispatch=lambda request: exchange("dispatch", request=request))
-    merge = merge_status(args, opts.base)
+    merge = merge_status(args, opts.base, opts.feature, for_pr=True)
+    if merge.get("merged"):
+        return merge
     content = exchange("draft", merge=merge)
 
     def submit(route, previous, title, body, revision):

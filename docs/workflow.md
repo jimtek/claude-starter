@@ -288,6 +288,15 @@ Use a private pipe, never a candidate file or a worker log. The last
 object has no event and is the result. On a failed command show the
 refusal and retry the same action after restoring the prerequisite.
 
+- Before local review or PR, handle a `merge` event only for a standalone
+  conflict confined to Current work. Show the branch, head, base name,
+  base hash, affected paths and any proposed Next line. Ask for this merge
+  alone. Return true only on explicit consent. The controller rechecks
+  the inputs and uses protected Git and isolated hooks. Preserve local
+  work and stop on refusal, a changed input or any other conflict.
+  A `merged` result ends this attempt. Show the merge hash, kept lines
+  and isolated check results. Wait for the user to request the returned
+  review command. Never reuse approval or publish from this result.
 - For `preflight` verify the clean merge result and readiness. If readiness
   is due, invoke the same controller with `readiness` and the same roots
   and base. Match both IDs. Return the ordered heads only on success.

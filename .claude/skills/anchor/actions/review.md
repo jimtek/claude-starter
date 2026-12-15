@@ -25,6 +25,11 @@ history for a fresh full review. Return true only for that explicit choice.
 On refusal keep the file unchanged. Retry `/anchor review <spec folder>`
 after interruption. Never reuse orphaned text or decisions as evidence.
 
+If the installed command sends `merge`, follow “Local final reviews”
+in the installed workflow. Obtain separate consent for the displayed
+standalone Current work merge. On a merged result report the kept lines,
+revision and checks. Stop before dispatch and show the next review command.
+
 1. In `preflight`, use the private workflow and merge helper in the request.
    Follow the merge and readiness steps below using the installed Git
    session. After any merge or evidence commit start over at the new

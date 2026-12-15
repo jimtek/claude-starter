@@ -177,6 +177,11 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   The host supplies the trusted workflow and full pin. If either the pin or
   worker is unavailable, restore it and retry `/anchor review <spec folder>`.
   No clean review is saved. Interim reviews cannot authorize publication.
+- **Current work conflicts.** A standalone review or PR can offer to merge
+  the displayed base when only Current work conflicts. This needs separate
+  consent and clean inputs. After the isolated checks, request
+  `/anchor review <spec folder>` for the merged revision. Resolve other
+  conflicts yourself, including all conflicts in a companion's team repo.
 - **Local final reviews** are the default on new unrestricted installations.
   Setup, adoption and upgrade install the independent controller. Check
   its status for the mode and pin. The fresh reviewer sees disposable

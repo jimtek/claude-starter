@@ -306,7 +306,10 @@ refusal and retry the same action after restoring the prerequisite.
   and rerun. Never delete an entry or carry over decisions automatically.
 - For an eligible finding run `decide` with the same roots and base, sending
   a JSON array containing the returned key, finding ID and user reason.
-  Answer `decision` with true only for that explicit decision.
+  Show the matched original, ID and reason. Answer `decision` with true
+  only for that explicit decision. Retry the same command to complete a
+  saved decision without a second prompt. Resolve a conflicting save
+  before proceeding. Restricted projects use authenticated events.
 - For `draft` return public title and body after reviewing the changes.
   Handle `lookup`, `approve` and `submit` exactly as in pr.md. Return
   true for the displayed proposal only after explicit approval. Return
@@ -680,7 +683,7 @@ rules override the other files. What each command writes:
 | `/anchor spec-feature` | spec and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor plan-feature` | plan, tasks and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |
-| `/anchor spec-review` | append the dated review entry and findings, including final `Scope:`, any `Previous:` link and resolution lines to `tasks.md`, uncommitted, and confirm the round and location | authenticate reports and decisions, use protected Git and isolated checks on committed snapshots for final review |
+| `/anchor spec-review` | append the dated review entry and findings, including final `Scope:`, any `Previous:` link and resolution lines to `tasks.md`, uncommitted, and confirm the round and location | verify reports and decisions in the registered mode, use protected Git and isolated checks on committed snapshots for final review |
 | `/anchor open-pr` | commit the approved review entry, resolutions, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify each commit and mode-specific record with protected Git and isolated checks, recheck the pin, both heads and review evidence, then publish the verified feature branch; return to the paused branch after consent |
 | `/anchor handoff` | `docs/handoff.md` | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |

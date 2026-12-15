@@ -388,7 +388,7 @@ class LocalEvidence:
             self.persist(key, record)
         return key
 
-    def decide(self, key, finding, reason):
+    def decide(self, key, finding, reason, *, confirm=None):
         """Only the trusted interaction may call this after an explicit decision."""
         from pr_candidate import FINDING, SCOPE
         prior = self.path(key).read_bytes()
@@ -406,6 +406,11 @@ class LocalEvidence:
             return
         if any(int(old[1:]) > int(finding[1:]) for old in decisions):
             raise ValueError("record decisions in finding order")
+        if confirm is not None:
+            self.save(key, record["heads"], require_complete=True)
+            if confirm(record) is not True:
+                raise ValueError("explicit finding decision required")
+            self.save(key, record["heads"], require_complete=True)
         decisions[finding] = reason
         self.persist(key, record, prior)
 
@@ -423,7 +428,7 @@ class LocalEvidence:
         if self.lines(record) != [line for line in lines if not re.fullmatch(r"- Evidence T[1-9]\d*: \S.*", line)]:
             raise ValueError("review decisions differ from the saved original")
 
-    def save(self, key, heads):
+    def save(self, key, heads, *, require_complete=False):
         from pr_candidate import split_reviews
         record = self.original(key)
         if list(heads) != record["heads"]:
@@ -453,6 +458,8 @@ class LocalEvidence:
             raise ValueError(f"conflicting history in {path} at byte {offset}, preserve it and inspect")
         if self.original(key) != record:
             raise ValueError("private evidence changed during recovery")
+        if saved != expected and require_complete:
+            raise ValueError("finish saving the original review before deciding")
         if saved != expected:
             atomic_save(path, expected, saved)
         if path.read_bytes() != expected or expected.count(record["entry"].encode()) != 1:
@@ -968,9 +975,14 @@ def command_line():
         record = evidence.original(key)
         with verified_session(args, opts.base):
             checked_heads(args[1:], record["heads"], record["feature"] + "/tasks.md")
-            if exchange("decision", record=record, finding=finding, reason=reason) is not True:
-                raise ValueError("explicit finding decision required")
-            evidence.decide(key, finding, reason)
+            def confirm(original):
+                if original != record:
+                    raise ValueError("review changed before decision")
+                answer = exchange("decision", record=original, finding=finding, reason=reason)
+                checked_heads(args[1:], record["heads"], record["feature"] + "/tasks.md")
+                return answer
+
+            evidence.decide(key, finding, reason, confirm=confirm)
             return save_response(evidence, key, record["heads"])
     if not opts.feature:
         raise ValueError("supply the spec folder")

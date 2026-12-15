@@ -75,6 +75,11 @@ Examples:
     /anchor plan-feature export drops the last row when a name has a comma
     /anchor plan-feature 001-export-invoices AC2: one empty row produces two records
 
+For an eligible final finding, check the registered mode. Local planning
+uses the installed `decide` command with the original key, finding ID and
+your reason. Restricted projects require authenticated decisions. Neither
+mode permits accepting a blocker.
+
 For a review finding, `chart` rereads `spec.md`, `plan.md` and `tasks.md`,
 matches the saved dated entry and ID (completing an unfinished trailing save
 from the verified report first if needed), and links the fix task to the round,

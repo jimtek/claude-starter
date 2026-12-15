@@ -100,9 +100,10 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
                         self.assertIn("merge was aborted", result.stderr)
                         self.assertEqual(git(repo, "status", "--porcelain"), "")
                     else:
-                        self.assertTrue((repo / ".git/MERGE_HEAD").exists(), result.stderr)
+                        self.assertEqual((repo / ".git/MERGE_HEAD").exists(), scenario == "merge", result.stderr)
                         self.assertEqual(git(repo, "show", ":other"), "preserve")
-                        git(repo, "merge", "--abort")
+                        if scenario == "merge":
+                            git(repo, "merge", "--abort")
 
     def test_protected_branch_identity(self):
         self.check_commit_identity("tag")

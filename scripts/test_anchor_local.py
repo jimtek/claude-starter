@@ -7,6 +7,37 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def test_registration_refuses_substituted_home(self):
+        # AC1, AC2. Switch the requested home immediately before its first open.
+        import os
+        from unittest.mock import patch
+        original = os.open
+        for team in (self.project, self.team):
+            for populated in (False, True):
+                with self.subTest(layout=team.name, populated=populated):
+                    parent = self.root / (team.name + str(populated))
+                    parent.mkdir()
+                    home, replacement = parent / "private", parent / "existing"
+                    replacement.mkdir(mode=0o700)
+                    if populated:
+                        (replacement / "keep").write_bytes(b"unchanged")
+                    before = replacement.stat()
+                    def substitute(name, *args, **kwargs):
+                        if name == home.name and home.is_dir() and replacement.exists():
+                            home.rename(parent / "original")
+                            replacement.rename(home)
+                        return original(name, *args, **kwargs)
+                    with patch.object(os, "open", substitute), self.assertRaises((ValueError, OSError)):
+                        local.register(home, self.project, team)
+                    self.assertTrue(os.path.samestat(before, home.stat()))
+                    self.assertEqual(home.stat().st_mode, before.st_mode)
+                    self.assertEqual(sorted(p.name for p in home.iterdir()), ["keep"] if populated else [])
+                    if populated:
+                        self.assertEqual((home / "keep").read_bytes(), b"unchanged")
+                    home.rename(replacement)
+                    local.register(home, self.project, team)
+                    self.assertEqual(local.policy(home, self.project, team), "local")
+
     def test_push_requires_approved_remote_head(self):
         # AC2, AC4. Change the bare ref after the last check, at Git invocation.
         import os, shlex, shutil, subprocess

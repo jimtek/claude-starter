@@ -1,6 +1,7 @@
 """Prepare clean checkouts and verify a reviewed candidate. Never publishes."""
 import argparse
 from dataclasses import dataclass
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -31,9 +32,14 @@ def criterion_ids(text):
 
 
 GIT = "git"
+SESSION = ContextVar("protected_git", default=None)
 
 
 def git(repo, *args):
+    protected = SESSION.get()
+    if protected:
+        policy, env = protected
+        return subprocess.check_output([policy, "-C", repo, *args], env=env)
     return subprocess.check_output([GIT, "-C", repo, *args])
 
 
@@ -359,7 +365,7 @@ class Evidence:
                 raise ValueError(f"entry {position}: verify the user decision for {finding} before retrying")
 
 
-def final_review(project, team, feature, tasks, evidence=None, *, sources_only=False):
+def final_review(project, team, feature, tasks, evidence=None, *, sources_only=False, pending=None):
     _, lines, _ = split_reviews(tasks)
     finals = []
     for start, stop, record in review_entries(lines):
@@ -381,7 +387,10 @@ def final_review(project, team, feature, tasks, evidence=None, *, sources_only=F
         if review_mode(record) != getattr(evidence, "mode", "authenticated"):
             raise ValueError("review mode changed, require a fresh full review in the selected mode")
         kind, number, code, companion, _ = record.groups()
-        if evidence:
+        if pending is not None and start == last:
+            if review_mode(record) != "local" or pending.splitlines() != lines[start:stop]:
+                raise ValueError("pending review mismatch")
+        elif evidence:
             evidence.check(feature, index + 1, lines[start:stop])
         if sources_only:
             if kind != "focused review":
@@ -403,7 +412,7 @@ def final_review(project, team, feature, tasks, evidence=None, *, sources_only=F
             # A task naming just the round and ID cannot distinguish these entries.
             successor_tasks = ""
         link, covered, findings, resolutions = check_entry(
-            record, lines[start:stop], start == last, defined, successor_tasks, index + 1)
+            record, lines[start:stop], start == last and pending is None, defined, successor_tasks, index + 1)
         # Walking backwards, every ID omitted by the next focused review
         # must already exist here. Check this even at a legacy full base.
         missing = inherited - defined
@@ -442,7 +451,8 @@ def final_review(project, team, feature, tasks, evidence=None, *, sources_only=F
             if saved != lines[:position]:
                 raise ValueError("review evidence changed between rounds")
         check_history(project, path, before, after, lines[:previous_start], lines[:start])
-    return candidate[3], candidate[4], lines[last:]
+    if pending is None:
+        return candidate[3], candidate[4], lines[last:]
 
 
 def check_delta(repo, reviewed, feature=None, additions=None):

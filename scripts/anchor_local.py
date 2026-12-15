@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -421,5 +422,131 @@ class LocalEvidence:
         return record["round"], path
 
 
+@contextmanager
+def verified_session(args, branch, **options):
+    import pr_candidate as verifier
+    with git_session(*args, default_branch=branch, **options) as (active, env):
+        token = verifier.SESSION.set((active.git_policy, env))
+        try:
+            yield active, env
+        finally:
+            verifier.SESSION.reset(token)
+
+
+def invoke(active, env, project, team, *cmd):
+    run = subprocess.run([sys.executable, "-IS", active.launcher, "--registered-roots",
+                          project, team, "--host-git", active.git_policy, *cmd],
+                         cwd=project, env=env, capture_output=True, text=True)
+    if run.returncode:
+        raise ValueError("protected operation failed: " + run.stderr.strip())
+    return run.stdout.strip()
+
+
+def committed_inputs(project, team, feature):
+    import pr_candidate as verifier
+    if not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", feature):
+        raise ValueError("expected specs/NNN-name")
+    heads = [verifier.head(root) for root in (project, team)]
+    contents = {}
+    for name in ("spec", "plan", "tasks"):
+        path = f"{feature}/{name}.md"
+        if not verifier.git(project, "ls-tree", heads[0], "--", path).startswith(b"100644 blob "):
+            raise ValueError("missing regular feature file: " + path)
+        contents[name] = verifier.git(project, "show", heads[0] + ":" + path).decode()
+        if re.findall(r"(?m)^Status: (.*)$", contents[name]) != ["approved"]:
+            raise ValueError("approve the " + name + " before review")
+    tasks = [section for section in re.split(r"(?m)^## ", contents["tasks"]) if re.match(r"T\d+:", section)]
+    if not tasks or any(re.findall(r"(?m)^- Done: (.*)$", task) != ["yes"] for task in tasks):
+        raise ValueError("complete all tasks before final review")
+    return heads, contents
+
+
+def checked_heads(pair, heads, allowed=None):
+    import pr_candidate as verifier
+    for name, root, expected in zip(("project", "code"), pair, heads):
+        if verifier.head(root) != expected:
+            raise ValueError(f"{name} revision changed, request a fresh review")
+        status = verifier.git(root, "status", "--porcelain", "-z", "--untracked-files=all")
+        if status and not (allowed and root.samefile(pair[0]) and status == b" M " + allowed.encode() + b"\0"):
+            raise ValueError(f"{name} working files changed, inspect the checkout")
+
+
 def local_review(home, project, team, feature, *, default_branch, preflight, dispatch):
-    raise NotImplementedError
+    """Only the independent host supplies the preflight and fresh reviewer adapters."""
+    import pr_candidate as verifier
+    args = home, project, team
+    evidence = LocalEvidence(*args)
+    pair = tuple(map(Path, roots(*args)))
+    with verified_session(args, default_branch) as (active, env):
+        session = Path(env["ANCHOR_SESSION"])
+        workflow = session / "workflow"
+        invoke(active, env, *pair, "pinned", "--source", active.source, "--pin", active.pin,
+               "prepare", workflow)
+        heads, contents = committed_inputs(*pair, feature)
+        base = contents["tasks"]
+        pending = []
+        for path in evidence.directory.iterdir():
+            if re.fullmatch("[0-9a-f]{64}", path.name):
+                try:
+                    saved = evidence.original(path.name)
+                except ValueError:
+                    continue
+                if saved["feature"] == feature and saved["heads"] == heads and saved["base"] == base:
+                    pending.append(path.name)
+        if len(pending) > 1:
+            raise ValueError("conflicting originals, inspect saved responses")
+        if pending:
+            checked_heads(pair, heads, feature + "/tasks.md")
+            return save_response(evidence, pending[0], heads)
+        if not callable(dispatch) or not callable(preflight):
+            raise ValueError("restore the independent reviewer and preflight before retrying")
+        checked_heads(pair, heads)
+        info = dict(feature=feature, mode="local", pin=active.pin, heads=heads.copy(),
+                    workflow=str(workflow), round=verifier.next_round(base))
+        if preflight(dict(info, heads=heads.copy())) != heads:
+            raise ValueError("merge or readiness check missing or changed, retry on current commits")
+        checked_heads(pair, heads)
+        checks = run_checks(*args, "review", default_branch=default_branch)
+        if checks != dict(project_commit=heads[0], code_commit=heads[1]):
+            raise ValueError("isolated review inputs changed")
+        data = json.loads(invoke(active, env, *pair, "snapshot", session / "copies" / "candidate"))
+        copies = Path(data["project"]), Path(data["code"])
+        checked_heads(copies, heads)
+        scope = "full"
+        header = re.split(r"(?m)^##+[ \t]", contents["spec"], maxsplit=1)[0]
+        if header.splitlines().count("Brief path: Accelerated") == 1:
+            try:
+                verifier.final_review(*copies, feature, base, evidence, sources_only=True)
+                scope = "focused eligible"
+            except ValueError:
+                pass
+        run_id = secrets.token_hex(24)
+        reply = dispatch(dict(info, run_id=run_id, scope=scope, checks=heads.copy(),
+                              skill=str(workflow / ".claude/skills/spec-review/SKILL.md"),
+                              project=data["project"], code=data["code"]))
+        if not isinstance(reply, dict) or reply.get("run_id") != run_id:
+            raise ValueError("missing or stale independent response")
+        entry, response = reply.get("entry"), reply.get("response")
+        if not isinstance(entry, str) or not isinstance(response, str) or not entry.strip():
+            raise ValueError("missing review entry or response")
+        if scope == "full" and ", local full review," not in entry.splitlines()[0]:
+            raise ValueError("require a fresh full review")
+        checked_heads(copies, heads)
+        checked_heads(pair, heads)
+        _, _, tail = verifier.split_reviews(base)
+        position = len(base) - len(tail)
+        proposed = base[:position] + "\n" + entry + "\n" + base[position:]
+        verifier.final_review(*copies, feature, proposed, evidence, pending=entry)
+        if installation(*args) != active:
+            raise ValueError("installed controls changed during review")
+        checked_heads(pair, heads)
+        key = evidence.capture(feature, heads, base, response, entry)
+        checked_heads(pair, heads)
+        return save_response(evidence, key, heads)
+
+
+def save_response(evidence, key, heads):
+    record = evidence.original(key)
+    number, path = evidence.save(key, heads)
+    return dict(mode="local", round=number, path=str(path), heads=heads,
+                response=record["response"], key=key)

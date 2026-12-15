@@ -1,4 +1,38 @@
-For final work, start with “Trusted final review and PR verification” in
+For a final review, use the independently installed controller to read the
+registered policy before consulting the candidate. Stop on a missing
+registration or control. Never switch modes after a failure.
+
+## Local final review
+
+Use the installed `anchor_local.local_review` with the registered roots,
+feature and default branch. The application supplies these two callbacks.
+Keep the controller running until it returns the saved result.
+
+1. In `preflight`, use the private workflow and merge helper in the request.
+   Follow the merge and readiness steps below using the installed Git
+   session. After any merge or evidence commit start over at the new
+   revisions. Run missing readiness checks and post-merge checks through
+   `run_checks`. Return the requested heads only after both checks are
+   satisfied. On failure stop and describe the retry.
+2. In `dispatch`, start a fresh reviewer using the application selection
+   below. Give it only the prepared reviewer skill, trusted workflow and
+   diagrams, disposable roots, feature, scope, round, heads and checked
+   revisions. Do not share the implementation conversation. The controller
+   has run the isolated suite. Require the complete report with the labeled
+   dated entry. Resolve any scope questions with the user before returning
+   the exact response, entry and this request's run ID to the controller.
+   Never construct a response yourself or substitute a different reviewer.
+
+Show the returned response unchanged, mode, checked revisions, saved round
+and location under Reviews. The controller captures the original and saves
+the entry once. On a failed save retain the original and retry the same
+command. On a conflict preserve history and inspect the difference. Never
+treat local records as authenticated events. A clean review authorizes no
+publication. Stop here for local mode.
+
+## Authenticated final review
+
+For authenticated final work, start with “Trusted final review and PR verification” in
 the host's trusted docs/workflow.md. Require `pinned prepare` before
 resolving the folder or reading candidate instructions. Continue only
 from the prepared action. Use the protected invocation of `pinned` and the host Git policy for

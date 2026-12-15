@@ -13,7 +13,18 @@ commit anything.
 
 Spec folder: $ARGUMENTS (if blank, use "Spec:" in CLAUDE.md).
 
-For a clean final review, use the prepared skill and diagram rules from
+For a local final request use only the independent installation's prepared
+instructions and the disposable roots. Check the supplied isolated results
+against both requested revisions. Require a fresh full review if the request
+says full. Otherwise apply Final review scope below. The local controller
+checks private originals and runs the suite. Do not require authenticated
+records or repeat checks on the host. Stop on missing or mismatched proof.
+Label the report local and use `local full review` or `local focused review`
+in place of the corresponding final header in the examples. Include the mode,
+affected criteria, tested revisions and observed checks. Return the entire
+report and entry to the caller without writing files.
+
+For an authenticated clean final review, use the prepared skill and diagram rules from
 the trusted host. Read candidate evidence only in the supplied temporary
 project and code roots. Check both full hashes. From the snapshot project
 request `pinned isolated-checks review` through the trusted host invocation

@@ -165,3 +165,7 @@ def installation(home, project, team):
         return validate_installation(home / release, pin)
     except (ValueError, TypeError, OSError) as error:
         raise ValueError("restore the approved installation and retry") from error
+
+
+def git_session(home, project, team, *, default_branch, approval=None):
+    raise NotImplementedError

@@ -61,6 +61,29 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc
 
+    def test_mixed_registration_workflow(self):
+        # AC1, AC2: preserve distinct spellings of a shared parent.
+        import anchor_local
+        from unittest.mock import patch
+
+        original = self.root
+        alias = original.with_name(original.name.upper())
+        if not alias.exists():
+            alias.symlink_to(original, target_is_directory=True)
+            self.addCleanup(alias.unlink)
+        self.assertTrue(alias.samefile(original))
+        self.root = alias  # The fixture creates the code checkout through this path.
+        record = self.record
+
+        def register_pair(**kwargs):
+            args = original.resolve() / "private", self.repo, alias / "team"
+            anchor_local.register(*args)
+            self.assertEqual(anchor_local.policy(*args), "local")
+            return record(**kwargs)
+
+        with patch.object(self, "record", register_pair):
+            self.snapshot_workflow(True)
+
     def test_companion_snapshot_workflow(self):
         self.snapshot_workflow(True)
 

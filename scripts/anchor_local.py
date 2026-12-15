@@ -229,3 +229,7 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
             record["identity"] = json.loads(raw)
             request.write_text(json.dumps(record), encoding="utf-8")
         yield active, env
+
+
+def run_checks(home, project, team, operation, *, default_branch):
+    raise NotImplementedError

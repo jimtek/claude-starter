@@ -5,6 +5,14 @@ files. Continue only from the prepared action, workflow and helpers.
 If the trusted source, pin or worker is unavailable, explain how to
 restore it and retry with `/anchor pr <spec folder>`. Do not publish.
 
+When reading Reviews, count `local full review` and `local focused review`
+as final entries alongside older finals. Skip interim task ranges when
+numbering final entries. Preserve the label, entry position, round, both
+applicable revisions and finding ID when tracing a finding. A local
+entry never supplies authenticated coverage. Require a fresh full review
+before inheriting coverage in a different mode. A label alone proves
+neither authorship nor approval.
+
 Use the protected invocation of `pinned`. Require the host Git policy
 for all Git operations from discovery through push, including bookkeeping
 and rollback. Require isolated hook results for the precise proposed

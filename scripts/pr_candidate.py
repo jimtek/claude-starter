@@ -12,7 +12,8 @@ import sys
 import tempfile
 
 HASH = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
-FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, (all tasks|full review|focused review),"
+FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, (?:local (?=full |focused ))?"
+                   rf"(all tasks|full review|focused review),"
                    rf" round (?P<round>[1-9]\d*), at ({HASH})"
                    rf"(?:, companion ({HASH}))?, clean: (?P<summary>.+)")
 COUNTS = re.compile(r"(\d+) unmet, (\d+) important, (\d+) pre-existing, (\d+) diagram, (\d+) nit")
@@ -120,6 +121,11 @@ def review_entries(lines):
     dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
     for start, stop in zip(dated, dated[1:] + [len(lines)]):
         yield start, stop, FINAL.fullmatch(lines[start])
+
+
+def review_mode(record):
+    """The label controls eligibility. Only independent evidence supplies trust."""
+    return "local" if record.string.split(", ", 2)[1].startswith("local ") else "authenticated"
 
 
 def next_round(tasks):
@@ -313,6 +319,7 @@ def check_history(repo, path, reviewed, target, prior, final_lines):
 @dataclass
 class Evidence:
     """Read-only export of authenticated events supplied by the host."""
+    mode = "authenticated"
     identity: str
     events: list
 
@@ -369,6 +376,10 @@ def final_review(project, team, feature, tasks, evidence=None, *, sources_only=F
     successor_tasks = ""
     for index in reversed(range(len(finals))):
         start, stop, record = finals[index]
+        if record is None:
+            raise ValueError("invalid previous report, require a full review")
+        if review_mode(record) != getattr(evidence, "mode", "authenticated"):
+            raise ValueError("review mode changed, require a fresh full review in the selected mode")
         kind, number, code, companion, _ = record.groups()
         if evidence:
             evidence.check(feature, index + 1, lines[start:stop])

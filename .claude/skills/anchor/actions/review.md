@@ -7,6 +7,14 @@ Check the independent pin, policy, evidence source and worker on each
 attempt. If any is unavailable, stop, explain how to restore it and
 retry with `/anchor review <spec folder>`.
 
+When reading Reviews, count `local full review` and `local focused review`
+as final entries alongside older finals. Skip interim task ranges when
+numbering final entries. Preserve the label, entry position, round, both
+applicable revisions and finding ID when tracing a finding. A local
+entry never supplies authenticated coverage. Require a fresh full review
+before inheriting coverage in a different mode. A label alone proves
+neither authorship nor approval.
+
 Resolve the requested feature folder, or use "Spec:" in CLAUDE.md. For an
 interim review, pass the folder to the project's spec-review skill as
 usual. Only this outer action saves the review result.

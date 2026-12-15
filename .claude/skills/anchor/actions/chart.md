@@ -1,3 +1,11 @@
+When reading Reviews, count `local full review` and `local focused review`
+as final entries alongside older finals. Skip interim task ranges when
+numbering final entries. Preserve the label, entry position, round, both
+applicable revisions and finding ID when tracing a finding. A local
+entry never supplies authenticated coverage. Require a fresh full review
+before inheriting coverage in a different mode. A label alone proves
+neither authorship nor approval.
+
 Accept an existing `NNN-name` feature folder as the first word, with or
 without the `specs/` prefix. Match a direct child of `specs/` containing
 `spec.md`. For merged work, also check the default branch if the folder is

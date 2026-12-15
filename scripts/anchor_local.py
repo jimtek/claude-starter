@@ -817,6 +817,46 @@ def verify_local(home, project, team, feature, *, default_branch):
             raise ValueError("cannot establish reviewed ancestry, request a fresh full review") from error
 
 
+def mentions_companion_feature(project, revision, public):
+    """Check copied names, headings and subjects against the reviewed companion."""
+    import pr_candidate as verifier
+
+    candidates = set(re.findall(r"(?<!\d)[0-9]{3}(?!\d)", public))
+    if not candidates:
+        return False
+    paths = verifier.git(project, "ls-tree", "-d", "-z", "--name-only", revision + ":specs")
+    folders = [name for name in os.fsdecode(paths).split("\0")
+               if name[:3] in candidates and re.fullmatch(r"[0-9]{3}-[a-z0-9-]+", name)]
+    if not folders:
+        return False
+    headings = set(re.findall(r"(?<![\w#])(?<!http )(?<!issue )(\d{3}):(?=[ \t]+\S)", public))
+    if any(name in public or name[:3] in headings for name in folders):
+        return True
+
+    # Compare the words of actual records so punctuation and wrapping don't matter.
+    def words(text):
+        return " " + " ".join(re.findall(r"\w+", text.casefold())) + " "
+
+    draft = words(public)
+    files = verifier.git(project, "ls-tree", "-r", "-z", "--name-only", revision, "--",
+                         *("specs/" + name + "/spec.md" for name in folders))
+    for path in os.fsdecode(files).split("\0"):
+        if path:
+            spec = verifier.git(project, "cat-file", "blob", revision + ":" + path).decode()
+            heading = words(spec.lstrip().partition("\n")[0])
+            if path.split("/")[1][:3] in heading.split() and heading in draft:
+                return True
+
+    numbers = {name[:3] for name in folders}
+    subjects = verifier.git(project, "log", "-z", "--format=%s", "--extended-regexp",
+                            "--grep=" + "|".join(sorted(numbers)), revision, "--")
+    for subject in os.fsdecode(subjects).split("\0"):
+        phrase = words(subject)
+        if phrase in draft and len(phrase.split()) > 1 and numbers.intersection(phrase.split()):
+            return True
+    return False
+
+
 def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit,
                   existing=None):
     """The installed host owns all three callbacks. Only the public fields reach the service."""
@@ -854,16 +894,8 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             history = re.findall(r", companion ([a-f0-9]{40,64})", contents["tasks"])
             private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
                        heads[0][:7], *(value[:7] for value in history)]
-            # Match names and numbered headings against committed features, not arbitrary counts.
-            mentioned = set(re.findall(r"(?<!\d)\d{3}-[a-z0-9-]+", public))
-            headings = set(re.findall(r"(?<![\w#])(?<!http )(?<!issue )(\d{3}):(?=[ \t]+\S)", public))
-            if mentioned or headings:
-                folders = verifier.git(project, "ls-tree", "-d", "-z", "--name-only", heads[0] + ":specs")
-                names_in_specs = os.fsdecode(folders).split("\0")
-                numbers = {name[:3] for name in names_in_specs if re.fullmatch(r"\d{3}-[a-z0-9-]+", name)}
-                if mentioned.intersection(names_in_specs) or headings.intersection(numbers):
-                    raise ValueError("remove private companion references")
             if (any(value.casefold() in public for value in private)
+                    or mentions_companion_feature(project, heads[0], public)
                     or re.search(r"(?<!\d)\d{3}[ \t-]+(?:ac|t)\d+", public)
                     or re.search(r"\bspecs?/\d{3}-|\bspec[ \t-]+\d{3}\b"
                                  r"|, companion [a-f0-9]{7,}|, local (full|focused) review,", public)):

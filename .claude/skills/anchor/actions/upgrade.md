@@ -64,6 +64,20 @@ rules throughout, including when reading instructions from the incoming version.
    `/anchor help` in a fresh session at the candidate. A failed or pending
    check leaves the installed baseline at its previous value. Verify the
    tested tree still matches the approved tree, with no unapproved edits.
+Follow “Local final reviews” in docs/workflow.md as part of this action.
+Preserve project checks and both Codex links. Include independent controls,
+worker image and policy in the approved scope. Test the approved distribution
+with disposable roots before installation. After the approved local change
+run the private controller's `upgrade` installation step and verify `status`
+before reporting success, including on a resumed action. Reuse existing
+registrations. Keep explicit authentication requirements. Stop on a missing
+existing registration or failed worker. Report mode, pin and retry command.
+
+Use the approved upstream pin and a separate clean source clone.
+For pre-registration installations use the migration rule in the guide.
+Include the controller test alongside all preserved runner commands.
+Never overwrite the previous policy or silently reset the runtime.
+
 7. Commit the verified tree in scratch with the starting commit as first
    parent. A companion merge also has the pinned target as second parent,
    so its next upgrade has real shared ancestry. Verify the commit's tree

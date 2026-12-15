@@ -165,7 +165,15 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   The host supplies the trusted workflow and full pin. If either the pin or
   worker is unavailable, restore it and retry `/anchor review <spec folder>`.
   No clean review is saved. Interim reviews stay unchanged.
-- **Report sources.** Follow “Authenticated review evidence” in docs/workflow.md.
+- **Local final reviews** are the default on new unrestricted installations.
+  Setup, adoption and upgrade install the independent controller. Check
+  its status for the mode and pin. The fresh reviewer sees disposable
+  copies. Match the tested code and companion commits in the report and
+  confirm the saved round in Reviews. No signing, macOS identity check
+  or authenticated reviewer record is needed in local mode. After a failed
+  save retry `/anchor review <spec folder>` on unchanged inputs. Preserve
+  conflicting history and require a fresh full review if the original is lost.
+- **Authenticated report sources.** For restricted installations follow “Authenticated review evidence” in docs/workflow.md.
   Verify earlier reports and decisions independently. Keep unverifiable
   reports as history and start a fresh full base. Renew only missing
   decisions for open non-blocking findings. Save authenticated events
@@ -307,10 +315,13 @@ Run the action again to update the same PR or check its current CI status.
     /anchor open-pr [spec folder]
 
 The host supplies the trusted source, full pin, isolated worker, Git
-policy and authenticated evidence. Check every commit against every
+policy and mode-specific evidence. Check every commit against every
 parent, including merged and reverted changes. Keep the team revision
 fixed in a companion. Recheck the destination and policy before push.
-Use “Trusted final review and PR verification” in docs/workflow.md.
+Use “Local final reviews” in docs/workflow.md for local mode. One explicit
+approval covers the displayed bookkeeping, recheck, push and PR write.
+It cannot accept findings or merge. Reconcile timeouts before retrying.
+For authenticated mode use “Trusted final review and PR verification”.
 A missing or incompatible pin or unavailable worker blocks publication.
 Restore the prerequisite and retry `/anchor pr <spec folder>`. Recheck the
 pin, heads and review evidence before pushing. Local verification alone

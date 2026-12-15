@@ -723,4 +723,192 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
 
 
 def configure(home, project, team, source, pin, *, operation, runtimes, mode=None, github=None):
-    raise NotImplementedError
+    """Run only from the approved distribution. The application supplies its runtime profile."""
+    args = home, project, team
+    pair = roots(*args)
+    if operation == "upgrade":
+        existing = policy(*args)
+        if mode is not None and mode != existing:
+            raise ValueError("upgrade cannot change the registered review mode")
+        mode = existing
+    elif operation in ("setup", "adopt", "migrate"):
+        if operation == "migrate" and mode is None:
+            raise ValueError("confirm the previous review policy before migration")
+        if operation != "migrate" and (operation == "setup") != (pair[0] == pair[1]):
+            raise ValueError("use setup for one root or adopt for a companion")
+        mode = mode or "local"
+    else:
+        raise ValueError("unknown installation action")
+
+    records = {}
+    if mode == "local":
+        if not isinstance(runtimes, list) or not runtimes:
+            raise ValueError("restore the approved worker profile and retry")
+        for runtime in runtimes:
+            if (not re.fullmatch("sha256:[a-f0-9]{64}", runtime["image"])
+                    or any(not Path(runtime[name]).is_absolute() or any(
+                        within(Path(runtime[name]), Path(root)) for root in pair)
+                           for name in ("docker", "socket"))):
+                raise ValueError("require independent Docker, socket and approved image ID")
+        records["runtimes.json"] = runtimes
+        if github:
+            cli = Path(github["gh"]).resolve(strict=True)
+            if (not cli.is_file() or not os.access(cli, os.X_OK)
+                    or any(within(cli, Path(root)) for root in pair)
+                    or not re.fullmatch(r"https://github[.]com/[\w.-]+/[\w.-]+", github["destination"])):
+                raise ValueError("require independent GitHub CLI and exact HTTPS repository")
+            records["github.json"] = dict(destination=github["destination"], gh=str(cli))
+    if operation != "upgrade":
+        register(*args, mode=mode)
+    for name, values in records.items():
+        path = home / name
+        if path.is_symlink():
+            raise ValueError("restore private installation files")
+        prior = path.read_bytes() if path.exists() else None
+        if prior is not None and json.loads(prior) != values:
+            raise ValueError("keep the approved runtime and destination during upgrade")
+        if prior is None:
+            atomic_save(path, json.dumps(values).encode())
+    install(*args, source, pin)
+    return status(*args)
+
+
+def status(home, project, team):
+    active = installation(home, project, team)
+    mode = policy(home, project, team)
+    return dict(mode=mode, pin=active.pin, controller=str(active.worker.with_name("anchor_local.py")),
+                next="/anchor review <spec folder>" if mode == "local" else "Use authenticated /anchor review")
+
+
+def exchange(event, **details):
+    """One request and response per line on the trusted application's private pipe."""
+    nonce = secrets.token_hex(16)
+    print(json.dumps(dict(event=event, nonce=nonce, details=details)), flush=True)
+    message = json.loads(sys.stdin.readline())
+    if message.get("nonce") != nonce:
+        raise ValueError("stale application response, restart the command")
+    return message["result"]
+
+
+def merge_status(args, default_branch):
+    import pr_candidate as verifier
+    _, project, team = args
+    with verified_session(args, default_branch) as (active, env):
+        check = subprocess.run([sys.executable, "-IS", active.worker.with_name("merge_check.py"),
+                                "check", "--registered-roots", project, team, "--git-policy",
+                                active.git_policy, "--expected-head", verifier.head(team), "--base", default_branch],
+                               cwd=team, env=env, capture_output=True, text=True)
+        if check.returncode:
+            raise ValueError("restore base access and retry: " + check.stderr.strip())
+        result = json.loads(check.stdout)
+        if result["status"] != "clean":
+            raise ValueError("resolve merge conflicts and repeat /anchor review: " + check.stdout)
+        return result
+
+
+def local_profile(profile):
+    """Resolve the approved local image and the active Docker context during setup."""
+    import shutil
+    if "image" in profile:
+        import anchor_worker
+        docker = shutil.which("docker")
+        if not docker:
+            raise ValueError("start an approved local Docker context before setup")
+        endpoint = subprocess.check_output(
+            [docker, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+            text=True, timeout=30).strip()
+        if not endpoint.startswith("unix:///"):
+            raise ValueError("select a local Unix socket Docker context")
+        runtime = dict(docker=str(Path(docker).resolve(strict=True)),
+                       socket=str(Path(endpoint[7:]).resolve(strict=True)), image=profile["image"],
+                       setup=profile.get("setup", []), readiness=profile.get("readiness", []))
+        with tempfile.TemporaryDirectory() as client:
+            anchor_worker.select_runtime([dict(runtime, client=client)])
+        profile["runtimes"] = [runtime]
+    if "destination" in profile:
+        gh = shutil.which("gh")
+        if not gh:
+            raise ValueError("install the trusted GitHub CLI before registering GitHub access")
+        profile["github"] = dict(destination=profile["destination"], gh=gh)
+    return profile
+
+
+def command_line():
+    import argparse
+    parser = argparse.ArgumentParser()
+    setup = ("setup", "adopt", "upgrade", "migrate")
+    parser.add_argument("action", choices=(*setup, "status", "review", "pr", "decide", "readiness"))
+    for root in ("home", "project", "team"):
+        parser.add_argument(root, type=Path)
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--pin")
+    parser.add_argument("--mode", choices=("local", "authenticated"))
+    parser.add_argument("--feature")
+    parser.add_argument("--base")
+    opts = parser.parse_args()
+    args = opts.home, opts.project.resolve(strict=True), opts.team.resolve(strict=True)
+    if opts.action in setup:
+        if not opts.source or not opts.pin:
+            raise ValueError("require an independent checkout and approved revision")
+        profile = json.loads(sys.stdin.readline())
+        selected = policy(*args) if opts.action == "upgrade" else opts.mode
+        if selected != "authenticated":
+            if opts.action == "upgrade" and not profile:
+                record = opts.home / "runtimes.json"
+                if record.is_symlink():
+                    raise ValueError("restore the private worker profile")
+                profile["runtimes"] = json.loads(record.read_bytes())
+            profile = local_profile(profile)
+        return configure(*args, opts.source, opts.pin, operation=opts.action, mode=opts.mode,
+                         runtimes=profile.get("runtimes", []), github=profile.get("github"))
+    info = status(*args)
+    if Path(info["controller"]) != Path(__file__).resolve():
+        raise ValueError("restart with the active installed controller")
+    if opts.action == "status":
+        return info
+    if info["mode"] != "local":
+        raise ValueError("authenticated policy required, use the protected host")
+    if not opts.base:
+        raise ValueError("supply the trusted default branch")
+    if opts.action == "readiness":
+        return run_checks(*args, "readiness", default_branch=opts.base)
+    if opts.action == "decide":
+        key, finding, reason = json.loads(sys.stdin.readline())
+        evidence = LocalEvidence(*args)
+        record = evidence.original(key)
+        with verified_session(args, opts.base):
+            checked_heads(args[1:], record["heads"], record["feature"] + "/tasks.md")
+            if exchange("decision", record=record, finding=finding, reason=reason) is not True:
+                raise ValueError("explicit finding decision required")
+            evidence.decide(key, finding, reason)
+            return save_response(evidence, key, record["heads"])
+    if not opts.feature:
+        raise ValueError("supply the spec folder")
+
+    def preflight(request):
+        merge = merge_status(args, opts.base)
+        return exchange("preflight", request=request, merge=merge)
+
+    if opts.action == "review":
+        return local_review(*args, opts.feature, default_branch=opts.base, preflight=preflight,
+                            dispatch=lambda request: exchange("dispatch", request=request))
+    merge = merge_status(args, opts.base)
+    content = exchange("draft", merge=merge)
+
+    def submit(route, previous, title, body, revision):
+        reply = exchange("submit", route=route, previous=previous, title=title, body=body, revision=revision)
+        if reply == "timeout":
+            raise TimeoutError
+
+    return publish_local(*args, opts.feature, default_branch=opts.base, title=content["title"],
+                         body=content["body"], approve=lambda scope: exchange("approve", scope=scope),
+                         lookup=lambda route: exchange("lookup", route=route), submit=submit)
+
+
+if __name__ == "__main__":
+    try:
+        if not (sys.flags.isolated and sys.flags.no_site):
+            raise ValueError("use python3 -IS with the trusted controller")
+        print(json.dumps(command_line()))
+    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        sys.exit(f"Anchor stopped: {error}. Restore controls and retry the same /anchor action.")

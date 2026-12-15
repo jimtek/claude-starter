@@ -1,3 +1,9 @@
+For a final request run the installed `status` command in “Local final
+reviews” in the trusted docs/workflow.md before candidate discovery.
+For local mode run the installed `review` command there. Handle its events
+using the local instructions below. Stop after the local result. For
+authenticated mode retain the protected path below.
+
 For a final review, use the independently installed controller to read the
 registered policy before consulting the candidate. Stop on a missing
 registration or control. Never switch modes after a failure.

@@ -12,7 +12,7 @@ local feature-stage handoffs. Setup, publication and release retain their own ap
 | `/anchor spec-feature <feature or folder>` | `specs/NNN-name/spec.md` (standard or Accelerated path) | feature spec |
 | `/anchor plan-feature` | `plan.md`, then `tasks.md` | each in turn |
 | `/anchor build-feature T1` (per task) | a diagram and failing tests, then code; or check proof on unchanged code | the diagram and tests, or proof |
-| `/anchor spec-review` | dated entry with findings for the interim task range or authenticated final review scope | final scope questions and non-blocking decisions |
+| `/anchor spec-review` | dated entry with findings for the interim task range or local or authenticated final review scope | final scope questions and non-blocking decisions |
 | `/anchor open-pr` | verified sources, coverage and commit history, PR and CI result | publication (never waives findings) |
 | `/anchor retro` (after merge) | `docs/lessons-learned.md` | each lesson |
 
@@ -214,7 +214,89 @@ behavior changes and claims that need more evidence. Use the suggested
 `/anchor diagnose` command to investigate an uncertain claim. Triage leaves
 the repositories and the review threads unchanged.
 
+### Local final reviews
+
+The application performs these steps during setup, adoption and upgrade.
+Use the independently approved starter checkout at the exact release pin.
+Never run installation or controller code from a feature checkout. Keep
+the private installation outside both repositories. Use one stable home
+per project, for example `~/.local/share/anchor/projects/acme`. Record this
+location in the application's private project settings. Resolve physical
+absolute paths. Use the project twice for standalone and the companion
+first for adoption. Keep this order on every invocation.
+
+1. Resolve the approved release in a separate clean clone, verify its full
+   commit and inspect changes to the controls. Keep the existing default
+   branch and HTTPS origin from the trusted setup decision. Verify the
+   release includes `scripts/anchor_local.py`, `anchor_git.py`,
+   `anchor_worker.py`, `pr_candidate.py`, `merge_check.py`, their tests,
+   the review and PR actions, reviewer skill, diagrams and workflow.
+   Compare both links in `.agents/skills` to their counterparts under
+   `.claude/skills`. Retain the controller test command and its exported
+   script directory alongside every existing project check.
+2. Resolve an approved local image with the project tools and dependencies,
+   Python 3.9+, Git 2.38+ and a POSIX shell. Use its full local image ID
+   from `docker image inspect --format '{{.Id}}' "$approved_image"`.
+   The application builds one private JSON line containing `image`, optional
+   `setup` and `readiness` arrays of argument lists, and for GitHub the
+   exact HTTPS repository URL in `destination`. Use only commands already
+   approved for the project. Never include tokens. The controller discovers
+   Docker, the active Unix socket and GitHub CLI and checks the image.
+   A trusted host with several approved engines may instead pass
+   `runtimes` with absolute docker and socket paths and those same image
+   and check fields per runtime. Run the isolation exercise in
+   docs/permissions.md before relying on any new worker.
+3. Send that line to the following command on private stdin. Substitute
+   `adopt` for a new companion. An explicit authenticated requirement uses
+   `--mode authenticated` with an empty JSON object and retains the
+   existing authenticated host. For an existing registration use
+   `upgrade` with an empty object to reuse the saved profile. Never infer
+   a fresh setup from a missing policy. Only for a confirmed first
+   migration from a release predating registration use `migrate` with
+   explicit `--mode` from the agreed policy. Keep existing restrictions.
+
+       python3 -IS "$source/scripts/anchor_local.py" setup "$home" "$project" "$team" --source "$source" --pin "$pin"
+
+4. Keep the returned absolute controller path, mode and pin outside both
+   checkouts. On each command read `current` from that private home
+   (release directory name and full pin), then use only its matching
+   controller. Stop on a mismatch or a missing control. Restore that
+   registration or finish the interrupted installation with the approved
+   source. Never create a fallback policy or choose a candidate pin.
+
+       python3 -IS "$controller" status "$home" "$project" "$team"
+       python3 -IS "$controller" review "$home" "$project" "$team" --base "$base" --feature "$feature"
+       python3 -IS "$controller" pr "$home" "$project" "$team" --base "$base" --feature "$feature"
+
+For authenticated status follow the protected section below. For local
+status use the installed actions from the same approved release. The
+application keeps the controller running, reading one JSON object per
+line. An event has `event`, `nonce` and `details`. Return one JSON line
+with the identical `nonce` and a `result` only from the requested source.
+Use a private pipe, never a candidate file or a worker log. The last
+object has no event and is the result. On a failed command show the
+refusal and retry the same action after restoring the prerequisite.
+
+- For `preflight` verify the clean merge result and readiness. If readiness
+  is due, invoke the same controller with `readiness` and the same roots
+  and base. Match both IDs. Return the ordered heads only on success.
+  For `dispatch` use a fresh application reviewer as in review.md. Return
+  the run ID in `run_id`, exact `response` and exact dated `entry`.
+  Report both revisions, mode, scope, findings, checks, round and location.
+  Retry a failed save on unchanged inputs with `/anchor review`. Resolve
+  conflicts without losing history. Require fresh review for lost originals.
+- For an eligible finding run `decide` with the same roots and base, sending
+  a JSON array containing the returned key, finding ID and user reason.
+  Answer `decision` with true only for that explicit decision.
+- For `draft` return public title and body after reviewing the changes.
+  Handle `lookup`, `approve` and `submit` exactly as in pr.md. Return
+  true for the displayed proposal only after explicit approval. Return
+  `"timeout"` for an uncertain write and reconcile the remote before
+  retrying. No approval covers a merge or a changed proposal.
+
 ### Trusted final review and PR verification
+
+The following host requirements apply to authenticated mode.
 
 The host starts both actions from a trusted installation. Before it reads
 candidate instructions, it supplies these values from outside both repos.
@@ -580,7 +662,7 @@ rules override the other files. What each command writes:
 | `/anchor plan-feature` | plan, tasks and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |
 | `/anchor spec-review` | append the dated review entry and findings, including final `Scope:`, any `Previous:` link and resolution lines to `tasks.md`, uncommitted, and confirm the round and location | authenticate reports and decisions, use protected Git and isolated checks on committed snapshots for final review |
-| `/anchor open-pr` | commit the approved review entry, resolutions, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify each commit and authenticated record with protected Git and isolated checks, recheck the pin, both heads and review evidence, then publish the verified feature branch; return to the paused branch after consent |
+| `/anchor open-pr` | commit the approved review entry, resolutions, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify each commit and mode-specific record with protected Git and isolated checks, recheck the pin, both heads and review evidence, then publish the verified feature branch; return to the paused branch after consent |
 | `/anchor handoff` | `docs/handoff.md` | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |
 | `/anchor diagnose`, `/anchor feedback`, `/anchor explain`, `/anchor security-review` | nothing | nothing |

@@ -92,6 +92,15 @@ answers to parts 3 and 4, ask for them again before step 5.
    - Deny rules for the merge commands of the team's Git host. The starter
      already denies `gh pr merge`. Add ask rules for creating a PR on the team’s
      host, including its creation command with and without arguments.
+Follow “Local final reviews” in docs/workflow.md as part of this action.
+Preserve project checks and both Codex links. Include independent controls,
+worker image and policy in the approved scope. Test the approved distribution
+with disposable roots before installation. After the approved local change
+run the private controller's `adopt` installation step and verify `status`
+before reporting success, including on a resumed action. Reuse existing
+registrations. Keep explicit authentication requirements. Stop on a missing
+existing registration or failed worker. Report mode, pin and retry command.
+
 8. In `scripts/run-checks.sh`, change only the `cd` line and the applicable check commands.
    In the `cd` line, replace only the `/..` after the closing parenthesis with
    `/../<Code repo path>`, and leave the rest of the line as it is. For

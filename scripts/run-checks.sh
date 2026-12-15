@@ -3,6 +3,8 @@
 # /anchor setup fills in the commands and deletes the line of any check that
 # doesn't apply. Run it as is: a pipe can hide its exit code. The last line is the
 # result.
+ANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd) || exit 2
+export ANCHOR_SCRIPTS
 cd "$(dirname "$0")/.." || exit 2
 
 failures=0
@@ -18,6 +20,9 @@ check() {
   [ "$code" -eq 0 ] || failures=$((failures + 1))
 }
 
+# The child shell expands the exported script directory after adoption changes cwd.
+# shellcheck disable=SC2016
+check controller 'python3 "$ANCHOR_SCRIPTS/test_anchor_local.py"'
 check test '{{TEST_COMMAND}}'
 check lint '{{LINT_COMMAND}}'
 check build '{{BUILD_COMMAND}}'

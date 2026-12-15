@@ -1,3 +1,9 @@
+For a final request run the installed `status` command in “Local final
+reviews” in the trusted docs/workflow.md before candidate discovery.
+For local mode run the installed `pr` command there. Handle its events
+using the local instructions below. Stop after the local result. For
+authenticated mode retain the protected path below.
+
 For the setup PR follow setup.md. For a feature PR read the mode from the independent installation.
 ## Local publication
 

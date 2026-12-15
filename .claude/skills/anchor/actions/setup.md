@@ -4,6 +4,15 @@ instead of this file if any of these is true:
 - `docs/adopted-repo.md` exists
 - "Next:" in CLAUDE.md is `/anchor setup` with a path
 
+Follow “Local final reviews” in docs/workflow.md as part of this action.
+Preserve project checks and both Codex links. Include independent controls,
+worker image and policy in the approved scope. Test the approved distribution
+with disposable roots before installation. After the approved local change
+run the private controller's `setup` installation step and verify `status`
+before reporting success, including on a resumed action. Reuse existing
+registrations. Keep explicit authentication requirements. Stop on a missing
+existing registration or failed worker. Report mode, pin and retry command.
+
 Otherwise, set up a new project in this folder:
 
 If SPEC.md says `Status: approved`, don't assume the setup works: run

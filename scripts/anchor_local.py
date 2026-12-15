@@ -1,4 +1,5 @@
 """Private controller installed from the independently approved distribution."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -167,5 +168,18 @@ def installation(home, project, team):
         raise ValueError("restore the approved installation and retry") from error
 
 
+@contextmanager
 def git_session(home, project, team, *, default_branch, approval=None):
-    raise NotImplementedError
+    """Trusted caller supplies the default branch and any exact write decision."""
+    active = installation(home, project, team)
+    if not default_branch:
+        raise ValueError("restore the default branch before discovery")
+    with tempfile.TemporaryDirectory(dir=home, prefix="session-") as directory:
+        session = Path(directory)
+        copies = session / "copies"
+        copies.mkdir(mode=0o700)
+        record = dict(roots=roots(home, project, team), pin=active.pin,
+                      default=default_branch, approval=approval)
+        (session / "request").write_text(json.dumps(record), encoding="utf-8")
+        yield active, dict(PATH=os.environ["PATH"], ANCHOR_SESSION=directory,
+                           TMPDIR=str(copies), PYTHONNOUSERSITE="1")

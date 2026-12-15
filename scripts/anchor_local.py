@@ -54,3 +54,11 @@ def policy(home, project, team):
         return mode
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError("restore trusted registration before discovery") from error
+
+
+def install(home, project, team, source, pin):
+    raise NotImplementedError
+
+
+def installation(home, project, team):
+    raise NotImplementedError

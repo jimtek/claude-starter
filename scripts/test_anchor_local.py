@@ -58,7 +58,7 @@ class LocalTests(unittest.TestCase):
                     run(focused, self.fail)
                 self.assertEqual(scopes, ["full"])
                 self.assertEqual(path.read_bytes(), base)
-                (args[1] / "app").write_text("next revision")
+                (args[1] / "app").write_text("next revision " + args[2].name)
                 commit(args[1])
                 # A stale reference cannot authorize a prompt on new revisions.
                 for old, data in private.items():

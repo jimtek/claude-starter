@@ -1,5 +1,6 @@
 #!/usr/bin/env -S python3 -IS
 """Git adapter for calls made by the independently installed controller."""
+import hashlib
 import tempfile
 import json
 import os
@@ -67,12 +68,48 @@ def live_inputs(repo, roots, request, argv):
     return actual
 
 
-def check_hook(worker, roots, proposed):
-    check = dict(proposed, run_id=secrets.token_hex(24), roots=list(map(str, roots)))
+HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg", "pre-merge-commit", "pre-push")
+
+
+def hook_manifest(directory):
+    require(not directory.is_symlink(), "unsupported hook directory")
+    result = {}
+    for name in (*HOOKS, "reference-transaction"):
+        path = directory / name
+        require(not path.is_symlink(), "unsupported hook link")
+        if path.exists() and os.access(path, os.X_OK):
+            require(name in HOOKS and path.is_file(), "unsupported required hook")
+            result[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def required_hooks(repo):
+    keys = read(repo, "config", "--local", "--no-includes", "--name-only", "--list")
+    if "core.hookspath" in keys.splitlines():
+        require(read(repo, "config", "--local", "--get-all", "core.hooksPath") == ".githooks")
+        return hook_manifest(repo / ".githooks")
+    common = Path(read(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    require(not hook_manifest(common / "hooks"), "private hooks require isolated configuration")
+    return None
+
+
+def check_hook(worker, roots, proposed, required):
+    repo = Path(proposed["repository"])
+    require(required_hooks(repo) == required, "required hooks changed")
+    source = Path(proposed.get("prepared", repo))
+    tree = "HEAD" if proposed["argv"][0] == "push" else proposed["tree"]
+    for name, digest in (required or {}).items():
+        path = ".githooks/" + name
+        entry = read(source, "ls-tree", tree, "--", path)
+        require(entry.startswith("100755 blob "), "missing required hook: " + name)
+        blob = subprocess.check_output(command(source, "cat-file", "blob", tree + ":" + path), env=ENV)
+        require(hashlib.sha256(blob).hexdigest() == digest, "different required hook: " + name)
+    check = dict(proposed, run_id=secrets.token_hex(24), roots=list(map(str, roots)), required=required)
     answer = subprocess.check_output([worker, "--anchor-hook"], input=json.dumps(check).encode())
     observed = json.loads(answer)
     require(observed == dict(check, status="passed", isolated=True) and observed["isolated"] is True,
             "isolated hook refused")
+    require(required_hooks(repo) == required, "required hooks changed")
 
 
 def git_directories(roots):
@@ -154,10 +191,12 @@ def apply_merge(repo, roots, request, args, session, scripts):
     argv = ["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base]
     head = grant["heads"][roots.index(repo)]
     affected = {"CLAUDE.md"}
+    required = required_hooks(repo)
 
     def recheck():
         check_activation(session, scripts, request)
         bind_identity(repo, request)
+        require(required_hooks(repo) == required, "required hooks changed")
         require(live_inputs(repo, roots, request, argv) == grant, "merge inputs changed")
         require(grant["tree"] == read(repo, "rev-parse", "HEAD^{tree}"), "index changed")
         # Never stage an editor's private file, including ignored files.
@@ -178,7 +217,7 @@ def apply_merge(repo, roots, request, args, session, scripts):
         for operation in (argv, ["commit", "--no-edit"]):
             recheck()
             try:
-                check_hook(scripts / "anchor_worker.py", roots, dict(proposed, argv=operation))
+                check_hook(scripts / "anchor_worker.py", roots, dict(proposed, argv=operation), required)
             except (ValueError, OSError, subprocess.CalledProcessError) as error:
                 raise ValueError("The private merge was aborted. Check the hook result.") from error
         recheck()
@@ -198,10 +237,12 @@ def write(repo, roots, request, args, worker):
     require(live_inputs(repo, roots, request, args) == grant)
     if args[0] == "commit":
         bind_identity(repo, request)
-    check_hook(worker, roots, grant)
+    required = required_hooks(repo)
+    check_hook(worker, roots, grant, required)
     if args[0] == "commit":
         bind_identity(repo, request)
     require(live_inputs(repo, roots, request, args) == grant, "proposed Git inputs changed")
+    require(required_hooks(repo) == required, "required hooks changed")
 
 
 def main(args):

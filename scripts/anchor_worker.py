@@ -174,19 +174,10 @@ def hook_checks(q, session, runtime):
         (target / ".git/COMMIT_EDITMSG").write_text(message + "\n")
         checks = list(runtime.get("setup", []))
         hooks = target / ".githooks"
-        # Never silently skip private hooks that are absent from a clone.
-        configured = subprocess.run([verifier.GIT, "-C", repo, "config", "--local", "core.hooksPath"],
-                                    capture_output=True, text=True)
-        if configured.returncode == 1:
-            common = Path(verifier.git(repo, "rev-parse", "--path-format=absolute",
-                                       "--git-common-dir").decode().strip())
-            for name in ("pre-commit", "prepare-commit-msg", "commit-msg", "pre-merge-commit", "pre-push"):
-                if os.access(common / "hooks" / name, os.X_OK):
-                    raise ValueError("move required private hooks to the approved isolated hook directory")
-        elif configured.returncode or configured.stdout.strip() != ".githooks":
-            raise ValueError("cannot determine required hooks")
-        if hooks.is_symlink():
-            raise ValueError("unsupported hook directory")
+        manifest = policy.hook_manifest(hooks)
+        if q["required"] is not None and any(manifest.get(name) != digest
+                                             for name, digest in q["required"].items()):
+            raise ValueError("required hook differs in isolated copy")
         if action == "push":
             hook = hooks / "pre-push"
             if hook.is_symlink():

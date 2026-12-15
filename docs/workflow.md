@@ -235,6 +235,13 @@ candidate instructions, it supplies these values from outside both repos.
   companion and team pair. Match the roots against the trusted registration.
   `evidence` is the absolute path of the private host export described below.
 
+Supply `--registered-roots "$project_root" "$code_root"` to the protected
+command and both merge helper commands when the policy lives in a separate
+Git checkout. Use the independent installation's absolute paths, in that
+order. Repeat the project root for standalone use. The verifier starts
+at the project root. The merge helper starts at the code root. External
+policy files outside checkouts remain compatible without this option.
+
 Start in the project or companion root. Set `private` to a new absolute,
 owner-only temporary directory outside all checkouts. Use a trusted PATH.
 Define this function in the trusted host session. Supply

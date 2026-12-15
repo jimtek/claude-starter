@@ -265,7 +265,16 @@ def finish_merge(code, out, error, next_line):
     return kept
 
 
-def in_checkout(policy):
+def unsafe_policy(policy, registered):
+    if registered:
+        if any(not root.is_absolute() or not root.is_dir() for root in registered):
+            return True
+        if not registered[1].samefile(Path.cwd()):
+            return True
+        return any(parent.samefile(root) for parent in policy.resolve(strict=True).parents
+                   for root in registered)
+
+
     # Both helpers must run standalone. Git cannot discover the second
     # checkout safely until we know the policy is external.
     for parent in policy.resolve(strict=True).parents:
@@ -290,15 +299,16 @@ def main(argv=None):
     two.add_argument("--base-sha", required=True)
     two.add_argument("--next")
     for action in (one, two):
+        action.add_argument("--registered-roots", nargs=2, type=Path)
         action.add_argument("--git-policy", type=Path)
         action.add_argument("--expected-head")
     args = parser.parse_args(argv)
     global GIT
     try:
-        if args.git_policy or args.expected_head:
+        if args.git_policy or args.expected_head or args.registered_roots:
             policy = args.git_policy
             if (not policy or not policy.is_absolute() or not policy.is_file()
-                    or in_checkout(policy) or not os.access(policy, os.X_OK)):
+                    or unsafe_policy(policy, args.registered_roots) or not os.access(policy, os.X_OK)):
                 raise Stop("Restore trusted Git policy outside the checkout and retry.")
             GIT = str(policy.resolve())
             code, revision, error = git("rev-parse", "HEAD")

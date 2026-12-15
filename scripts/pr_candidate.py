@@ -644,12 +644,23 @@ def pinned(project, team, args):
         verifier.write_bytes(script)
         if args.command == "protected":
             command[:0] = ["--host-git", GIT]
+            if args.registered_roots:
+                command[:0] = ["--registered-roots", *args.registered_roots]
         result = subprocess.run([sys.executable, "-I", "-S", verifier, *command], cwd=project)
         if result.returncode:
             raise ValueError("pinned command failed: correct the reported problem and retry")
 
 
-def in_checkout(policy):
+def unsafe_policy(policy, registered):
+    if registered:
+        if any(not root.is_absolute() or not root.is_dir() for root in registered):
+            return True
+        if not registered[0].samefile(Path.cwd()):
+            return True
+        return any(parent.samefile(root) for parent in policy.resolve(strict=True).parents
+                   for root in registered)
+
+
     # Both helpers must run standalone. Git cannot discover the second
     # checkout safely until we know the policy is external.
     for parent in policy.resolve(strict=True).parents:
@@ -666,6 +677,7 @@ def in_checkout(policy):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     global GIT
+    parser.add_argument("--registered-roots", nargs=2, type=Path)
     parser.add_argument("--host-git", type=Path)
     cmd = parser.add_subparsers(dest="command", required=True)
     cmd.add_parser("snapshot").add_argument("directory", type=Path)
@@ -683,6 +695,7 @@ def main():
         action.add_argument("--identity")
         action.add_argument("--evidence", type=Path)
     trusted = cmd.add_parser("pinned", aliases=["protected"])
+    trusted.add_argument("--registered-roots", nargs=2, type=Path, default=argparse.SUPPRESS)
     trusted.add_argument("--git-policy", type=Path)
     trusted.add_argument("--source", type=Path)
     trusted.add_argument("--identity")
@@ -695,7 +708,7 @@ def main():
     if args.command == "protected" or args.host_git:
         policy = args.git_policy if args.command == "protected" else args.host_git
         if (not policy or not policy.is_absolute() or not policy.is_file()
-                or in_checkout(policy) or not os.access(policy, os.X_OK)):
+                or unsafe_policy(policy, args.registered_roots) or not os.access(policy, os.X_OK)):
             raise ValueError("restore trusted Git policy outside the candidate and retry")
         GIT = str(policy.resolve())
     if args.command in ("pinned", "protected"):
@@ -713,6 +726,9 @@ def main():
         print(next_round(git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()))
         return
     team = team_repo(project)
+    if args.registered_roots and not all(a.samefile(b) for a, b in
+                                         zip(args.registered_roots, (project, team))):
+        raise ValueError("discovered repositories differ from trusted registration")
     if args.command in ("pinned", "protected"):
         pinned(project, team, args)
     elif args.command == "verify-isolated":

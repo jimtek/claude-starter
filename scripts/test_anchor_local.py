@@ -1196,6 +1196,22 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 local.publish_local(*args, default_branch="main", title="Issue " + number, body="10 tests passed",
                                     existing=request, lookup=lookup, approve=lambda scope: False, submit=self.fail)
 
+    def test_spaced_criterion_ids_stop_before_pr_lookup(self):
+        # AC5. Older test summaries separate the feature and criterion with whitespace.
+        for args, request, _ in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for suffix in (" AC5", "\tac12"):
+                        with self.subTest(update=bool(existing), field=field, suffix=suffix):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = f"Verified {number}{suffix}"
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

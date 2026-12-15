@@ -95,6 +95,21 @@ class MergeCheckTests(unittest.TestCase):
         return (git(self.work, "rev-parse", "HEAD"), git(self.work, "branch", "--show-current"),
                 git(self.work, "status", "--porcelain"))
 
+    def test_no_policy_calls_from_checkout_before_merge(self):
+        base = self.current_work_conflict()
+        marker = self.work.parent / "called"
+        tool = self.work / "policy"
+        tool.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\nexit 1\n')
+        tool.chmod(0o700)
+        alias = self.work.with_name(self.work.name.upper())
+        if not alias.exists():
+            alias.symlink_to(self.work, target_is_directory=True)
+        run = self.merge(base, "--git-policy", str(alias / "policy"),
+                         "--expected-head", git(self.work, "rev-parse", "HEAD"))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertIn("trusted Git policy", run.stderr)
+
     def test_base_did_not_move(self):
         self.feature({"src/feature": "x\n"})
         before = self.state()

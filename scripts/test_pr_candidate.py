@@ -61,6 +61,34 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc
 
+    def test_no_policy_calls_from_either_checkout(self):
+        self.trusted_source()
+        team = self.root / "team"
+        init(team)
+        (team / "label").write_text("ok")
+        commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        commit(self.repo)
+        marker = self.root / "calls"
+        for repo in (self.repo, team):
+            with self.subTest(repo=repo.name):
+                policy = repo / "policy"
+                policy.write_text('#!/bin/sh\necho called >> "' + str(marker) + '"\nexec git "$@"\n')
+                policy.chmod(0o700)
+                alias = repo.with_name(repo.name.upper())
+                if not alias.exists():
+                    alias.symlink_to(repo, target_is_directory=True)
+                run = self.protected_call("--git-policy", str(alias / "policy"))
+                self.assertFalse(marker.exists())
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse((self.root / "trial").exists())
+        outside = self.root / "external"
+        policy.rename(outside)
+        run = self.protected_call("--git-policy", str(outside))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(marker.exists())
+
     def test_verifier_rejects_directory_aliases(self):
         self.trusted_source()
         alias = self.root / self.repo.name.upper()

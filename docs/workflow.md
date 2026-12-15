@@ -234,9 +234,13 @@ first for adoption. Keep this order on every invocation.
    Compare both links in `.agents/skills` to their counterparts under
    `.claude/skills`. Retain the controller test command and its exported
    script directory alongside every existing project check.
-2. Resolve an approved local image with the project tools and dependencies,
-   Python 3.9+, Git 2.38+ and a POSIX shell. Use its full local image ID
-   from `docker image inspect --format '{{.Id}}' "$approved_image"`.
+2. For local mode read the previously approved full image ID
+   (`sha256:` and 64 lowercase hexadecimal digits) from the independent
+   host profile. The image must include the project tools and dependencies,
+   Python 3.9+, Git 2.38+ and a POSIX shell. If the ID is missing, restore
+   the approved profile and retry. Never invoke Docker or probe a socket
+   during this step. The installed controls must check that the executable
+   and socket are outside both repositories before using either.
    The application builds one private JSON line containing `image`, optional
    `setup` and `readiness` arrays of argument lists, and for GitHub the
    exact HTTPS repository URL in `destination`. Use only commands already

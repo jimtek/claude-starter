@@ -32,6 +32,31 @@ class LocalTests(unittest.TestCase):
             path.chmod(0o755)
         return source, commit(source)
 
+    def test_unlaunchable_controls_keep_pin(self):
+        # AC1, AC2: failure before activation leaves the old pair usable.
+        from test_pr_candidate import commit
+        source, pin = self.distribution()
+        attempts = []
+        for kind in ("git", "worker"):
+            tool = source / f"scripts/anchor_{kind}.py"
+            saved = tool.read_bytes()
+            tool.write_bytes(saved.split(b"\n", 1)[1])
+            attempts.append(commit(source))
+            tool.write_bytes(saved)
+        fixed = commit(source)
+        for team in (self.project, self.team):
+            args = self.root / ("install-" + team.name), self.project, team
+            local.register(*args, mode="authenticated")
+            prior = local.install(*args, source, pin)
+            for broken in attempts:
+                with self.subTest(team=team, broken=broken):
+                    with self.assertRaises(ValueError):
+                        local.install(*args, source, broken)
+                    self.assertEqual(local.installation(*args), prior)
+                    self.assertEqual(local.policy(*args), "authenticated")
+            local.install(*args, source, fixed)
+            self.assertEqual(local.installation(*args).pin, fixed)
+
     def test_install_uses_independent_pin(self):
         from test_pr_candidate import git, commit
         source, pin = self.distribution()

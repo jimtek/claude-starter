@@ -72,6 +72,24 @@ class LocalTests(unittest.TestCase):
                  f"  - I1 [AC1]: {title}")
         return heads, "Reviewer output\n" + entry + "\nEnd", entry
 
+    def test_recovery_preserves_extra_bytes(self):
+        for args, feature, path in self.private_reports():
+            store = local.LocalEvidence(*args)
+            heads, report, entry = self.response(args, 1)
+            key = store.capture(feature, heads, path.read_text(), report, entry)
+            for decided in (False, True):
+                if decided:
+                    store.decide(key, "I1", "limited impact")
+                store.save(key, heads)
+                saved = path.read_bytes()
+                extra = saved.replace(b"## Later", b"\n## Later")
+                with self.subTest(layout=args[2].name, decided=decided):
+                    path.write_bytes(extra)
+                    with self.assertRaisesRegex(ValueError, "conflict"):
+                        store.save(key, heads)
+                    self.assertEqual(path.read_bytes(), extra)
+                path.write_bytes(saved)
+
     def test_local_save_recovery(self):
         # AC3: either write can fail without replacing a conflicting history.
         from unittest.mock import patch

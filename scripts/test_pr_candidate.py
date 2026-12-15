@@ -61,6 +61,68 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc
 
+    def test_companion_snapshot_workflow(self):
+        self.snapshot_workflow(True)
+
+    def test_standalone_snapshot_workflow(self):
+        self.snapshot_workflow(False)
+
+    def snapshot_workflow(self, companion):
+        # AC1, AC2: keep the original registration through the entire run.
+        self.trusted_source()
+        team = self.repo
+        suffix = ""
+        if companion:
+            team = self.root / "team"
+            init(team)
+            (team / "app").write_text("ready\n")
+            self.base = commit(team)
+            (self.repo / "docs").mkdir()
+            (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            suffix = ", companion " + commit(self.repo)
+        self.record(companion=suffix)
+        events = self.root / "events"
+        events.write_text(json.dumps([self.report_event()]))
+        worker = self.simulated_worker("pass")
+        marker = self.root / "calls"
+        policy = self.source / "policy"
+        policy.write_text('#!/bin/sh\necho call >> "' + str(marker) + '"\nexec git "$@"\n')
+        policy.chmod(0o700)
+        target = self.root / "candidate"
+
+        def run(action, argument, cwd=None, tool=policy, ok=True):
+            options = ["--snapshot-directory", target] if cwd else []
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", SCRIPT, "protected", "--source", self.source,
+                 "--pin", self.pin, "--identity", "project", "--evidence", events,
+                 "--worker", worker, "--git-policy", tool, "--registered-roots", self.repo,
+                 team, *options, action, argument], cwd=cwd or self.repo,
+                text=True, capture_output=True)
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+            return result.stdout.strip()
+
+        run("prepare", self.root / "workflow")
+        copies = json.loads(run("snapshot", target))
+        project, code = Path(copies["project"]), Path(copies["code"])
+        expected = {"project_commit": git(self.repo, "rev-parse", "HEAD"),
+                    "code_commit": git(team, "rev-parse", "HEAD")}
+        self.assertEqual(run("next-round", FEATURE, project), "2")
+        marker.unlink()
+        for root in {self.repo, team, project, code}:
+            inside = root / "policy"
+            inside.write_bytes(policy.read_bytes())
+            inside.chmod(0o700)
+            run("next-round", FEATURE, project, inside, ok=False)
+            self.assertFalse(marker.exists())
+            inside.unlink()
+        self.assertEqual(json.loads(run("isolated-checks", "review", project)), expected)
+        self.assertEqual(run("verify", FEATURE, project),
+                         "Verified code commit " + expected["code_commit"])
+        self.assertEqual(json.loads(run("isolated-checks", "merge")), expected)
+        (team / "moved").write_text("new head")
+        commit(team)
+        run("next-round", FEATURE, project, ok=False)
+
     def test_registered_roots_allow_independent_checkout_policy(self):
         self.trusted_source()
         host = self.root / "host"

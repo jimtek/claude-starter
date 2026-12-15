@@ -1,5 +1,6 @@
 #!/usr/bin/env -S python3 -IS
 """Git adapter for calls made by the independently installed controller."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -70,13 +71,30 @@ def live_inputs(repo, roots, request, argv):
     return actual
 
 
-def write(repo, roots, request, args, worker):
+def merge_state(repo):
+    """Keep the merge instance and index private to the initiating session."""
+    head = Path(read(repo, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD"
+    info = head.stat()
+    index = subprocess.check_output(command(repo, "ls-files", "--stage", "-z"), env=ENV)
+    return [info.st_dev, info.st_ino, info.st_ctime_ns, head.read_text(),
+            read(repo, "symbolic-ref", "HEAD"), read(repo, "rev-parse", "HEAD"),
+            hashlib.sha256(index).hexdigest()]
+
+
+def require_owned(repo, owner):
+    require(owner.is_file() and json.loads(owner.read_text()) == merge_state(repo),
+            "merge ownership or staged work changed, inspect the checkout")
+
+
+def write(repo, roots, request, args, worker, owner):
     grant = request["approval"]
     require(grant and str(repo) == grant["repository"])
     merge = grant["argv"][0] == "merge"
     if merge:
         require(grant["argv"][:-1] == ["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore"]
                 and re.fullmatch(HASH, grant["argv"][-1]))
+    if merge and args != grant["argv"]:
+        require_owned(repo, owner)
     if merge and args == ["merge", "--abort"]:
         require(read(repo, "rev-parse", "MERGE_HEAD") == grant["argv"][-1])
         return
@@ -105,6 +123,8 @@ def write(repo, roots, request, args, worker):
     if "merge_head" in proposed:
         latest["merge_head"] = read(repo, "rev-parse", "MERGE_HEAD")
     require(latest == proposed, "proposed Git inputs changed")
+    if merge and args[0] == "commit":
+        require_owned(repo, owner)
 
 
 def main(args):
@@ -148,7 +168,17 @@ def main(args):
                     and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", args[2]))
             require(read(repo, "remote", "get-url", args[2]).startswith("https://"))
         else:
-            write(repo, roots, request, args, scripts / "anchor_worker.py")
+            owner = session / "merge"
+            write(repo, roots, request, args, scripts / "anchor_worker.py", owner)
+            if args[0] == "add" or args[:2] == ["merge", "--no-commit"]:
+                result = subprocess.run(command(repo, *args), env=ENV)
+                if result.returncode == 0 or (op == "merge" and result.returncode == 1
+                                             and read(repo, "ls-files", "--unmerged")):
+                    state = merge_state(repo)
+                    require(state[3] == request["approval"]["argv"][-1] + "\n")
+                    owner.write_text(json.dumps(state))
+                    sys.exit(result.returncode)
+                raise ValueError("merge or staging failed, inspect the checkout")
         cmd = command(repo, *args)
     require(json.loads((session.parent / "current").read_text()) == [scripts.parent.name, request["pin"]],
             "installation changed")
@@ -162,4 +192,5 @@ if __name__ == "__main__" and sys.argv[1:] != ["--anchor-probe"]:
     try:
         main(sys.argv[1:])
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError, IndexError) as error:
-        sys.exit(f"Git policy stopped: {error}")
+        print(f"Git policy stopped: {error}", file=sys.stderr)
+        sys.exit(125)

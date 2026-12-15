@@ -226,6 +226,8 @@ def merge(base_sha, next_line):
     if blocked:
         raise Stop("Local changes block the merge: " + ", ".join(blocked) + ". Nothing was merged.")
     code, out, error = git("merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base_sha)
+    if code == 125:
+        raise Stop(f"Git policy refused the merge: {error}. Inspect the checkout before retrying.")
     try:
         kept = finish_merge(code, out, error, next_line)
     except Exception as failure:  # any error after the merge starts: leave the checkout as it was
@@ -257,7 +259,9 @@ def finish_merge(code, out, error, next_line):
         write(claude, set_next(read(claude), next_line))
     kept = current_work_lines(read(claude)) if claude.exists() else []
     if claude.exists():
-        git("add", "CLAUDE.md")
+        code, _, error = git("add", "CLAUDE.md")
+        if code:
+            raise Stop(f"Git refused staging: {error}")
     code, out, error = git("commit", "--no-edit")
     if code:
         raise Stop("Git refused the merge commit: " + "\n".join(

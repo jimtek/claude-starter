@@ -850,6 +850,19 @@ def copies_numbered_record(project, revision, public, numbers):
     return any(copied(subject) for subject in os.fsdecode(subjects).split("\0"))
 
 
+def mentions_private_revision(project, team, heads, public):
+    """Distinguish companion-only commits from public and shared history."""
+    import pr_candidate as verifier
+
+    refs = set(re.findall(r"(?<![0-9a-f])[0-9a-f]{7,64}(?![0-9a-f])", public))
+    if not refs:
+        return False
+    private = set(verifier.git(project, "rev-list", heads[0]).decode().splitlines())
+    private.difference_update(verifier.git(team, "rev-list", heads[1]).decode().splitlines())
+    prefixes = {ref[:7] for ref in refs}
+    return any(sha[:7] in prefixes and sha.startswith(tuple(refs)) for sha in private)
+
+
 def mentions_companion_feature(project, revision, public):
     """Check copied names, headings and subjects against the reviewed companion."""
     import pr_candidate as verifier
@@ -920,12 +933,16 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         route = dict(destination=url, base=default_branch, head=names[1])
         if project != team:
             public = (title + "\n" + body).casefold()
+            # Preserve raw paths, but treat Markdown emphasis and code delimiters
+            # as separators around identifiers, including trailing underscores.
+            plain = re.sub(r"[*_`~]+", " ", public)
             history = re.findall(r", companion ([a-f0-9]{40,64})", contents["tasks"])
             private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
                        heads[0][:7], *(value[:7] for value in history)]
             if (any(value.casefold() in public for value in private)
-                    or mentions_companion_feature(project, heads[0], public)
-                    or re.search(r", companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
+                    or mentions_companion_feature(project, heads[0], plain)
+                    or mentions_private_revision(project, team, heads, plain)
+                    or re.search(r",\s*companion\s+[a-f0-9]{7,}|, local (full|focused) review,", plain)):
                 raise ValueError("remove private companion references")
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError("restore the original tasks file")

@@ -854,10 +854,16 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             history = re.findall(r", companion ([a-f0-9]{40,64})", contents["tasks"])
             private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
                        heads[0][:7], *(value[:7] for value in history)]
+            # Check bare feature names against the committed folders so "100-item" stays public.
+            mentioned = set(re.findall(r"(?<!\d)\d{3}-[a-z0-9-]+", public))
+            if mentioned:
+                folders = verifier.git(project, "ls-tree", "-d", "-z", "--name-only", heads[0] + ":specs")
+                if mentioned.intersection(os.fsdecode(folders).split("\0")):
+                    raise ValueError("remove private companion references")
             if (any(value.casefold() in public for value in private)
-                    or re.search(r"(?<!\d)" + feature[6:9] + r"[ \t-]+(?:ac|t)\d+", public)
-                    or re.search(r"\bspecs?/\d{3}-|\bspec[ -]+" + feature[6:9] +
-                                 r"\b|, companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
+                    or re.search(r"(?<!\d)\d{3}[ \t-]+(?:ac|t)\d+", public)
+                    or re.search(r"\bspecs?/\d{3}-|\bspec[ \t-]+\d{3}\b"
+                                 r"|, companion [a-f0-9]{7,}|, local (full|focused) review,", public)):
                 raise ValueError("remove private companion references")
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError("restore the original tasks file")

@@ -558,8 +558,8 @@ def local_coverage(pair, feature, evidence):
     checked_heads(pair, heads)
     reviewed, companion, additions = verifier.final_review(*pair, feature, contents["tasks"], evidence)
     if companion:
-        verifier.check_delta(pair[1], reviewed)
-    verifier.check_delta(pair[0], companion or reviewed, feature, additions)
+        verifier.check_delta(pair[1], reviewed, target=heads[1])
+    verifier.check_delta(pair[0], companion or reviewed, feature, additions, target=heads[0])
     return heads
 
 

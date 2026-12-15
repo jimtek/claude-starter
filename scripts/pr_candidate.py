@@ -392,6 +392,12 @@ def final_review(project, team, feature, tasks, evidence=None, *, sources_only=F
                 raise ValueError("pending review mismatch")
         elif evidence:
             evidence.check(feature, index + 1, lines[start:stop])
+            if review_mode(record) == "local":
+                section = re.split(r"(?m)^## Reviews[ \t]*$", tasks)[1].partition("\n## ")[0]
+                raw = section.split("\n")
+                positions = [i for i, line in enumerate(raw) if line.strip()]
+                if raw[positions[start]:positions[stop - 1] + 1] != lines[start:stop]:
+                    raise ValueError("local report formatting changed, request a fresh full review")
         if sources_only:
             if kind != "focused review":
                 return
@@ -455,9 +461,10 @@ def final_review(project, team, feature, tasks, evidence=None, *, sources_only=F
         return candidate[3], candidate[4], lines[last:]
 
 
-def check_delta(repo, reviewed, feature=None, additions=None):
-    git(repo, "merge-base", "--is-ancestor", reviewed, "HEAD")
-    target = head(repo)
+def check_delta(repo, reviewed, feature=None, additions=None, *, target=None):
+    if target is None:
+        target = head(repo)
+    git(repo, "merge-base", "--is-ancestor", reviewed, target)
     commits = git(repo, "rev-list", "--reverse", "--topo-order", "--parents",
                   reviewed + ".." + target).decode().splitlines()
     for line in commits:
@@ -506,9 +513,16 @@ def check_changes(repo, reviewed, target, feature, additions, base=None):
         else:
             prefix, prior, tail = split_reviews(old)
             new_prefix, saved, new_tail = split_reviews(new)
-            initial = prior
-            if base:
-                _, initial, _ = split_reviews(git(repo, "show", base + ":" + path).decode())
+            original = git(repo, "show", base + ":" + path).decode() if base else old
+            _, initial, _ = split_reviews(original)
+            if additions and ", local " in additions[0]:
+                boundary = len(original) - len(tail) + bool(tail)
+                before, after = original[:boundary], original[boundary:]
+                appended = saved[len(initial):]
+                start = "" if before.endswith("\n") else "\n"
+                exact = before + start + "\n".join(appended) + "\n\n" + after
+                if new != (exact if appended else original):
+                    raise ValueError("local review formatting changed: " + path)
             expected = initial + additions
             if ((prefix, tail) != (new_prefix, new_tail) or saved[:len(prior)] != prior
                     or saved != (expected[:len(saved)] if base else expected)):
@@ -526,7 +540,7 @@ def verify(project, team, feature, *, worker=None, evidence=None):
     for repo in revisions:
         clean(repo)
     for name in ("spec", "plan", "tasks"):
-        text = git(project, "show", f"HEAD:{feature}/{name}.md").decode()
+        text = git(project, "show", f"{revisions[project]}:{feature}/{name}.md").decode()
         if re.findall(r"(?m)^Status: (.*)$", text) != ["approved"]:
             raise ValueError(name + " must be approved")
     tasks = text
@@ -536,8 +550,8 @@ def verify(project, team, feature, *, worker=None, evidence=None):
         raise ValueError("every task must be done")
     code, companion, additions = final_review(project, team, feature, tasks, evidence)
     if companion:
-        check_delta(team, code)
-    check_delta(project, companion or code, feature, additions)
+        check_delta(team, code, target=revisions[team])
+    check_delta(project, companion or code, feature, additions, target=revisions[project])
     if worker is None:
         # Legacy local diagnostics. Only protected host verification authorizes publication.
         subprocess.run(["scripts/run-checks.sh"], cwd=project, check=True)

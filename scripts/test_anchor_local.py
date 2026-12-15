@@ -65,7 +65,7 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 (args[1] / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
                 commit(args[1])
             for root in dict.fromkeys(args[1:]):
-                (root / "update").write_text(root.name)
+                (root / "update").write_text(f"{args[2].name}:{root.name}")
                 commit(root)
                 result = local.run_checks(*args, "review", default_branch="main")
                 self.assertEqual(result, dict(project_commit=git(args[1], "rev-parse", "HEAD"),

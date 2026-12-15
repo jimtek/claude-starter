@@ -7,6 +7,48 @@ import anchor_local as local
 
 
 class LocalTests(unittest.TestCase):
+    def test_recovery_handles_incomplete_markers(self):
+        # AC3. A cut marker is recoverable only at the committed insertion boundary.
+        from unittest.mock import patch
+        for args, path, key in self.orphaned_reviews():
+            store = local.LocalEvidence(*args[:3])
+            complete = path.read_bytes()
+            tail = complete[complete.index(b"## Later"):]
+            for marker in (b"review, rou", b"- Acc"):
+                with self.subTest(layout=args[2].name, marker=marker):
+                    store.path(key).unlink(missing_ok=True)
+                    saved = complete[:complete.index(marker) + len(marker)] + tail
+                    offers, calls = [], []
+                    def fresh(request):
+                        calls.append(request["scope"])
+                        return self.reply(request, finding=True)
+                    def run(consent):
+                        return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                                  dispatch=fresh, recover=consent)
+                    path.write_bytes(saved)
+                    with self.assertRaisesRegex(ValueError, "retry /anchor review"):
+                        run(lambda offer: offers.append(offer) or False)
+                    self.assertEqual(path.read_bytes(), saved)
+                    self.assertIn(marker.decode(), offers[0]["diff"])
+                    with patch.object(local, "atomic_save", side_effect=OSError("interrupted")):
+                        with self.assertRaisesRegex(OSError, "interrupted"):
+                            run(lambda offer: True)
+                    self.assertEqual(path.read_bytes(), saved)
+                    for conflict in (saved + b"other edit", saved.replace(marker, marker + b"wrong")):
+                        path.write_bytes(conflict)
+                        with self.assertRaisesRegex(ValueError, "conflict"):
+                            run(lambda offer: self.fail("unrelated change"))
+                        self.assertEqual(path.read_bytes(), conflict)
+                    self.assertFalse(calls)
+                    path.write_bytes(saved)
+                    result = run(lambda offer: True)
+                    self.assertEqual(Path(offers[0]["backup"]).read_bytes(), saved)
+                    self.assertEqual(run(lambda offer: self.fail()), result)
+                    self.assertEqual(calls, ["full"])
+                    self.assertEqual(path.read_text().count("local full review"), 1)
+                    self.assertNotIn("- Accepted", path.read_text())
+                    self.assertEqual(store.original(result["key"])["decisions"], {})
+
     def test_registration_refuses_substituted_home(self):
         # AC1, AC2. Switch the requested home immediately before its first open.
         import os

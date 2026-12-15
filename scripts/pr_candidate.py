@@ -71,8 +71,16 @@ def team_repo(project):
 
 
 def snapshot_roots(registered, target):
-    base = Path(os.path.commonpath(registered))
-    return [target / "tree" / repo.relative_to(base) for repo in registered]
+    # Discovery and registration may spell the same shared ancestor differently.
+    project, team = registered
+    left = [*reversed(project.parents), project]
+    right = [*reversed(team.parents), team]
+    depth = 0
+    for a, b in zip(left, right):
+        if not a.samefile(b):
+            break
+        depth += 1
+    return [target.joinpath("tree", *repo.parts[depth:]) for repo in registered]
 
 
 def snapshot(project, team, target):

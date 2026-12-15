@@ -1126,6 +1126,76 @@ esac
                 self.assertEqual(repeated, request)
                 self.assertEqual(writes, [7, 7, 7])
 
+    def test_local_push_rechecks_pr_after_hook(self):
+        # AC4. The hook worker signals a competing host edit without relying on timing.
+        from test_pr_candidate import commit, git
+        marker = self.root / "hook-ran"
+        fixture = self.git_fixture
+        def signal(worker):
+            return fixture(worker.replace("q = json.load(sys.stdin)", f"""q = json.load(sys.stdin)
+if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
+    from pathlib import Path
+    Path({str(marker)!r}).touch()"""))
+        self.git_fixture = signal
+        for args, request, lookup in self.existing_requests():
+            team = args[2]
+            remote = request["route"]["destination"]
+            hook = team / ".githooks/pre-push"
+            hook.parent.mkdir()
+            hook.write_text("#!/bin/sh\nexit 0\n")
+            hook.chmod(0o755)
+            git(team, "config", "core.hooksPath", ".githooks")
+            commit(team)
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            old = request["revision"]
+            target = git(team, "rev-parse", "HEAD")
+            self.assertNotEqual(old, target)
+            writes = []
+            def submit(route, previous, title, body, revision):
+                writes.append(previous["number"])
+                request.update(title=title, body=body, revision=revision)
+            with self.subTest(layout=team.name):
+                competing = {"body": "Human edit"} if team == args[1] else {"number": 9}
+                for change in (competing, {}):
+                    marker.unlink(missing_ok=True)
+                    def current(route):
+                        found = lookup(route)
+                        return dict(found, **change) if marker.exists() else found
+                    options = dict(default_branch="main", title="Updated checks", body="Passed",
+                                   existing=request.copy(), lookup=current, approve=lambda scope: True, submit=submit)
+                    if change:
+                        with self.assertRaisesRegex(ValueError, "changed|approval"):
+                            local.publish_local(*args, **options)
+                        self.assertEqual(git(remote, "rev-parse", "topic"), old)
+                        self.assertEqual(writes, [])
+                    else:
+                        local.publish_local(*args, **options)
+                        self.assertEqual(git(remote, "rev-parse", "topic"), target)
+                        self.assertEqual(writes, [7])
+                    self.assertTrue(marker.exists())
+
+    def test_private_ids_stop_local_publication(self):
+        # AC5. Reject copied private references before contacting the service.
+        from test_pr_candidate import git
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            remote = request["route"]["destination"]
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for token in (number + "-AC5", number + " T1"):
+                        with self.subTest(update=bool(existing), field=field, token=token):
+                            values = dict(title="Checks", body="Passed")
+                            values[field] += " " + token
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **values, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+            self.assertEqual(git(remote, "rev-parse", "topic"), request["revision"])
+            with self.assertRaisesRegex(ValueError, "declined"):
+                local.publish_local(*args, default_branch="main", title="Issue " + number, body="10 tests passed",
+                                    existing=request, lookup=lookup, approve=lambda scope: False, submit=self.fail)
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

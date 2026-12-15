@@ -1081,6 +1081,79 @@ esac
                 local.publish_local(*args, approve=lambda scope: True, **options)
             self.assertFalse(git(remote, "branch", "--list"))
 
+    def existing_requests(self, advance=False):
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            team = args[2]
+            old = git(team, "rev-parse", "HEAD")
+            git(remote, "fetch", "-q", str(team), old + ":refs/heads/topic")
+            if advance:
+                git(team, "commit", "-q", "--allow-empty", "-m", "Advance topic")
+                self.save_fixture_review(args, path)
+            route = dict(destination=str(remote), base="main", head="topic")
+            request = dict(route=route, number=7, title="Checks", body="Human notes", revision=old)
+            def lookup(route):
+                return dict(request, revision=git(remote, "rev-parse", "topic")) if request else None
+            yield args, request, lookup
+
+    def test_local_pr_approves_existing_text_update(self):
+        # AC4, AC5. Reconcile a lost reply by checking the content and the same PR number.
+        from test_pr_candidate import git
+        for args, request, lookup in self.existing_requests(advance=True):
+            with self.subTest(layout=args[2].name):
+                revision = git(args[2], "rev-parse", "HEAD")
+                writes = []
+                for title, body in (("New checks", "Human notes"), ("New checks", "Human notes\nTested"),
+                                    ("Final checks", "Human notes\nPassed")):
+                    prior = lookup(request["route"])
+                    def approve(scope):
+                        self.assertEqual(scope["existing"], prior)
+                        self.assertEqual((scope["title"], scope["body"]), (title, body))
+                        return True
+                    def submit(route, previous, new_title, new_body, head):
+                        self.assertEqual(previous, dict(prior, revision=revision))
+                        self.assertEqual((head, new_title, new_body), (revision, title, body))
+                        writes.append(previous["number"])
+                        request.update(title=new_title, body=new_body, revision=head)
+                        raise TimeoutError
+                    options = dict(default_branch="main", title=title, body=body, existing=prior,
+                                   lookup=lookup, approve=approve, submit=submit)
+                    result = local.publish_local(*args, **options)
+                    self.assertEqual(result, request)
+                self.assertEqual(writes, [7, 7, 7])
+                prior = options["existing"] = request.copy()
+                repeated = local.publish_local(*args, **options)
+                self.assertEqual(repeated, request)
+                self.assertEqual(writes, [7, 7, 7])
+
+    def test_local_pr_update_preserves_concurrent_edits(self):
+        # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
+        for args, request, lookup in self.existing_requests():
+            with self.subTest(layout=args[2].name):
+                prior = request.copy()
+                options = dict(default_branch="main", title="Checks", body="Human notes\nTested",
+                               existing=prior, lookup=lookup, submit=lambda *a: self.fail("unexpected edit"))
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    local.publish_local(*args, approve=lambda scope: False, **options)
+                self.assertEqual(request, prior)
+                for competing in (dict(prior, number=8), {}, dict(prior, body="Human revision")):
+                    request.clear()
+                    request.update(competing)
+                    with self.assertRaisesRegex(ValueError, "changed|conflict"):
+                        local.publish_local(*args, approve=self.fail, **options)
+                    self.assertEqual(request, competing)
+                request.update(prior)
+                calls = []
+                def edited(route):
+                    calls.append(route)
+                    if len(calls) == 3:
+                        request["title"] = "Concurrent edit"
+                    return lookup(route)
+                options["lookup"] = edited
+                with self.assertRaisesRegex(ValueError, "changed|conflict"):
+                    local.publish_local(*args, approve=lambda scope: True, **options)
+                self.assertEqual(request["title"], "Concurrent edit")
+
     def test_local_pr_retry_reuses_matching_request(self):
         # AC4, AC5: recover after a successful write with a lost reply.
         from test_pr_candidate import git

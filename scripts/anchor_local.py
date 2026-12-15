@@ -720,3 +720,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         if not found or found.get("revision") != revision or remote() != revision:
             raise ValueError("PR unconfirmed, inspect the remote before retrying /anchor pr")
         return found
+
+
+def configure(home, project, team, source, pin, *, operation, runtimes, mode=None, github=None):
+    raise NotImplementedError

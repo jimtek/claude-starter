@@ -194,8 +194,10 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   Check the proposed diff and private copy location. Approve recovery only
   to separate that pending text from committed history. Decline to leave
   it in place. Retry the same review command after interruption.
-  If a private save was damaged before history changed, a fresh full
-  response prompts for separate approval to recover that one record,
+  If a private save was damaged before history changed, retry the same
+  command. Even a focused review now needs a fresh full response.
+  Anchor leaves unidentified damage intact. For a matching interrupted
+  save it asks for separate approval to recover that one record,
   even after you approved history recovery. Check its path,
   digest, size, revisions and backup location. Consent preserves the
   original bytes before replacement. Decline to keep the record intact.

@@ -26,8 +26,12 @@ history for a fresh full review. Return true only for that explicit choice.
 On refusal keep the file unchanged. Retry `/anchor review <spec folder>`
 after interruption. Never reuse orphaned text or decisions as evidence.
 
-After dispatch, a `recovery` event with `sha256` and `size` concerns a
-damaged private record at the fresh full entry's key. Keep the controller
+The controller checks for an interrupted capture before choosing scope.
+It resumes an intact response without dispatch. Damage requires a full
+review even on the Accelerated path. Leave unattributed damage in place.
+After dispatch, a `recovery` event with `sha256` and `size` identifies
+the damaged record. Its key can differ from the fresh full entry's key
+when the earlier response was focused. Keep the controller
 running. Show the path, byte count, digest, revisions and private backup
 location only to the developer. Ask before preserving those exact bytes
 and replacing the damaged record with this verified response. Return true

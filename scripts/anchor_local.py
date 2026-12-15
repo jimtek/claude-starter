@@ -343,6 +343,25 @@ def atomic_save(path, data, prior=None):
         temp.unlink(missing_ok=True)
 
 
+def read_reference(path):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("invalid pending capture reference")
+    return path.read_bytes() if path.exists() else None
+
+
+def retire(path, expected):
+    """Remove only verified bytes under the same directory lock as atomic_save."""
+    import fcntl
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if path.is_symlink() or path.read_bytes() != expected:
+            raise ValueError("private record changed during recovery")
+        path.unlink()
+    finally:
+        os.close(directory)
+
+
 def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
@@ -407,6 +426,41 @@ class LocalEvidence:
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise ValueError("original unavailable, preserve history and request a fresh full review") from error
 
+    def capture_ref(self, feature, heads, base, number):
+        self.validate()
+        identity = digest([self.binding, feature, list(heads), base, number])
+        return self.directory / ("capture-" + identity)
+
+    @staticmethod
+    def reference(ref, key):
+        return (key + ":" + digest([ref.name, key])).encode()
+
+    def preserve_damage(self, key, feature, heads, recover):
+        path = self.path(key)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("private record changed during recovery")
+        raw = path.read_bytes()
+        try:
+            self.decode_record(key, raw)
+        except ValueError:
+            pass
+        else:
+            raise ValueError("private record changed during recovery")
+        archive = self.directory / ("damaged-" + key + "-" + secrets.token_hex(12))
+        offer = dict(path=str(path), backup=str(archive), heads=list(heads),
+                     sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
+        if not callable(recover) or recover(offer) is not True:
+            raise ValueError(f"private recovery declined, preserve {path} and retry /anchor review {feature}")
+        self.validate()
+        checked_heads(self.args[1:], heads)
+        if path.is_symlink() or path.read_bytes() != raw:
+            raise ValueError("private record changed during recovery")
+        atomic_save(archive, raw)
+        checked_heads(self.args[1:], heads)
+        if archive.is_symlink() or archive.read_bytes() != raw:
+            raise ValueError("private backup changed during recovery")
+        return raw
+
     def capture(self, feature, heads, base, response, entry, *, recover=None):
         from pr_candidate import FINAL, SCOPE, next_round, review_entries, review_mode, split_reviews
         lines = entry.splitlines()
@@ -429,6 +483,9 @@ class LocalEvidence:
         path = self.path(key)
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError("invalid private record, inspect before recovery")
+        ref = self.capture_ref(feature, heads, base, record["round"])
+        previous = read_reference(ref)
+        prior_bytes = None
         if path.exists():
             raw = path.read_bytes()
             try:
@@ -436,27 +493,25 @@ class LocalEvidence:
             except ValueError:
                 if header[1] != "full review":
                     raise
-                # A history backup determines review scope only. This replacement
-                # needs consent for the exact private record, even on the same heads.
-                archive = self.directory / ("damaged-" + key + "-" + secrets.token_hex(12))
-                offer = dict(path=str(path), backup=str(archive), heads=list(heads),
-                             sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
-                if not callable(recover) or recover(offer) is not True:
-                    raise ValueError(f"private recovery declined, preserve {path} and retry /anchor review {feature}")
-                self.validate()
-                checked_heads(self.args[1:], heads)
-                if path.is_symlink() or path.read_bytes() != raw:
-                    raise ValueError("private record changed during recovery")
-                atomic_save(archive, raw)
-                if archive.is_symlink() or archive.read_bytes() != raw:
-                    raise ValueError("private backup changed during recovery")
-                checked_heads(self.args[1:], heads)
-                self.persist(key, record, raw)
+                prior_bytes = self.preserve_damage(key, feature, heads, recover)
+            else:
+                if dict(prior, decisions={}) != record:
+                    raise ValueError("conflicting original report")
                 return key
-            if dict(prior, decisions={}) != record:
-                raise ValueError("conflicting original report")
-        else:
-            self.persist(key, record)
+
+        # A full replacement has a different key from an interrupted focused entry.
+        if previous is not None:
+            old = previous[:64].decode("ascii", errors="replace")
+            if (old != key and re.fullmatch("[0-9a-f]{64}", old)
+                    and previous == self.reference(ref, old) and self.path(old).exists()):
+                if header[1] != "full review":
+                    raise ValueError("require a fresh full review")
+                damaged = self.preserve_damage(old, feature, heads, recover)
+                if read_reference(ref) != previous:
+                    raise ValueError("pending capture changed during recovery")
+                retire(self.path(old), damaged)
+        atomic_save(ref, self.reference(ref, key), previous)
+        self.persist(key, record, prior_bytes)
         return key
 
     def decide(self, key, finding, reason, *, confirm=None):
@@ -535,6 +590,9 @@ class LocalEvidence:
             atomic_save(path, expected, saved)
         if path.read_bytes() != expected or expected.count(record["entry"].encode()) != 1:
             raise ValueError("cannot confirm a unique saved entry, inspect the history")
+        ref = self.capture_ref(record["feature"], heads, base, record["round"])
+        if read_reference(ref) == self.reference(ref, key):
+            retire(ref, self.reference(ref, key))
         return record["round"], path
 
 
@@ -653,11 +711,14 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         heads, contents = committed_inputs(*pair, feature)
         base = contents["tasks"]
         pending = []
+        damaged = False
         for path in evidence.directory.iterdir():
             if re.fullmatch("[0-9a-f]{64}", path.name):
                 try:
                     saved = evidence.original(path.name)
                 except ValueError:
+                    # Legacy damage cannot be attributed by guessing at the entry text.
+                    damaged = True
                     continue
                 if saved["feature"] == feature and saved["heads"] == heads and saved["base"] == base:
                     pending.append(path.name)
@@ -669,6 +730,8 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         if not callable(dispatch) or not callable(preflight):
             raise ValueError("restore the independent reviewer and preflight before retrying")
         full = recover_pending(evidence, pair, heads, feature, base, recover)
+        ref = evidence.capture_ref(feature, heads, base, verifier.next_round(base))
+        full = full or damaged or read_reference(ref) is not None
         checked_heads(pair, heads)
         info = dict(feature=feature, mode="local", pin=active.pin, heads=heads.copy(),
                     workflow=str(workflow), round=verifier.next_round(base))

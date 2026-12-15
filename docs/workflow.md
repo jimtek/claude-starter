@@ -315,6 +315,13 @@ refusal and retry the same action after restoring the prerequisite.
   Retry `/anchor review <spec folder>` on the same pair after interruption.
   If edits conflict, keep a private copy, reconcile unrelated work first
   and rerun. Never delete an entry or carry over decisions automatically.
+- Before choosing scope, resume a verified private response if available.
+  A private reference ties an interrupted capture to the registration,
+  feature, revisions, committed history and round. Record its key before
+  saving the response. Retire the reference after verifying the entry.
+  Require full coverage for damaged evidence. Leave unattributed files
+  in place. A full response can have a different key from the interrupted
+  focused response. Keep the reference and records outside the worker.
 - A `recovery` event with `sha256` and `size` can follow a fresh full
   response when the private save was damaged before the history changed.
   Show the developer the path, digest, byte count, heads and private backup

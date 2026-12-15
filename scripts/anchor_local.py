@@ -580,3 +580,7 @@ def verify_local(home, project, team, feature, *, default_branch):
             return checked
         except subprocess.CalledProcessError as error:
             raise ValueError("cannot establish reviewed ancestry, request a fresh full review") from error
+
+
+def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit):
+    raise NotImplementedError

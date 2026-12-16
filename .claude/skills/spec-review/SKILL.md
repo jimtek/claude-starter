@@ -65,15 +65,46 @@ Increment the round for the same tasks. From round 3 cover changes and affected
 callers. Use a task range even when all tasks are done. Report behavior,
 tests or configuration changes without a task in either kind of review.
 
-Trace prior findings by dated entry, revisions, ID and criteria. Match each
-to a linked task and its completion commit (`git log -p -- <feature>/tasks.md`),
-saved evidence or explicit decision. Read the completion commit's message:
-it records the task's proof. Report each resolution and the proof you
-verified, including checks at unchanged code. Distinguish unresolved and
-unverified items. In a final review, report each unresolved or unverified item
-again, name its earlier round and ID, and keep a blocker in Blockers. Do not infer
-acceptance from silence or a repeated round number. Leave old summaries
-intact. Don't repeat a decided finding unless the evidence no longer holds.
+## Follow-up reviews
+Read all earlier finals, including optional lines missing from the latest
+entry. Trace each finding by entry, revisions, round, ID and criteria.
+Use `git log -p -- <feature>/tasks.md` to find linked tasks. Read completion
+messages, saved evidence and decisions. Check the original failure against
+the candidate, including evidence from checks on unchanged code.
+
+From round 2, even for a full review, run `git diff` from the previous
+round's code hash to the candidate and, in a companion, from its companion
+hash to the current project commit. For interim reviews compare the same
+task range. Trace callers in both directions. A part is changed if edited
+or reached with new inputs by a changed part. Compare individual paths,
+tests and sequences, even within a changed file. If a comparison is
+unavailable, widen coverage and state the gap.
+
+Keep the follow-up compact. Give each finding a status with its earlier
+round and ID where applicable. Leave earlier entries intact.
+- **Resolved** findings need separate verified proof for each fix, even when one
+  task fixes several findings. Check the linked task is done and the
+  original problem is gone. A partial fix stays open.
+- **Accepted or deferred** findings require a verified decision. Give
+  status only while valid. Never infer consent or ask for it again.
+  For a **reopened** finding cite the evidence that broke the condition.
+- For mandatory findings **open or awaiting verification**, give only a
+  short reminder, what is missing and any outstanding choices. In both
+  full and focused entries copy the criteria and description exactly,
+  preserve blocker status and renumber in report order. Put the earlier
+  identity in the report, outside the carried line. Use only current
+  Important IDs in Blockers.
+- Mark regressions introduced by fixes as separate **new** findings.
+
+Recheck optional findings (Diagram, Nit and P2 or P3 Pre-existing) against
+changes to their location, callers, inputs, dependencies, contract,
+assumptions or evidence. A new use or new evidence alone can turn the
+same untouched defect into P0, P1 or a blocker. Report that escalation once
+with the original round and ID, new evidence and current kind and severity.
+For all remaining open optional findings give just one count line listing
+their rounds and IDs. Do not detail, ask about or save them again. Report
+verified optional resolutions outside the entry. Only Important findings
+get Resolved lines.
 
 ## Final review scope
 Review the whole feature when any of these is true:
@@ -92,11 +123,12 @@ It holds only when all of these are true:
   entry before it by position, round and hashes. Its round is one more. The
   chain ends at an "all tasks" or "full review" entry.
 - The saved entries and their details did not change after each review.
-- You can trace each earlier finding to a linked task and its completion
-  commit, saved evidence or an explicit user decision, and you verified
-  that proof. Use older finding lines when present. For a summary without
-  details, check each decision or locate one completed task naming the
-  earlier round and ID, such as `round 1 I1`, at the next reviewed revision.
+- You verified the prior Important outcomes below. An exact open carry
+  needs no completed fix. An open optional line alone needs no linked task,
+  proof of a fix or decision for focused coverage. Use older finding lines
+  when present. For a summary without details, check each decision or
+  at the next reviewed revision locate one completed task naming the
+  earlier round and ID, such as `round 1 I1`.
   Verify its completion proof and cover all its criteria. If the round is
   ambiguous or the older entry has unmet criteria, review the whole feature.
 If one of these fails, give the reason in the entry and review the whole
@@ -115,6 +147,8 @@ Require exactly one outcome for each preceding Important finding:
   Renumber it in report order. Give the earlier round and ID outside the
   copied line. Never combine two carries because they share a criterion.
 - Honor the user's recorded decision for that non-blocking finding.
+  If the conditions broke, leave the decision on its original entry and
+  report the newly exposed risk with the new evidence.
 
 Check these outcomes at every saved link and in your new focused entry.
 If one is missing, ambiguous or inconsistent, give the entry and ID and
@@ -272,8 +306,17 @@ does not establish a blocker.
 ### What to publish
 Apply the mandatory rules first. Report every finding in a blocker class and
 every finding that needs a decision. No severity, limit, report size or
-review mode hides or waives one. Then this table decides for each other new
-finding in a standard review:
+review mode hides or waives one.
+
+From round 2, apply the comparison in "Follow-up reviews" before the table
+and the limit. On unchanged parts drop new discretionary findings entirely,
+including save-only lines, even in deep reviews. Report any new serious or
+mandatory finding there as a **late discovery** and explain what exposed
+it. Missing required proof, regressions and newly discovered failures in
+existing callers are never discretionary. Check the actual assertions and
+the arguments each caller forwards, even if the operation itself passes.
+
+Then use this table for each remaining new finding in a standard review:
 
 | Severity | Confirmed or High | Medium | Low |
 |---|---|---|---|
@@ -311,8 +354,18 @@ it, record an Important finding. Start its description with `Unconfirmed.`
 and name the check that settles it. Never call it confirmed. It is not a
 blocker until the check confirms it. It needs a recorded decision. Offer
 only two options and recommend one: run the check, or accept the finding
-with a reason. A suspicion does not replace missing required proof, which
-is still a blocker.
+with a reason. A suspicion or its acceptance never covers missing required
+proof. Check the named tests separately and block on missing proof.
+
+On follow-up, honor a still valid acceptance. If the check is missing
+or inconclusive and the suspicion is undecided, carry the original
+non-blocking line unchanged.
+A conclusive check settles the suspicion either way. Cite the result and,
+in a focused review, resolve its old ID with the original criteria.
+Disproof closes it. Confirmation also creates a **new** finding for the
+demonstrated failure with its own blocker status. Never change blocker status on
+a carry. This resolution plus new finding preserves the focused link,
+including when evidence alone proves data loss.
 
 ### What each finding states
 For each detailed finding, including each Nit, give its ID, `Severity P<n>`,
@@ -334,15 +387,17 @@ tests and the failure that the user would see.
 Start with the number of findings of each kind in the report, or say
 there is nothing to fix. Exclude save-only items from this summary.
 List blockers first, then the other findings from most to least severe.
-Use the fields in "What each finding states" for each detailed finding.
+Use the fields in "What each finding states" for new and reopened findings.
+Use the short statuses in "Follow-up reviews" for earlier findings.
 
 Name the commit you reviewed and any uncommitted changes. Then say what you could
 not check. If this is round 3 or later and there are
 still Important findings, say what they have in common and suggest a change of
 approach, not more separate fixes.
 
-For each Important finding, say whether it loses data and how the user
-recovers. Offer only the choices in the applicable row and recommend one.
+For each new or reopened Important finding, say whether it loses data and
+how the user recovers. For every outstanding decision offer only the
+choices in the applicable row and recommend one.
 
 | Important finding | Choices |
 |---|---|

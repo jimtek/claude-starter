@@ -348,6 +348,101 @@ class CandidateTests(unittest.TestCase):
                                "--worker", str(self.simulated_worker("pass")), action, FEATURE],
                               cwd=self.repo, text=True, capture_output=True)
 
+    def optional_report(self, code):
+        project = git(self.repo, "rev-parse", "HEAD")
+        revision = f"{code}, companion {project}" if code else project
+        report = (
+            f"- 2026-12-14, full review, round 1, at {revision}, clean: "
+            "0 unmet, 0 important, 0 pre-existing, 1 diagram, 1 nit\n"
+            "  - Scope: AC1, AC2, AC3, AC5 | Reason: export | Proof: export checks | Blockers: none\n"
+            "  - D1 [AC2]: Severity P3. Diagram omits the export label.\n"
+            "  - N1 [none]: Severity P2. help.md omits the retry step.\n")
+        self.tasks.write_text(self.tasks.read_text().replace("## Later", report + "## Later"))
+        return self.report_event()
+
+    def test_optional_lines_with_severity_pass_verification(self):
+        """AC19: neither optional line needs a user decision."""
+        self.trusted_source()
+        for code, _ in self.finding_histories((None,)):
+            with self.subTest(companion=bool(code)):
+                event = self.optional_report(code)
+                commit(self.repo)
+                run = self.authenticated([event])
+                self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_changed_optional_line_fails_authenticated_verification(self):
+        """AC19: the authenticated report covers each optional line."""
+        self.trusted_source()
+        for code, phrase in self.finding_histories(("export label", "retry step")):
+            with self.subTest(companion=bool(code), changed=phrase):
+                original = self.optional_report(code)
+                self.tasks.write_text(self.tasks.read_text().replace(phrase, "button"))
+                commit(self.repo)
+                run = self.authenticated([original])
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("entry 1: unverified report", run.stderr)
+                fresh = self.authenticated([self.report_event()])
+                self.assertEqual(fresh.returncode, 0, fresh.stderr)
+
+    def check_suspicion_follow_up(self, first, case):
+        # Publication can stop at the latest entry before checking the focused link.
+        import pr_candidate as verifier
+        defined = {"AC1", "AC2", "AC3", "AC5"}
+        _, lines, _ = verifier.split_reviews(self.tasks.read_text())
+        (start, stop, base), (next_start, next_stop, follow) = verifier.review_entries(lines)
+        _, _, prior, _ = verifier.check_entry(base, lines[start:stop], False, defined, "", 1)
+        details = lines[next_start:next_stop]
+        link, scope, current, resolved = verifier.check_entry(follow, details, False, defined, "", 2)
+        self.assertEqual(link, f"  - Previous: entry 1, round 3, at {first}")
+        verifier.check_successor(1, prior, scope, current, resolved)
+        if case == "confirmed":
+            with self.assertRaisesRegex(ValueError, "important finding I1: missing resolution"):
+                verifier.check_successor(1, prior, scope, current, {})
+            attempt = details + [f"- Accepted {follow[3]} round 4 I1: limited release"]
+            with self.assertRaisesRegex(ValueError, "entry 2 I1: cannot accept a blocker"):
+                verifier.check_entry(follow, attempt, False, defined, "", 2)
+
+    def test_unconfirmed_finding_requires_decision_or_proof(self):
+        """AC6, AC11: distinguish the suspicion from a confirmed data-loss blocker."""
+        self.trusted_source()
+        full = "AC1, AC2, AC3, AC5"
+        suspicion = "[AC2]: Unconfirmed. Export may lose rows. Compare input and output row counts."
+        decision = "each important finding needs its recorded user decision"
+        blocker = "resolve every blocker before publication"
+        cases = ("pending", "accepted", "missing proof", "disproved", "inconclusive", "confirmed")
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                accepted = case in ("accepted", "missing proof")
+                missing = case == "missing proof"
+                findings = (suspicion,)
+                if missing:
+                    findings += ("[AC3]: Required read test evidence is missing.",)
+                first = self.finding_entry(code, 3, full, findings=findings, accepted=(1,) if accepted else (),
+                                           blockers="I2" if missing else "none")
+                events = [self.report_event()]
+                if accepted:
+                    unsigned = self.authenticated(events)
+                    self.assertNotEqual(unsigned.returncode, 0)
+                    self.assertIn("entry 1: verify the user decision for I1", unsigned.stderr)
+                    events[0]["decisions"] = {"I1": {"user": "owner", "reason": "limited release"}}
+                if case == "disproved":
+                    self.finding_entry(code, 4, "AC2", first, resolved=("I1 [AC2]: All 50 rows exported.",))
+                elif case == "inconclusive":
+                    self.finding_entry(code, 4, "AC2", first, findings=(suspicion,))
+                elif case == "confirmed":
+                    self.finding_entry(code, 4, "AC2", first, blockers="I1",
+                                       resolved=("I1 [AC2]: Only 49 of 50 rows exported.",),
+                                       findings=("[AC2]: Export drops the last row.",))
+                if case in ("disproved", "inconclusive", "confirmed"):
+                    events.append(self.report_event(2))
+                    self.check_suspicion_follow_up(first, case)
+                run = self.authenticated(events)
+                if case in ("accepted", "disproved"):
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                else:
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn(blocker if missing or case == "confirmed" else decision, run.stderr)
+
     def test_sources_after_interim_reviews(self):
         """AC2: authenticate final positions independently of interim reports."""
         self.trusted_source()

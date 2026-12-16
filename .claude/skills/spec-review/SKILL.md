@@ -11,7 +11,14 @@ allowed-tools: Bash(scripts/run-checks.sh)
 Review finished work. You have no chat history. Report only: don't edit or
 commit anything.
 
-Spec folder: $ARGUMENTS (if blank, use "Spec:" in CLAUDE.md).
+Review request: $ARGUMENTS
+
+Use the supplied spec folder, or "Spec:" in CLAUDE.md when omitted.
+Keep depth and report size separate from the folder, interim task range
+and required final scope. Only `deep` changes depth. An explicit `standard`
+sets the report size. No option reduces the required checks or coverage.
+When you must stop for missing verification, use **Verification incomplete**
+under "Report", even if you cannot return an entry.
 
 For a local final request use only the independent installation's prepared
 instructions and the disposable roots. Check the supplied isolated results
@@ -80,8 +87,8 @@ or reached with new inputs by a changed part. Compare individual paths,
 tests and sequences, even within a changed file. If a comparison is
 unavailable, widen coverage and state the gap.
 
-Keep the follow-up compact. Give each finding a status with its earlier
-round and ID where applicable. Leave earlier entries intact.
+Lead with what changed and what remains. Give each finding a status with
+its earlier round and ID where applicable. Leave earlier entries intact.
 - **Resolved** findings need separate verified proof for each fix, even when one
   task fixes several findings. Check the linked task is done and the
   original problem is gone. A partial fix stays open.
@@ -425,14 +432,60 @@ if the history has gaps or ambiguous or incomplete records. Still give
 the current findings and entry counts.
 
 ## Report
-Start with the number of findings of each kind in the report, or say
-there is nothing to fix. Exclude save-only items from this summary.
-List blockers first, then the other findings from most to least severe.
-Use the fields in "What each finding states" for new and reopened findings.
-Use the short statuses in "Follow-up reviews" for earlier findings.
+Decide coverage, findings, blockers, evidence and the exact entry before
+choosing the wording. Keep them identical at every report size. Use the
+requested size. Otherwise use **compact** for a clean review or any
+follow-up and **standard** for every other first review. Compact uses
+short phrases, standard uses short explanations and detailed explains
+the reasoning behind each conclusion. Keep all required fields in each.
 
-Name the reviewed commit, any uncommitted changes and what you could
-not check. Check the triggers in "Reassessment" before recommending fixes.
+Use the first applicable outcome below as the first heading. Give it in
+words. The report must make sense without color or emoji.
+
+1. **Verification incomplete** when a required check cannot run, its result
+   cannot be verified or coverage falls short. Give the reason, impact and
+   exact retry command. Never claim a pass or issue a clean final entry.
+2. **Change of approach recommended** when "Reassessment" applies.
+3. **Changes required** for blockers, failed checks or other required fixes.
+4. **Decision required** for an outstanding decision or scope question.
+5. **Ready for PR** only when the next step is `/anchor pr <folder>`.
+   Require a final review with all tasks done, clean inputs, passing
+   checks, no blockers or open decisions and all required coverage,
+   including any verified earlier coverage. This gives no approval to publish.
+6. **Review passed** for any other completed review with no blocker or
+   open decision, including a successful interim review.
+
+Use either success outcome only if none of the first four applies.
+Only the last two outcomes mean a clean review. The `clean` marker in an
+entry has a separate meaning below. Missing required tests or other
+demonstrated proof gaps still count as blockers.
+
+After the heading, use this order. Omit empty sections.
+
+1. **One plain sentence.** Name any other applicable outcomes. On the first
+   review explain what is wrong or what passed. On a follow-up lead with
+   what changed and what remains.
+2. **Status.** Give mode, scope or task range, round, reviewed revisions,
+   uncommitted changes, checks and any limits. Count reported findings by
+   kind, excluding save-only findings.
+3. **Required actions.** List every blocker first under any outcome.
+   Give any required reassessment before recommending fixes. Include
+   outstanding decisions and the permitted choices below.
+4. **Changes since the last review.** Use the short statuses in "Follow-up
+   reviews".
+5. **One next command** ends the summary. Use real names and IDs. Retry
+   incomplete verification with the requested options. For a fix use
+   `/anchor plan-feature <folder> round N I1` with the actual finding.
+   Use `/anchor spec-feature <folder>` for a spec change, `/anchor build <task>`
+   for an open task or a stale plan sequence, or `/anchor review <folder>`
+   when final coverage is due. For Ready for PR use `/anchor pr <folder>`.
+6. **Finding details.** Give blockers first, then the other findings from
+   most to least severe. Use "What each finding states" for new and
+   reopened findings. Keep earlier findings short as above.
+7. **Review entry.** Return it last, once, using the format below.
+
+Keep a clean final summary to at most 20 lines, including the heading
+and command. Omit praise, suggestions and future work.
 
 For each new or reopened Important finding, say whether it loses data and
 how the user recovers. For every outstanding decision offer only the
@@ -447,13 +500,16 @@ choices in the applicable row and recommend one.
 Each non-blocking Important finding needs an explicit user decision.
 Offer no choices for Pre-existing, Diagram or Nit findings.
 
-Compare the actual diff with the high-risk areas in REVIEW.md and the rules or
-effects in the task's approval record, if available. When the change affects
-authentication, permissions, private data or handling of untrusted input,
-recommend `/anchor security-review <target>` with the actual file or component
-and the reason. Keep the findings, review line and normal next step. A high
-risk rating alone or a copy edit in a sensitive file does not warrant this
-recommendation. Leave starting the security review to the user.
+Compare the diff with the high-risk areas in REVIEW.md and the rules or
+effects in the task's approval record, if available. For a clean final
+review, report the security checks in the status. Otherwise, when the
+change affects authentication, permissions, private data or untrusted input,
+recommend `/anchor security-review <target>` with the affected component
+and reason in the details. A high risk rating alone or a copy edit in a
+sensitive file does not warrant this recommendation. Keep the normal next
+step. Leave starting the security review to the user.
+
+### Review entry
 
 Give the entry to add under "Reviews" in `tasks.md`, using today's date and
 the current commit:
@@ -535,8 +591,3 @@ Keep user decisions out of the returned entry. Return one entry. Before you
 return it, compare it with the examples: the header, the companion part, the
 counts against the finding lines, the criteria in brackets on each finding
 line and the Previous and Resolved lines of a focused review.
-
-Name the next step, as an exact command: `/anchor chart <finding>` for a finding to
-fix, `/anchor build <task>` for a stale diagram in `plan.md`,
-`/anchor brief <folder>` for one in `spec.md`, `/anchor build <next task>` if tasks
-remain, or `/anchor pr` for a finished feature with a clean review.

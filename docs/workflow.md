@@ -96,6 +96,25 @@ stop and ask how to proceed. Preserve local work.
   reviews are optional, regardless of task count or changes to trust
   boundaries. Wait for the user to request `/anchor review` or
   `/anchor spec-review`. Use only the reviewer for the current application.
+- Both commands accept `[folder] [deep] [compact|standard|detailed]`.
+  Omit the folder to use "Spec:" in CLAUDE.md. Pass only the folder as
+  the controller feature. Give the fresh reviewer the depth and size
+  separately from the folder and interim task range or required final
+  scope. Neither option narrows coverage.
+- **Depth and size.** Standard depth uses the publication rules in the
+  reviewer skill. `deep` adds architecture and maintainability checks
+  and shows new P3 findings as optional improvements. A final review
+  saves them at either depth. An interim review saves none of them.
+  Report size changes wording only. Findings, blockers, required evidence
+  and the entry stay the same. Clean reviews and follow-ups default to
+  compact. Other first reviews default to standard.
+- **Report.** Read the outcome, one sentence, status, required actions,
+  changes and one next command before the findings and entry. Blockers
+  come first. Details distinguish severity from confidence. A clean
+  interim review says **Review passed**. **Ready for PR** requires final
+  coverage and gives no publication approval. If a required check cannot
+  run or its evidence is unavailable, **Verification incomplete** gives
+  the reason, impact and retry command. Never claim a pass in that case.
 - Require final coverage before publication. Request another review if
   behavior, requirements, tests or configuration changed after the last
   final review. Run all required checks on every final review.
@@ -119,7 +138,10 @@ stop and ask how to proceed. Preserve local work.
      own round equal to `M + 1`, ending at a `full review` or older clean
      `all tasks` base.
   3. Saved review entries and their details did not change after each review.
-  4. Every earlier finding traces to verified proof.
+  4. Every earlier Important finding has a verified outcome at each link.
+     An exact carry needs no completed fix. An open optional finding
+     alone needs no linked task, fix proof or decision. Recheck it for
+     changed evidence or impact.
   When prior coverage holds, classify `git log` and `git diff` since the last
   reviewed revisions across all applicable repos: **evidence only** (unchanged
   spec and code, with `plan.md` updated only for verification bookkeeping:
@@ -150,8 +172,9 @@ stop and ask how to proceed. Preserve local work.
   and original criteria. Include all those criteria in scope. Give the
   proof source and observed result. Check it against the original problem.
 
-  Count and number current findings from 1 in report order. For example,
-  if I1 and I2 both affect AC2, resolving I1 leaves I2 open. If I2 is the
+  Count and number current findings from 1 in report order. Renumber
+  carries too, keeping their criteria, descriptions and blocker status.
+  If I1 and I2 both affect AC2, resolving I1 leaves I2 open. If I2 is the
   only remaining blocker and the only Important finding, carry it as I1
   and write `Blockers: I1`. Give its prior round and ID in the report
   outside the copied line. General scope proof cannot close either finding.
@@ -211,9 +234,11 @@ stop and ask how to proceed. Preserve local work.
   and reassess whether their recorded revisions, links and proof still
   establish coverage under the current rules; run a fresh `full review` when
   earlier evidence no longer applies.
-- For changes to logins, permissions, private data or untrusted input, the
-  reviewer recommends `/anchor security-review` with the affected target.
-  The user starts it. The ordinary review still reports its findings and next step.
+- For changes to logins, permissions, private data or untrusted input,
+  report the security checks. In a clean final review keep the summary
+  to 20 lines or fewer and omit suggestions. Otherwise recommend
+  `/anchor security-review` with the affected target in the details.
+  The user starts it. Keep the ordinary review's findings and next step.
 
 For reviewer feedback, paste the comments after `/anchor feedback` or name a
 PR, for example `/anchor feedback #42`. The report checks the relevant commit

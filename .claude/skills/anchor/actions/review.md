@@ -1,7 +1,29 @@
 Start only when the user requests `/anchor review` or `/anchor spec-review`.
-For an explicit interim review, use the requested task range and the
-application selection below. Return the interim report and save its
-task-range entry. Skip final registration and publication checks.
+Both accept `[folder] [deep] [compact|standard|detailed]`. Separate the
+optional folder from the trailing option words. When the first word is
+an option, the folder is omitted. Resolve the folder from the argument
+or "Spec:" in CLAUDE.md at the point permitted by the selected mode.
+Only the resolved folder goes to `--feature` and the verification commands.
+
+For every fresh reviewer, pass depth (standard by default, or `deep`) and
+report size (the requested size, otherwise let the reviewer choose the
+default) as separate instructions alongside the folder and the original
+interim task range or required final scope. The word `standard` selects
+size even after `deep`. Neither option changes coverage, mode, the entry
+format or the controller reply. Keep the original report on a save retry.
+
+If earlier proof is missing, use the full review fallback below when
+it can restore coverage. If a required check cannot run, evidence is
+unavailable or the returned review falls short of required coverage,
+start with the heading **Verification incomplete**.
+Give the actual reason, its impact and the exact command to retry after
+restoring the prerequisite. Keep the command name, real folder, options
+and any task range. Never claim a pass or save a clean final entry.
+
+For an explicit interim review, resolve the folder now. Use the requested
+task range and the application selection below. Return the interim report
+and save its task-range entry. Skip final registration and publication checks.
+
 For a final request run the installed `status` command in “Local final
 reviews” in the trusted docs/workflow.md before candidate discovery.
 For local mode run the installed `review` command there. Handle its events
@@ -14,8 +36,9 @@ registration or control. Never switch modes after a failure.
 
 ## Local final review
 
-Use the installed `anchor_local.local_review` with the registered roots,
-feature and default branch. The application supplies the callbacks below.
+After installed status selects local mode, resolve the folder. Use the
+installed `anchor_local.local_review` with the registered roots, feature
+and default branch. The application supplies the callbacks below.
 Keep the controller running until it returns the saved result.
 
 Before preflight, handle a local `recovery` event with the `recover`
@@ -52,10 +75,11 @@ revision and checks. Stop before dispatch and show the next review command.
    satisfied. On failure stop and describe the retry.
 2. In `dispatch`, start a fresh reviewer using the application selection
    below. Give it only the prepared reviewer skill, trusted workflow and
-   diagrams, disposable roots, feature, scope, round, heads and checked
-   revisions. Do not share the implementation conversation. The controller
-   has run the isolated suite. Require the complete report with the labeled
-   dated entry. Resolve any scope questions with the user before returning
+   diagrams, disposable roots, feature, scope, round, heads, checked
+   revisions, depth and report size. Do not share the implementation
+   conversation. The controller has run the isolated suite. Require the
+   complete report with the labeled dated entry. Resolve any scope
+   questions with the user before returning
    the exact response, entry and this request's run ID to the controller.
    Never construct a response yourself or substitute a different reviewer.
 
@@ -85,9 +109,7 @@ entry never supplies authenticated coverage. Require a fresh full review
 before inheriting coverage in a different mode. A label alone proves
 neither authorship nor approval.
 
-Resolve the requested feature folder, or use "Spec:" in CLAUDE.md. For an
-interim review, pass the folder to the project's spec-review skill as
-usual. Only this outer action saves the review result.
+Resolve the feature folder now. Only this outer action saves the result.
 
 Before starting or retrying a final review or save, reread the feature's
 `tasks.md` and check current revisions and status in the project and, in a
@@ -151,16 +173,19 @@ CLI or the model name in the conversation does not identify the host.
 For final reviews give the reviewer the prepared private
 `.claude/skills/spec-review/SKILL.md`, trusted workflow and diagram rules.
 Ask for the whole report. Pass the absolute snapshot project, code root,
-spec folder, both expected hashes and the host invocation for
-`pinned isolated-checks review`. Read candidate data only in those copies.
+spec folder, required scope, round, depth, size, both expected hashes
+and the host invocation for `pinned isolated-checks review`. Read
+candidate data only in those copies.
 Keep publication credentials outside the worker. Require the worker's
 exit status and both reported hashes. Refuse a missing or mismatched result.
 For interim reviews use the project's skill, live project, code root
-and spec folder and request an interim review. Give the
-reviewer no chat history, summary or opinion. Wait for the report.
+and spec folder. Request an interim review with the original task range,
+depth and size. Give the reviewer no chat history, summary or opinion.
+Wait for the report.
 
 If the host is unknown, the selected reviewer fails, or the report is missing,
-report the reason and how to retry, and stop without trying another host or model.
+report **Verification incomplete** as above and
+stop without trying another host or model.
 Save no review on failure. Remove the temporary checkouts you created.
 
 Show the whole report unchanged. Check the returned entry against its scope,

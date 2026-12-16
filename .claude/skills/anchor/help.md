@@ -152,10 +152,24 @@ missing tests, code written only for tests, and stale diagrams. Saves the
 dated entry, `Scope:`, any `Previous:` link, resolutions and findings under `Reviews`
 in `tasks.md` (uncommitted) and confirms the round and location.
 
-    /anchor spec-review [spec folder]
+    /anchor spec-review [folder] [deep] [compact|standard|detailed]
+    /anchor review [folder] [deep] [compact|standard|detailed]
 
-- `spec folder` (optional): a folder in `specs/`.
-  If omitted: uses "Spec:" in CLAUDE.md.
+- Omit the folder to use "Spec:" in CLAUDE.md, even with options.
+- `deep` adds architecture and maintainability checks and shows new P3
+  findings as optional improvements. A final review saves them at either
+  depth. An interim review saves none of them.
+- Choose `compact` for short phrases, `standard` for short explanations or
+  `detailed` for the reasoning behind each conclusion. The default is
+  compact for clean reviews and follow-ups, standard otherwise. Size
+  changes only the wording. Neither option narrows coverage or changes
+  the requested task range.
+- Read the outcome first. The summary lists blockers before other findings
+  and ends with one command. Details show severity and confidence. The
+  review entry comes last. **Ready for PR** requires final coverage and
+  gives no permission to publish. A successful interim review says
+  **Review passed**. If verification cannot finish, **Verification
+  incomplete** gives the reason, impact and retry command.
 
 - **Standard vs. Accelerated scope:** Round 1 on either path and every final
   round on the standard path (any spec without a single `Brief path:
@@ -165,10 +179,11 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   ancestor in its repo (both repos in a companion), each focused entry's
   `Previous: entry K, round M, at <hashes>` matches the preceding final entry
   with round `M + 1` back to a `full review` or clean `all tasks` base, saved
-  review history is unchanged, and every prior finding traces to verified
-  proof. An older `all tasks` entry with unmet criteria cannot serve as a
-  base because it does not identify its blockers. Request a fresh full review
-  even if later entries describe fixes.
+  review history is unchanged, and every prior Important finding has a
+  verified outcome. An open optional finding alone needs no linked task,
+  fix proof or decision. An older `all tasks` entry with unmet criteria
+  cannot serve as a base because it does not identify its blockers.
+  Request a fresh full review even if later entries describe fixes.
   Scope covers affected criteria for **evidence only** (unchanged spec and
   code), the finding, fix, callers, dependencies and tests for a
   **contained fix**, or every affected area for a **shared change**; missing,
@@ -215,7 +230,8 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   criteria in scope, a proof source and an observed result. For example,
   `  - Resolved I1 [AC2]: T3 export test found the missing column`.
   This resolves only I1. A second finding on AC2 needs its own outcome.
-  Count only current findings. Renumber carries in report order. If the
+  Count only current findings. Renumber carries in report order without
+  changing their criteria, descriptions or blocker status. If the
   old I2 is the only remaining Important finding, it becomes I1. If it
   blocks publication, write `Blockers: I1`. Give its earlier round and ID
   outside the copied line. If a link is missing or ambiguous,
@@ -245,9 +261,10 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   revisions, links and proof still hold; run a fresh `full review` when they do
   not.
 
-Example:
+Examples include
 
     /anchor spec-review specs/001-export-invoices
+    /anchor review deep compact
 
 ## security-review / security
 Review code or a proposed change for security risks. Only reports.

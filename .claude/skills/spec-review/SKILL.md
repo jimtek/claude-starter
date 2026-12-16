@@ -59,9 +59,9 @@ counting. Report a mismatch and stop. Check every required result in the
 selected scope against the plan and candidate. List permitted pending manual
 checks separately.
 
-For an interim review focus on high-impact problems, especially blockers
-for a criterion. Start new tasks at interim round 1. For the same tasks
-increment the last interim round. From round 3 cover changes and affected
+For an interim review check the task range for blockers first, then apply
+"What to publish" to the other findings. Start new tasks at interim round 1.
+Increment the round for the same tasks. From round 3 cover changes and affected
 callers. Use a task range even when all tasks are done. Report behavior,
 tests or configuration changes without a task in either kind of review.
 
@@ -138,8 +138,7 @@ If the classification is uncertain, choose the wider scope. Run all
 required checks on every final review.
 
 ## Deferred cases and scope questions
-Apply this section only to final reviews. For an interim review, report
-high-impact findings in the task range and return the entry for saving.
+Apply this section only to final reviews.
 The spec's "Out of scope" section, "Later" in `tasks.md` and recorded user
 decisions can defer a case. Don't report a deferred case as a finding of
 any kind, and don't ask about it, unless it now exposes a material risk: a
@@ -369,10 +368,9 @@ the current commit:
 
 For a final review of the supplied committed snapshot with passing checks,
 give this entry instead, also when it has findings. `clean` means clean
-inputs and passing checks. It doesn't mean that nothing was found. Write
-`nothing to fix` only when the report lists no finding, not even a Nit.
-Otherwise give the counts, as in the second example. Write `full review`
-for a full scope and `focused review` for a focused scope:
+inputs and passing checks. Write `nothing to fix` only if the entry has
+no findings. Even if the only finding is a save-only Nit, give counts.
+Write `full review` for a full scope and `focused review` for a focused scope:
 
     - YYYY-MM-DD, full review, round 1, at <full code hash>, clean: nothing to fix
       - Scope: AC1, AC2 | Reason: <why this scope> | Proof: <what you verified> | Blockers: none
@@ -406,7 +404,15 @@ from the finding counts and current blocker IDs.
 
       - Resolved I1 [AC1, AC2]: T3 export tests found both required columns
 
-Give the counts in this order:
+Choose the finding lines for the entry separately from the report summary.
+- In a final review, save every reported or save-only finding once. Include
+  eligible discretionary P2 findings beyond the three detailed in a
+  standard report. Save eligible P3 findings at both depths.
+- In standard and deep interim reviews, save reported findings except P3 and
+  any new discretionary P2 beyond the first three across all kinds. Keep
+  blockers and required decisions outside this limit.
+
+Leave "Later" unchanged. Count the saved lines by kind in this order:
 `0 unmet, 2 important, 0 pre-existing, 1 diagram, 1 nit`.
 Count unmet criteria separately as well as under Important. Number Important
 findings I1, I2 and so on in report order. Use the real round and counts.
@@ -414,16 +420,21 @@ A partial review or one run against live uncommitted inputs uses the old
 format without the clean marker. For an interim companion review, give
 both current hashes and note any uncommitted inputs in the entry.
 
-Include one plain text line per reported finding after the dated line and
-any Scope, Previous and Resolved lines.
-Start each line with two spaces, a dash and a space. Number each kind from
-1 in report order (I Important, P Pre-existing, D Diagram, N Nit). Count
-only listed findings. Give the affected criteria in brackets, or [none]
-if none apply. State the problem, location and evidence needed to verify
-a fix. For example, the following line belongs to its dated review.
+After the dated line and any Scope, Previous and Resolved lines, write one
+plain text line per saved finding. Keep report headings, tables and emoji
+out of the entry. Start with two spaces, a dash and a space. Number each
+kind from 1 in report order, then continue with save-only findings
+(I Important, P Pre-existing, D Diagram, N Nit). Give the affected criteria
+in brackets, or [none] if none apply.
+
+Start each new P, D and N description immediately after the colon and space
+with `Severity P<n>.` using the finding's severity. Older entries without
+the prefix remain valid. Leave them unchanged. State the problem, location
+and evidence needed to verify a fix.
 
 ```text
   - I1 [AC1, AC2]: Missing live results for both export flows in the test plan
+  - N1 [none]: Severity P2. help.md omits the retry step.
 ```
 
 Keep user decisions out of the returned entry. Return one entry. Before you

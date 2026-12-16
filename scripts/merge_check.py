@@ -81,7 +81,10 @@ def current_work_only(text):
 
 
 def require_no_merge_in_progress():
-    if git("rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
+    code, _, error = git("rev-parse", "-q", "--verify", "MERGE_HEAD")
+    if code not in (0, 1):
+        raise Stop(f"Cannot inspect merge state: {error}")
+    if code == 0:
         raise Stop("A merge is in progress in this checkout. Finish or abort it first.")
 
 
@@ -225,12 +228,22 @@ def merge(base_sha, next_line):
     blocked = blocked_paths(base_sha)
     if blocked:
         raise Stop("Local changes block the merge: " + ", ".join(blocked) + ". Nothing was merged.")
+    if GIT != "git" and os.environ.get("ANCHOR_SESSION"):
+        code, out, error = git("anchor-merge", base_sha, json.dumps(next_line))
+        if code:
+            raise Stop(f"{error} Inspect the checkout before retrying.")
+        return json.loads(out)
     code, out, error = git("merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base_sha)
+    if code == 125:
+        raise Stop(f"Git policy refused the merge: {error}. Inspect the checkout before retrying.")
     try:
         kept = finish_merge(code, out, error, next_line)
     except Exception as failure:  # any error after the merge starts: leave the checkout as it was
         reason = str(failure) if isinstance(failure, Stop) else f"The merge failed: {failure}."
-        if git("rev-parse", "-q", "--verify", "MERGE_HEAD")[0]:  # Git refused before the merge started
+        state, _, detail = git("rev-parse", "-q", "--verify", "MERGE_HEAD")
+        if state not in (0, 1):
+            raise Stop(f"{reason} Cannot inspect merge state: {detail}") from None
+        if state == 1:
             raise Stop(f"{reason}\nNothing was merged.") from None
         code, _, error = git("merge", "--abort")
         if code:
@@ -247,6 +260,8 @@ def finish_merge(code, out, error, next_line):
     if code and not conflicts:
         raise Stop(f"Git refused the merge: {error or out.decode().strip()}")
     claude = Path("CLAUDE.md")
+    if claude.is_symlink():
+        raise Stop("Cannot resolve a symbolic link as CLAUDE.md.")
     if conflicts:
         if conflicts != ["CLAUDE.md"] or not current_work_only(read(claude)):
             raise Stop("Another conflict: " + ", ".join(conflicts) + ".")
@@ -257,12 +272,37 @@ def finish_merge(code, out, error, next_line):
         write(claude, set_next(read(claude), next_line))
     kept = current_work_lines(read(claude)) if claude.exists() else []
     if claude.exists():
-        git("add", "CLAUDE.md")
+        code, _, error = git("add", "CLAUDE.md")
+        if code:
+            raise Stop(f"Git refused staging: {error}")
     code, out, error = git("commit", "--no-edit")
     if code:
         raise Stop("Git refused the merge commit: " + "\n".join(
             part for part in (out.decode().strip(), error) if part))
     return kept
+
+
+def unsafe_policy(policy, registered):
+    if registered:
+        if any(not root.is_absolute() or not root.is_dir() for root in registered):
+            return True
+        if not registered[1].samefile(Path.cwd()):
+            return True
+        return any(parent.samefile(root) for parent in policy.resolve(strict=True).parents
+                   for root in registered)
+
+
+    # Both helpers must run standalone. Git cannot discover the second
+    # checkout safely until we know the policy is external.
+    for parent in policy.resolve(strict=True).parents:
+        if parent.samefile(Path.cwd()):
+            return True
+        try:
+            (parent / ".git").lstat()  # Includes linked worktrees.
+        except FileNotFoundError:
+            continue
+        return True
+    return False
 
 
 def main(argv=None):
@@ -276,15 +316,16 @@ def main(argv=None):
     two.add_argument("--base-sha", required=True)
     two.add_argument("--next")
     for action in (one, two):
+        action.add_argument("--registered-roots", nargs=2, type=Path)
         action.add_argument("--git-policy", type=Path)
         action.add_argument("--expected-head")
     args = parser.parse_args(argv)
     global GIT
     try:
-        if args.git_policy or args.expected_head:
+        if args.git_policy or args.expected_head or args.registered_roots:
             policy = args.git_policy
             if (not policy or not policy.is_absolute() or not policy.is_file()
-                    or Path.cwd() in policy.resolve().parents or not os.access(policy, os.X_OK)):
+                    or unsafe_policy(policy, args.registered_roots) or not os.access(policy, os.X_OK)):
                 raise Stop("Restore trusted Git policy outside the checkout and retry.")
             GIT = str(policy.resolve())
             code, revision, error = git("rev-parse", "HEAD")

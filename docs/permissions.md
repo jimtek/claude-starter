@@ -154,7 +154,15 @@ Changes to `.anchor/`, `scripts/check-risk.sh` and its tests require permission.
 
 ## Isolation for final review and PR checks
 
-The trusted host must supply the launcher, source, full commit ID and
+In local mode use the private installation in “Local final reviews” in
+docs/workflow.md. Protect its policy, runtime, reports and distribution.
+Use the isolated worker below and a fresh reviewer. No authenticated
+review event or operating system identity prompt is required. Publishing
+still requires a separate explicit user decision and service access.
+Keep the controller and verifier under edit prompts. Never grant blanket
+shell access or give a reviewer the private application pipe.
+
+In authenticated mode the trusted host must supply the launcher, source, full commit ID and
 worker described under “Trusted final review and PR verification” in
 docs/workflow.md. The launcher checks the pin against that source.
 The host must establish trust in the installation and worker separately.
@@ -206,7 +214,7 @@ push. Require the corresponding approval and revalidate the inputs
 before writing. On refusal stop, preserve work and roll back any pending
 merge. No new permission is granted.
 
-Keep authenticated host records, the private export, policy and trusted
+In authenticated mode keep authenticated host records, the private export, policy and trusted
 installation outside candidate and worker access. Only authenticated
 reviewer and user channels may produce events. Check repository identity
 and authorized actors before export. Reject conflicts, missing controls

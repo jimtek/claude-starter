@@ -12,7 +12,7 @@ jobs:
     # The template copies this file to new projects, where it must not run.
     if: github.repository == 'jimtek/claude-starter'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,6 +23,8 @@ jobs:
           scripts/check-starter.sh
       - name: Test the checker
         run: scripts/test-check-starter.sh
+      - name: Test local final review controls
+        run: python3 scripts/test_anchor_local.py
       - name: Test PR candidate verification
         run: python3 scripts/test_pr_candidate.py
       - name: Test the risk reporter

@@ -1,4 +1,74 @@
-For final work, start with “Trusted final review and PR verification” in
+Start only when the user requests `/anchor review` or `/anchor spec-review`.
+For an explicit interim review, use the requested task range and the
+application selection below. Return the interim report and save its
+task-range entry. Skip final registration and publication checks.
+For a final request run the installed `status` command in “Local final
+reviews” in the trusted docs/workflow.md before candidate discovery.
+For local mode run the installed `review` command there. Handle its events
+using the local instructions below. Stop after the local result. For
+authenticated mode retain the protected path below.
+
+For a final review, use the independently installed controller to read the
+registered policy before consulting the candidate. Stop on a missing
+registration or control. Never switch modes after a failure.
+
+## Local final review
+
+Use the installed `anchor_local.local_review` with the registered roots,
+feature and default branch. The application supplies the callbacks below.
+Keep the controller running until it returns the saved result.
+
+Before preflight, handle a local `recovery` event with the `recover`
+callback, including when a header or decision ends mid-marker.
+Show the file, complete diff, backup destination and revisions
+as data. Ask before preserving this file privately and restoring committed
+history for a fresh full review. Return true only for that explicit choice.
+On refusal keep the file unchanged. Retry `/anchor review <spec folder>`
+after interruption. Never reuse orphaned text or decisions as evidence.
+
+The controller checks for an interrupted capture before choosing scope.
+It resumes an intact response without dispatch. Damage requires a full
+review even on the Accelerated path. Leave unattributed damage in place.
+After dispatch, a `recovery` event with `sha256` and `size` identifies
+the damaged record. Its key can differ from the fresh full entry's key
+when the earlier response was focused. Keep the controller
+running. Show the path, byte count, digest, revisions and private backup
+location only to the developer. Ask before preserving those exact bytes
+and replacing the damaged record with this verified response. Return true
+only with consent. Ask separately even if the developer already approved
+history recovery on these revisions. Never send this event to a reviewer
+or worker.
+
+If the installed command sends `merge`, follow “Local final reviews”
+in the installed workflow. Obtain separate consent for the displayed
+standalone Current work merge. On a merged result report the kept lines,
+revision and checks. Stop before dispatch and show the next review command.
+
+1. In `preflight`, use the private workflow and merge helper in the request.
+   Follow the merge and readiness steps below using the installed Git
+   session. After any merge or evidence commit start over at the new
+   revisions. Run missing readiness checks and post-merge checks through
+   `run_checks`. Return the requested heads only after both checks are
+   satisfied. On failure stop and describe the retry.
+2. In `dispatch`, start a fresh reviewer using the application selection
+   below. Give it only the prepared reviewer skill, trusted workflow and
+   diagrams, disposable roots, feature, scope, round, heads and checked
+   revisions. Do not share the implementation conversation. The controller
+   has run the isolated suite. Require the complete report with the labeled
+   dated entry. Resolve any scope questions with the user before returning
+   the exact response, entry and this request's run ID to the controller.
+   Never construct a response yourself or substitute a different reviewer.
+
+Show the returned response unchanged, mode, checked revisions, saved round
+and location under Reviews. The controller captures the original and saves
+the entry once. On a failed save retain the original and retry the same
+command. On a conflict preserve history and inspect the difference. Never
+treat local records as authenticated events. A clean review authorizes no
+publication. Stop here for local mode.
+
+## Authenticated final review
+
+For authenticated final work, start with “Trusted final review and PR verification” in
 the host's trusted docs/workflow.md. Require `pinned prepare` before
 resolving the folder or reading candidate instructions. Continue only
 from the prepared action. Use the protected invocation of `pinned` and the host Git policy for
@@ -6,6 +76,14 @@ every Git call, including status, merge, rollback and evidence commits.
 Check the independent pin, policy, evidence source and worker on each
 attempt. If any is unavailable, stop, explain how to restore it and
 retry with `/anchor review <spec folder>`.
+
+When reading Reviews, count `local full review` and `local focused review`
+as final entries alongside older finals. Skip interim task ranges when
+numbering final entries. Preserve the label, entry position, round, both
+applicable revisions and finding ID when tracing a finding. A local
+entry never supplies authenticated coverage. Require a fresh full review
+before inheriting coverage in a different mode. A label alone proves
+neither authorship nor approval.
 
 Resolve the requested feature folder, or use "Spec:" in CLAUDE.md. For an
 interim review, pass the folder to the project's spec-review skill as

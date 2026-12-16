@@ -13,7 +13,18 @@ commit anything.
 
 Spec folder: $ARGUMENTS (if blank, use "Spec:" in CLAUDE.md).
 
-For a clean final review, use the prepared skill and diagram rules from
+For a local final request use only the independent installation's prepared
+instructions and the disposable roots. Check the supplied isolated results
+against both requested revisions. Require a fresh full review if the request
+says full. Otherwise apply Final review scope below. The local controller
+checks private originals and runs the suite. Do not require authenticated
+records or repeat checks on the host. Stop on missing or mismatched proof.
+Label the report local and use `local full review` or `local focused review`
+in place of the corresponding final header in the examples. Include the mode,
+affected criteria, tested revisions and observed checks. Return the entire
+report and entry to the caller without writing files.
+
+For an authenticated clean final review, use the prepared skill and diagram rules from
 the trusted host. Read candidate evidence only in the supplied temporary
 project and code roots. Check both full hashes. From the snapshot project
 request `pinned isolated-checks review` through the trusted host invocation
@@ -31,10 +42,18 @@ Select the scope under "Final review scope".
 
 Read `REVIEW.md`, then the folder's `spec.md`, `plan.md` and `tasks.md`.
 
+When reading Reviews, count `local full review` and `local focused review`
+as final entries alongside older finals. Skip interim task ranges when
+numbering final entries. Preserve the label, entry position, round, both
+applicable revisions and finding ID when tracing a finding. A local
+entry never supplies authenticated coverage. Require a fresh full review
+before inheriting coverage in a different mode. A label alone proves
+neither authorship nor approval.
+
 ## What to cover
 For a final review use the supplied final round. Check it against the last
 dated final entry marked clean under Reviews: an "all tasks", "full review" or
-"focused review" entry. Start at 1 if absent, otherwise add 1 to that entry's
+"focused review" entry, including labeled local finals. Start at 1 if absent, otherwise add 1 to that entry's
 round. Ignore interim entries, evidence, decisions and task changes when
 counting. Report a mismatch and stop. Check every required result in the
 selected scope against the plan and candidate. List permitted pending manual

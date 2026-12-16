@@ -61,6 +61,214 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
         return proc
 
+    def test_local_final_counts_once(self):
+        # AC3, AC5: legacy, local and interim entries share one history.
+        import pr_candidate as verifier
+        for code, _ in self.finding_histories([None]):
+            self.finding_entry(code, 1, None)
+            self.record(scope="T1", marker="", summary="1 nit")
+            self.finding_entry(code, 2, "AC1, AC2, AC3, AC5", findings=("[AC2]: Missing title",))
+            text = self.tasks.read_text().replace(", full review,", ", local full review,")
+            self.tasks.write_text(text)
+            commit(self.repo)
+            self.record(scope="T1-T2", marker="", summary="nothing to fix")
+            with self.subTest(companion=bool(code)):
+                self.assertEqual(self.invoke("next-round", FEATURE).stdout.strip(), "3")
+                _, lines, _ = verifier.split_reviews(self.tasks.read_text())
+                entries = list(verifier.review_entries(lines))
+                self.assertEqual([record["round"] for _, _, record in entries if record], ["1", "2"])
+                start, end, entry = entries[2]
+                _, _, findings, _ = verifier.check_entry(
+                    entry, lines[start:end], False, {"AC1", "AC2", "AC3", "AC5"}, "", 2)
+                self.assertEqual(findings["I1"].description, "Missing title")
+
+    def test_local_record_cannot_supply_authenticated_coverage(self):
+        import pr_candidate as verifier
+        from unittest.mock import Mock
+        for code, _ in self.finding_histories([None]):
+            team = self.root / "team" if code else self.repo
+            base = self.finding_entry(code, 1, "AC1, AC2, AC3, AC5")
+            self.finding_entry(code, 2, "AC2", base)
+            text = self.tasks.read_text()
+            first = text.replace(", full review,", ", local full review,")
+            second = text.replace(", focused review,", ", local focused review,")
+            local = Mock(mode="local")
+            auth = Mock(mode="authenticated")
+            with self.subTest(companion=bool(code)):
+                for history, source in ((first, auth), (second, local), (second, auth), (second, None)):
+                    with self.assertRaisesRegex(ValueError, "mode|local"):
+                        verifier.final_review(self.repo, team, FEATURE, history, source, sources_only=True)
+                both = first.replace(", focused review,", ", local focused review,")
+                verifier.final_review(self.repo, team, FEATURE, both, local, sources_only=True)
+                self.assertEqual(verifier.next_round(both), 3)
+                self.assertEqual(self.tasks.read_text(), text)
+
+    def test_mixed_registration_workflow(self):
+        # AC1, AC2: preserve distinct spellings of a shared parent.
+        import anchor_local
+        from unittest.mock import patch
+
+        original = self.root
+        alias = original.with_name(original.name.upper())
+        if not alias.exists():
+            alias.symlink_to(original, target_is_directory=True)
+            self.addCleanup(alias.unlink)
+        self.assertTrue(alias.samefile(original))
+        self.root = alias  # The fixture creates the code checkout through this path.
+        record = self.record
+
+        def register_pair(**kwargs):
+            args = original.resolve() / "private", self.repo, alias / "team"
+            anchor_local.register(*args)
+            self.assertEqual(anchor_local.policy(*args), "local")
+            return record(**kwargs)
+
+        with patch.object(self, "record", register_pair):
+            self.snapshot_workflow(True)
+
+    def test_companion_snapshot_workflow(self):
+        self.snapshot_workflow(True)
+
+    def test_standalone_snapshot_workflow(self):
+        self.snapshot_workflow(False)
+
+    def snapshot_workflow(self, companion):
+        # AC1, AC2: keep the original registration through the entire run.
+        self.trusted_source()
+        team = self.repo
+        suffix = ""
+        if companion:
+            team = self.root / "team"
+            init(team)
+            (team / "app").write_text("ready\n")
+            self.base = commit(team)
+            (self.repo / "docs").mkdir()
+            (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            suffix = ", companion " + commit(self.repo)
+        self.record(companion=suffix)
+        events = self.root / "events"
+        events.write_text(json.dumps([self.report_event()]))
+        worker = self.simulated_worker("pass")
+        marker = self.root / "calls"
+        policy = self.source / "policy"
+        policy.write_text('#!/bin/sh\necho call >> "' + str(marker) + '"\nexec git "$@"\n')
+        policy.chmod(0o700)
+        target = self.root / "candidate"
+
+        def run(action, argument, cwd=None, tool=policy, ok=True):
+            options = ["--snapshot-directory", target] if cwd else []
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", SCRIPT, "protected", "--source", self.source,
+                 "--pin", self.pin, "--identity", "project", "--evidence", events,
+                 "--worker", worker, "--git-policy", tool, "--registered-roots", self.repo,
+                 team, *options, action, argument], cwd=cwd or self.repo,
+                text=True, capture_output=True)
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+            return result.stdout.strip()
+
+        run("prepare", self.root / "workflow")
+        copies = json.loads(run("snapshot", target))
+        project, code = Path(copies["project"]), Path(copies["code"])
+        expected = {"project_commit": git(self.repo, "rev-parse", "HEAD"),
+                    "code_commit": git(team, "rev-parse", "HEAD")}
+        self.assertEqual(run("next-round", FEATURE, project), "2")
+        marker.unlink()
+        for root in {self.repo, team, project, code}:
+            inside = root / "policy"
+            inside.write_bytes(policy.read_bytes())
+            inside.chmod(0o700)
+            run("next-round", FEATURE, project, inside, ok=False)
+            self.assertFalse(marker.exists())
+            inside.unlink()
+        self.assertEqual(json.loads(run("isolated-checks", "review", project)), expected)
+        self.assertEqual(run("verify", FEATURE, project),
+                         "Verified code commit " + expected["code_commit"])
+        self.assertEqual(json.loads(run("isolated-checks", "merge")), expected)
+        (team / "moved").write_text("new head")
+        commit(team)
+        run("next-round", FEATURE, project, ok=False)
+
+    def test_registered_roots_allow_independent_checkout_policy(self):
+        self.trusted_source()
+        host = self.root / "host"
+        init(host)
+        marker = self.root / "dispatch"
+        policy = host / "policy"
+        policy.write_text('#!/bin/sh\necho called >> "' + str(marker) + '"\nexec git "$@"\n')
+        policy.chmod(0o700)
+        commit(host)
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ok")
+        commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        commit(self.repo)
+        roots = ["--registered-roots", str(self.repo), str(team)]
+        for repo in (team, self.repo):
+            inside = repo / "policy"
+            inside.write_bytes(policy.read_bytes())
+            inside.chmod(0o700)
+            alias = repo.with_name(repo.name.upper())
+            if not alias.exists():
+                alias.symlink_to(repo, target_is_directory=True)
+            run = self.protected_call(*roots, "--git-policy", str(alias / "policy"))
+            self.assertNotEqual(run.returncode, 0)
+            self.assertFalse(marker.exists())
+        run = self.protected_call(*roots, "--git-policy", str(policy))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(marker.exists())
+        self.assertEqual(json.loads(run.stdout)["code_commit"], git(team, "rev-parse", "HEAD"))
+
+    def test_no_policy_calls_from_either_checkout(self):
+        self.trusted_source()
+        team = self.root / "team"
+        init(team)
+        (team / "label").write_text("ok")
+        commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        commit(self.repo)
+        marker = self.root / "calls"
+        for repo in (self.repo, team):
+            with self.subTest(repo=repo.name):
+                policy = repo / "policy"
+                policy.write_text('#!/bin/sh\necho called >> "' + str(marker) + '"\nexec git "$@"\n')
+                policy.chmod(0o700)
+                alias = repo.with_name(repo.name.upper())
+                if not alias.exists():
+                    alias.symlink_to(repo, target_is_directory=True)
+                run = self.protected_call("--git-policy", str(alias / "policy"))
+                self.assertFalse(marker.exists())
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse((self.root / "trial").exists())
+        outside = self.root / "external"
+        policy.rename(outside)
+        run = self.protected_call("--git-policy", str(outside))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(marker.exists())
+
+    def test_verifier_rejects_directory_aliases(self):
+        self.trusted_source()
+        alias = self.root / self.repo.name.upper()
+        if not alias.exists():
+            alias.symlink_to(self.repo, target_is_directory=True)
+        self.assertTrue(alias.samefile(self.repo))
+        for operation in ("snapshot", "prepare", "policy"):
+            with self.subTest(operation=operation):
+                dest = alias / operation
+                if operation == "policy":
+                    run = self.protected_call("--git-policy", str(alias / "scripts/run-checks.sh"))
+                    self.assertIn("restore trusted Git policy", run.stderr)
+                elif operation == "prepare":
+                    run = self.pinned_call("prepare", dest)
+                else:
+                    run = self.invoke("snapshot", dest)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse(dest.exists())
+        good = self.invoke("snapshot", self.root / "outside")
+        self.assertEqual(good.returncode, 0, good.stderr)
+
     def test_reverted_change_blocks_publication(self):
         self.record()
         hidden = self.repo / "unreviewed"

@@ -1,6 +1,7 @@
 """Prepare clean checkouts and verify a reviewed candidate. Never publishes."""
 import argparse
 from dataclasses import dataclass
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -12,7 +13,8 @@ import sys
 import tempfile
 
 HASH = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
-FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, (all tasks|full review|focused review),"
+FINAL = re.compile(rf"- \d{{4}}-\d{{2}}-\d{{2}}, (?:local (?=full |focused ))?"
+                   rf"(all tasks|full review|focused review),"
                    rf" round (?P<round>[1-9]\d*), at ({HASH})"
                    rf"(?:, companion ({HASH}))?, clean: (?P<summary>.+)")
 COUNTS = re.compile(r"(\d+) unmet, (\d+) important, (\d+) pre-existing, (\d+) diagram, (\d+) nit")
@@ -30,14 +32,33 @@ def criterion_ids(text):
 
 
 GIT = "git"
+SESSION = ContextVar("protected_git", default=None)
 
 
 def git(repo, *args):
+    protected = SESSION.get()
+    if protected:
+        policy, env = protected
+        return subprocess.check_output([policy, "-C", repo, *args], env=env)
     return subprocess.check_output([GIT, "-C", repo, *args])
 
 
 def head(repo):
     return git(repo, "rev-parse", "HEAD").decode().strip()
+
+
+def within(path, root):
+    """Match existing ancestors by identity, even for a new destination."""
+    path = path.resolve()
+    identity = root.stat()
+    for ancestor in (path, *path.parents):
+        try:
+            current = ancestor.stat()
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(current, identity):
+            return True
+    return False
 
 
 def team_repo(project):
@@ -50,21 +71,33 @@ def team_repo(project):
         raise ValueError("expected one relative Code repo path")
     team = (project / matches[0]).resolve(strict=True)
     if (os.path.normpath(matches[0]) != os.path.relpath(team, project)
-            or team == project or team in project.parents or project in team.parents
+            or within(team, project) or within(project, team)
             or Path(os.fsdecode(git(team, "rev-parse", "--show-toplevel")).strip()).resolve() != team):
         raise ValueError("expected a separate team repo at its recorded relative path")
     return team
 
 
+def snapshot_roots(registered, target):
+    # Discovery and registration may spell the same shared ancestor differently.
+    project, team = registered
+    left = [*reversed(project.parents), project]
+    right = [*reversed(team.parents), team]
+    depth = 0
+    for a, b in zip(left, right):
+        if not a.samefile(b):
+            break
+        depth += 1
+    return [target.joinpath("tree", *repo.parts[depth:]) for repo in registered]
+
+
 def snapshot(project, team, target):
-    base = Path(os.path.commonpath([project, team]))
     target = target.resolve()
-    if any(target == repo or repo in target.parents for repo in (project, team)):
+    if any(within(target, repo) for repo in (project, team)):
         raise ValueError("choose a new snapshot directory outside the repositories")
     target.mkdir()  # Refuse to reuse or overwrite a snapshot.
     copies = {}
-    for repo in dict.fromkeys((project, team)):
-        dest = target / "tree" / repo.relative_to(base)
+    pair = (project, team)
+    for repo, dest in dict(zip(pair, snapshot_roots(pair, target))).items():
         dest.parent.mkdir(parents=True, exist_ok=True)
         revision = head(repo)
         subprocess.run([GIT, "clone", "-q", "--no-checkout", "--no-local", "--", repo, dest], check=True)
@@ -94,6 +127,11 @@ def review_entries(lines):
     dated = [i for i, line in enumerate(lines) if re.match(r"^- \d{4}-", line)]
     for start, stop in zip(dated, dated[1:] + [len(lines)]):
         yield start, stop, FINAL.fullmatch(lines[start])
+
+
+def review_mode(record):
+    """The label controls eligibility. Only independent evidence supplies trust."""
+    return "local" if record.string.split(", ", 2)[1].startswith("local ") else "authenticated"
 
 
 def next_round(tasks):
@@ -287,6 +325,7 @@ def check_history(repo, path, reviewed, target, prior, final_lines):
 @dataclass
 class Evidence:
     """Read-only export of authenticated events supplied by the host."""
+    mode = "authenticated"
     identity: str
     events: list
 
@@ -326,7 +365,7 @@ class Evidence:
                 raise ValueError(f"entry {position}: verify the user decision for {finding} before retrying")
 
 
-def final_review(project, team, feature, tasks, evidence=None, *, sources_only=False):
+def final_review(project, team, feature, tasks, evidence=None, *, sources_only=False, pending=None):
     _, lines, _ = split_reviews(tasks)
     finals = []
     for start, stop, record in review_entries(lines):
@@ -343,9 +382,22 @@ def final_review(project, team, feature, tasks, evidence=None, *, sources_only=F
     successor_tasks = ""
     for index in reversed(range(len(finals))):
         start, stop, record = finals[index]
+        if record is None:
+            raise ValueError("invalid previous report, require a full review")
+        if review_mode(record) != getattr(evidence, "mode", "authenticated"):
+            raise ValueError("review mode changed, require a fresh full review in the selected mode")
         kind, number, code, companion, _ = record.groups()
-        if evidence:
+        if pending is not None and start == last:
+            if review_mode(record) != "local" or pending.splitlines() != lines[start:stop]:
+                raise ValueError("pending review mismatch")
+        elif evidence:
             evidence.check(feature, index + 1, lines[start:stop])
+            if review_mode(record) == "local":
+                section = re.split(r"(?m)^## Reviews[ \t]*$", tasks)[1].partition("\n## ")[0]
+                raw = section.split("\n")
+                positions = [i for i, line in enumerate(raw) if line.strip()]
+                if raw[positions[start]:positions[stop - 1] + 1] != lines[start:stop]:
+                    raise ValueError("local report formatting changed, request a fresh full review")
         if sources_only:
             if kind != "focused review":
                 return
@@ -366,7 +418,7 @@ def final_review(project, team, feature, tasks, evidence=None, *, sources_only=F
             # A task naming just the round and ID cannot distinguish these entries.
             successor_tasks = ""
         link, covered, findings, resolutions = check_entry(
-            record, lines[start:stop], start == last, defined, successor_tasks, index + 1)
+            record, lines[start:stop], start == last and pending is None, defined, successor_tasks, index + 1)
         # Walking backwards, every ID omitted by the next focused review
         # must already exist here. Check this even at a legacy full base.
         missing = inherited - defined
@@ -405,12 +457,14 @@ def final_review(project, team, feature, tasks, evidence=None, *, sources_only=F
             if saved != lines[:position]:
                 raise ValueError("review evidence changed between rounds")
         check_history(project, path, before, after, lines[:previous_start], lines[:start])
-    return candidate[3], candidate[4], lines[last:]
+    if pending is None:
+        return candidate[3], candidate[4], lines[last:]
 
 
-def check_delta(repo, reviewed, feature=None, additions=None):
-    git(repo, "merge-base", "--is-ancestor", reviewed, "HEAD")
-    target = head(repo)
+def check_delta(repo, reviewed, feature=None, additions=None, *, target=None):
+    if target is None:
+        target = head(repo)
+    git(repo, "merge-base", "--is-ancestor", reviewed, target)
     commits = git(repo, "rev-list", "--reverse", "--topo-order", "--parents",
                   reviewed + ".." + target).decode().splitlines()
     for line in commits:
@@ -459,9 +513,16 @@ def check_changes(repo, reviewed, target, feature, additions, base=None):
         else:
             prefix, prior, tail = split_reviews(old)
             new_prefix, saved, new_tail = split_reviews(new)
-            initial = prior
-            if base:
-                _, initial, _ = split_reviews(git(repo, "show", base + ":" + path).decode())
+            original = git(repo, "show", base + ":" + path).decode() if base else old
+            _, initial, _ = split_reviews(original)
+            if additions and ", local " in additions[0]:
+                boundary = len(original) - len(tail) + bool(tail)
+                before, after = original[:boundary], original[boundary:]
+                appended = saved[len(initial):]
+                start = "" if before.endswith("\n") else "\n"
+                exact = before + start + "\n".join(appended) + "\n\n" + after
+                if new != (exact if appended else original):
+                    raise ValueError("local review formatting changed: " + path)
             expected = initial + additions
             if ((prefix, tail) != (new_prefix, new_tail) or saved[:len(prior)] != prior
                     or saved != (expected[:len(saved)] if base else expected)):
@@ -479,7 +540,7 @@ def verify(project, team, feature, *, worker=None, evidence=None):
     for repo in revisions:
         clean(repo)
     for name in ("spec", "plan", "tasks"):
-        text = git(project, "show", f"HEAD:{feature}/{name}.md").decode()
+        text = git(project, "show", f"{revisions[project]}:{feature}/{name}.md").decode()
         if re.findall(r"(?m)^Status: (.*)$", text) != ["approved"]:
             raise ValueError(name + " must be approved")
     tasks = text
@@ -489,8 +550,8 @@ def verify(project, team, feature, *, worker=None, evidence=None):
         raise ValueError("every task must be done")
     code, companion, additions = final_review(project, team, feature, tasks, evidence)
     if companion:
-        check_delta(team, code)
-    check_delta(project, companion or code, feature, additions)
+        check_delta(team, code, target=revisions[team])
+    check_delta(project, companion or code, feature, additions, target=revisions[project])
     if worker is None:
         # Legacy local diagnostics. Only protected host verification authorizes publication.
         subprocess.run(["scripts/run-checks.sh"], cwd=project, check=True)
@@ -518,7 +579,7 @@ def isolated_checks(project, team, operation, worker):
         raise ValueError("isolation unavailable: supply an absolute host worker path and retry")
     worker = worker.resolve()
     if (not worker.is_file() or not os.access(worker, os.X_OK)
-            or project in worker.parents or team in worker.parents):
+            or within(worker, project) or within(worker, team)):
         raise ValueError("isolation unavailable: supply a worker outside both repositories and retry")
 
     try:
@@ -566,7 +627,7 @@ WORKFLOW_FILES = (
 def pinned(project, team, args):
     """Only the host supplies this launcher, its source, the full pin and the worker."""
     def outside(path):
-        return all(path != repo and repo not in path.parents for repo in (project, team))
+        return all(not within(path, repo) for repo in (project, team, *args.live_roots))
 
     if not (sys.flags.isolated and sys.flags.no_site) or not outside(Path(__file__).resolve()):
         raise ValueError("retry with python3 -I -S and a trusted launcher outside both repositories")
@@ -616,7 +677,7 @@ def pinned(project, team, args):
 
     command = [args.action, args.argument]
     if args.action in ("verify", "isolated-checks"):
-        if not args.worker:
+        if not args.worker or not outside(args.worker.resolve()):
             raise ValueError("isolation unavailable: supply the trusted worker and retry")
         if args.action == "verify":
             command[0] = "verify-isolated"
@@ -630,14 +691,68 @@ def pinned(project, team, args):
         verifier.write_bytes(script)
         if args.command == "protected":
             command[:0] = ["--host-git", GIT]
+            if args.registered_roots:
+                command[:0] = ["--registered-roots", *args.registered_roots]
         result = subprocess.run([sys.executable, "-I", "-S", verifier, *command], cwd=project)
         if result.returncode:
             raise ValueError("pinned command failed: correct the reported problem and retry")
 
 
+def bind_snapshot(args):
+    """The host owns the snapshot destination and keeps the live registration."""
+    args.live_roots = []
+    target = getattr(args, "snapshot_directory", None)
+    if target is None:
+        return
+    if (args.command != "protected" or not args.registered_roots or not target.is_absolute()
+            or args.action in ("prepare", "snapshot")
+            or (args.action == "isolated-checks" and args.argument not in ("review", "verify"))):
+        raise ValueError("use the registered live roots and a private snapshot for review")
+    if any(not root.is_absolute() for root in args.registered_roots):
+        raise ValueError("use absolute registered roots")
+    live = [root.resolve(strict=True) for root in args.registered_roots]
+    target = target.resolve(strict=True)
+    copies = snapshot_roots(live, target)
+    if (any(within(target, root) or within(root, target) for root in live)
+            or any(root.resolve(strict=True) != root for root in copies)):
+        raise ValueError("expected separate private snapshot roots")
+    args.live_roots = live
+    args.registered_roots = copies
+
+
+def check_snapshot_heads(args):
+    if args.live_roots:
+        for live, copy in zip(args.live_roots, args.registered_roots):
+            if head(live) != head(copy):
+                raise ValueError("snapshot differs from live registration, retry with fresh copies")
+
+
+def unsafe_policy(policy, registered, live):
+    if registered:
+        if any(not root.is_absolute() or not root.is_dir() for root in registered):
+            return True
+        if not registered[0].samefile(Path.cwd()):
+            return True
+        return any(parent.samefile(root) for parent in policy.resolve(strict=True).parents
+                   for root in (*registered, *live))
+
+    # Both helpers must run standalone. Git cannot discover the second
+    # checkout safely until we know the policy is external.
+    for parent in policy.resolve(strict=True).parents:
+        if parent.samefile(Path.cwd()):
+            return True
+        try:
+            (parent / ".git").lstat()  # Includes linked worktrees.
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     global GIT
+    parser.add_argument("--registered-roots", nargs=2, type=Path)
     parser.add_argument("--host-git", type=Path)
     cmd = parser.add_subparsers(dest="command", required=True)
     cmd.add_parser("snapshot").add_argument("directory", type=Path)
@@ -655,6 +770,8 @@ def main():
         action.add_argument("--identity")
         action.add_argument("--evidence", type=Path)
     trusted = cmd.add_parser("pinned", aliases=["protected"])
+    trusted.add_argument("--registered-roots", nargs=2, type=Path, default=argparse.SUPPRESS)
+    trusted.add_argument("--snapshot-directory", type=Path)
     trusted.add_argument("--git-policy", type=Path)
     trusted.add_argument("--source", type=Path)
     trusted.add_argument("--identity")
@@ -664,10 +781,11 @@ def main():
     trusted.add_argument("action", choices=("prepare", "sources", "snapshot", "next-round", "verify", "isolated-checks"))
     trusted.add_argument("argument")
     args = parser.parse_args()
+    bind_snapshot(args)
     if args.command == "protected" or args.host_git:
         policy = args.git_policy if args.command == "protected" else args.host_git
         if (not policy or not policy.is_absolute() or not policy.is_file()
-                or Path.cwd() in policy.resolve().parents or not os.access(policy, os.X_OK)):
+                or unsafe_policy(policy, args.registered_roots, args.live_roots) or not os.access(policy, os.X_OK)):
             raise ValueError("restore trusted Git policy outside the candidate and retry")
         GIT = str(policy.resolve())
     if args.command in ("pinned", "protected"):
@@ -685,8 +803,13 @@ def main():
         print(next_round(git(project, "show", f"HEAD:{args.feature}/tasks.md").decode()))
         return
     team = team_repo(project)
+    if args.registered_roots and not all(a.samefile(b) for a, b in
+                                         zip(args.registered_roots, (project, team))):
+        raise ValueError("discovered repositories differ from trusted registration")
     if args.command in ("pinned", "protected"):
+        check_snapshot_heads(args)
         pinned(project, team, args)
+        check_snapshot_heads(args)
     elif args.command == "verify-isolated":
         verify(project, team, args.feature, worker=args.worker, evidence=Evidence.load(args))
     elif args.command == "sources":

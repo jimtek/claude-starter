@@ -1,9 +1,83 @@
-For the setup PR follow setup.md. For a feature PR start with “Trusted
+For a final request run the installed `status` command in “Local final
+reviews” in the trusted docs/workflow.md before candidate discovery.
+For local mode run the installed `pr` command there. Handle its events
+using the local instructions below. Stop after the local result. For
+authenticated mode retain the protected path below.
+
+For the setup PR follow setup.md. For a feature PR read the mode from the independent installation.
+## Local publication
+
+Use the installed controller's `publish_local` for the whole operation.
+Supply the registered pair, feature, default branch and public title and
+body. Follow the template, merge and testing guidance below. Check the
+merge with the installed scripts/merge_check.py before approval. If a
+merge is needed, follow the installed workflow's `merge` event procedure.
+Ask separately for the displayed standalone Current work merge. Stop after
+the merge checks. Show the new revision, kept lines and required review
+command. Never take publication approval as merge consent. Keep
+companion paths, private spec IDs and review records out of both public
+fields. Prepare one exact saved review entry plus its approved decisions
+or start with committed bookkeeping. Keep other changes separate.
+
+For an intentional edit, read the open PR before drafting. Preserve human
+edits. Include the exact original lookup record as `existing` alongside
+the proposed title and body in the `draft` reply. Without this record,
+different text stops publication. If the PR changed, refresh the draft.
+
+Use the registered GitHub HTTPS origin and the host's GitHub CLI for
+private access. The adapter restricts its credential helper to that exact
+destination. Keep credentials out of the controller input, hooks and
+worker. Restore the host registration or sign in separately if needed.
+Never change the disabled starter push URL or enable a starter hook on
+companion main. Active hooks must pass in isolation.
+
+The trusted application supplies three callbacks.
+
+- `lookup(route)` queries open requests for the same destination repository,
+  head and base. Return null for confirmed absence only. Otherwise return
+  one record with route, number, title, body and revision from headRefOid.
+  Stop on ambiguous results, errors or conflicting human edits.
+- `approve(scope)` shows the entire proposal including the private diff,
+  both branches and revisions, destination, mode and public text. For an
+  update show the PR number and both versions of the title and body. Show
+  `remote_ref` and `remote_head`. Display an all-zero head as “branch
+  absent”. Approval covers only that exact starting state. Ask the
+  user once to commit this bookkeeping, verify, push and create or update
+  this PR. Return true only for that explicit decision. Never accept
+  findings, authorize a merge or reuse the decision on a retry.
+- `submit(route, previous, title, body, revision)` rechecks the host before
+  writing. Create only on confirmed absence. Update only the exact matching
+  previous request, preserving human edits. Its head can reflect the
+  approved push. Check the number, route, revision and both fields again
+  before writing. Never retry a write internally.
+  Signal a timeout on a lost response so the controller checks the remote.
+  After a refusal inspect the reported state and rerun `/anchor pr` with
+  fresh approval. Confirm CI for the returned revision as in step 6 below.
+
+The controller runs `verify_local` after approved
+bookkeeping. It requires the original private response and decisions, the
+same-mode coverage chain and all intervening parent comparisons. It runs
+the full suite in isolation and rechecks the inputs. Match both reported
+revisions. If evidence is unavailable, keep the existing history and run
+a fresh full review. Never switch modes or substitute local diagnostics.
+Verification alone grants no publication approval.
+
+## Authenticated publication
+
+For authenticated mode start with “Trusted
 final review and PR verification” in the host's trusted docs/workflow.md.
 Require `pinned prepare` before resolving the folder or reading candidate
 files. Continue only from the prepared action, workflow and helpers.
 If the trusted source, pin or worker is unavailable, explain how to
 restore it and retry with `/anchor pr <spec folder>`. Do not publish.
+
+When reading Reviews, count `local full review` and `local focused review`
+as final entries alongside older finals. Skip interim task ranges when
+numbering final entries. Preserve the label, entry position, round, both
+applicable revisions and finding ID when tracing a finding. A local
+entry never supplies authenticated coverage. Require a fresh full review
+before inheriting coverage in a different mode. A label alone proves
+neither authorship nor approval.
 
 Use the protected invocation of `pinned`. Require the host Git policy
 for all Git operations from discovery through push, including bookkeeping
@@ -88,8 +162,9 @@ update one PR. The user merges it.
    from the plan's Test strategy. Give its observed result for this candidate,
    or mark it pending and say what remains to be checked. In a
    companion keep private paths, spec IDs and companion review history out of
-   the team PR. Show the destination, base, source branch, body, and any
-   pending bookkeeping diff to commit (or note when matching bookkeeping is
+   the team PR. Show the destination, base, source branch, body,
+   full destination ref, current remote revision or confirmed absence, and
+   any pending bookkeeping diff to commit (or note when matching bookkeeping is
    already committed). Ask once for approval to commit any pending bookkeeping
    diff, verify the candidate, push and create or update this PR. Tool
    permissions still apply. If the user declines, stop.
@@ -126,9 +201,13 @@ update one PR. The user merges it.
    check or access issue and rerunning `/anchor pr <spec folder>`).
 5. Recheck the destination, Git policy and authenticated records. Reread the independent source and pin, both original heads, the branch
    identity and review evidence in `tasks.md` before pushing. On any change since verification,
-   stop, show the differences and return to fresh verification (showing
-   any scope change) before publishing. Push the verified SHA to
-   the approved source branch with an explicit refspec and a normal push.
+   stop, show the differences and require fresh approval and verification.
+   Use the protected host to update only the approved destination ref to
+   the verified SHA. Require a conditional write against the exact approved
+   remote SHA or confirmed absence. For an existing branch independently
+   prove fast-forward ancestry first. Refuse missing proof, stale state or
+   an unsupported host. Never rewrite history. Verify the resulting remote
+   SHA before submitting the PR.
    Look up an open PR by head repo, head branch, base repo and base branch.
    Reuse it on retries. Create one only when none matches. For GitHub use
    `gh pr create` or update the matching PR. Supply multiline text with

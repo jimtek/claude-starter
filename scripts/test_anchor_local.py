@@ -1,0 +1,2444 @@
+"""Exercise the local controller with disposable project and companion roots."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import anchor_local as local
+
+
+class LocalTests(unittest.TestCase):
+    def interrupted_focused_reviews(self):
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+        for args, path in self.review_projects():
+            spec = path.with_name("spec.md")
+            spec.write_text("Brief path: Accelerated\n" + spec.read_text())
+            commit(args[1])
+            store = local.LocalEvidence(*args[:3])
+            first = self.save_fixture_review(args, path)
+            previous = store.original(first)["entry"].split(", at ")[1].split(", clean:")[0]
+            def focused(request):
+                result = self.reply(request)
+                entry = result["entry"].replace("local full review", "local focused review")
+                entry += "\n  - Previous: entry 1, round 1, at " + previous
+                return dict(result, entry=entry, response="Follow-up\n" + entry)
+            scopes = []
+            def run(dispatch, recover=None):
+                def respond(request):
+                    self.assertEqual(request["checks"], request["heads"])
+                    scopes.append(request["scope"])
+                    return dispatch(request)
+                return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                          dispatch=respond, recover=recover)
+            base = path.read_bytes()
+            with patch.object(local, "save_response", side_effect=OSError("interrupted")) as save:
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    run(focused)
+            self.assertEqual(scopes, ["focused eligible"])
+            self.assertEqual(path.read_bytes(), base)
+            scopes.clear()
+            yield args, path, store, save.call_args.args[1], run, focused, scopes
+
+    def test_damaged_focused_capture_requires_full_review(self):
+        # AC2, AC3. Resume an intact original. Never guess which legacy file to replace.
+        from test_pr_candidate import commit
+        for args, path, store, key, run, focused, scopes in self.interrupted_focused_reviews():
+            with self.subTest(layout=args[2].name):
+                base = path.read_bytes()
+                private = {p: p.read_bytes() for p in store.directory.iterdir()}
+                saved = run(self.fail, self.fail)
+                self.assertEqual(saved["key"], key)
+                self.assertEqual(path.read_text().count("local focused review"), 1)
+                self.assertFalse(scopes)
+                path.write_bytes(base)
+                record = store.path(key)
+                record.write_bytes(b"legacy damage")
+                # The private capture is now missing its pending reference.
+                with self.assertRaisesRegex(ValueError, "fresh full review"):
+                    run(focused, self.fail)
+                self.assertEqual(scopes, ["full"])
+                self.assertEqual(path.read_bytes(), base)
+                (args[1] / "app").write_text("next revision " + args[2].name)
+                commit(args[1])
+                # A stale reference cannot authorize a prompt on new revisions.
+                for old, data in private.items():
+                    if not old.exists():
+                        old.write_bytes(data)
+                result = run(self.reply, self.fail)
+                self.assertEqual(scopes, ["full", "full"])
+                self.assertEqual(result["round"], 2)
+                self.assertEqual(record.read_bytes(), b"legacy damage")
+
+    def test_focused_capture_restart_preserves_consent(self):
+        # AC3. A full reply has a different key from the interrupted focused reply.
+        import hashlib
+        from unittest.mock import patch
+        for args, path, store, key, run, focused, scopes in self.interrupted_focused_reviews():
+            with self.subTest(layout=args[2].name):
+                base = path.read_bytes()
+                record = store.path(key)
+                damaged = b"broken focused capture"
+                record.write_bytes(damaged)
+                other = store.path("f" * 64)
+                other.write_bytes(b"unrelated")
+                offers = []
+                def approve(offer):
+                    self.assertEqual(offer["path"], str(record))
+                    self.assertEqual(offer["sha256"], hashlib.sha256(damaged).hexdigest())
+                    offers.append(offer)
+                    return True
+                with self.assertRaisesRegex(ValueError, "private recovery declined"):
+                    run(self.reply, lambda offer: not approve(offer))
+                self.assertEqual(scopes, ["full"])
+                self.assertFalse(Path(offers[-1]["backup"]).exists())
+                with self.assertRaisesRegex(ValueError, "fresh full review"):
+                    run(focused, self.fail)
+                with patch.object(local, "atomic_save", side_effect=OSError("backup failed")):
+                    with self.assertRaisesRegex(OSError, "backup failed"):
+                        run(self.reply, approve)
+                self.assertEqual(record.read_bytes(), damaged)
+                def change(offer):
+                    record.write_bytes(b"changed")
+                    return True
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    run(self.reply, change)
+                self.assertEqual(record.read_bytes(), b"changed")
+                record.write_bytes(damaged)
+                scopes.clear()
+                offers.clear()
+                with patch.object(local, "save_response", side_effect=OSError("restart")):
+                    with self.assertRaisesRegex(OSError, "restart"):
+                        run(self.reply, approve)
+                self.assertEqual(path.read_bytes(), base)
+                self.assertEqual(len(offers), 1)
+                self.assertEqual(Path(offers[0]["backup"]).read_bytes(), damaged)
+                result = run(self.fail, self.fail)
+                self.assertEqual(run(self.fail, self.fail), result)
+                self.assertEqual(scopes, ["full"])
+                self.assertNotEqual(result["key"], key)
+                self.assertEqual(store.original(result["key"])["decisions"], {})
+                self.assertEqual(path.read_text().count("local full review, round 2"), 1)
+                self.assertNotIn("local focused review", path.read_text())
+                self.assertEqual(other.read_bytes(), b"unrelated")
+
+    def test_history_backup_does_not_authorize_private_recovery(self):
+        # AC3. A second interruption on the same heads needs its own consent.
+        import hashlib
+        from unittest.mock import patch
+        for args, path, key in self.orphaned_reviews():
+            with self.subTest(layout=args[2].name):
+                store = local.LocalEvidence(*args[:3])
+                record = store.path(key)
+                history = path.read_bytes()
+                offers, calls = [], []
+                def fresh(request):
+                    calls.append(request["scope"])
+                    return self.reply(request, finding=True)
+                def run(recover=None):
+                    return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                              dispatch=fresh, recover=recover)
+                with patch.object(local, "run_checks", side_effect=ValueError("offline")):
+                    with self.assertRaisesRegex(ValueError, "offline"):
+                        run(lambda offer: offers.append(offer) or True)
+                self.assertEqual(Path(offers[0]["backup"]).read_bytes(), history)
+                self.assertFalse(calls)
+                clean = path.read_bytes()
+                damaged = b"new damage after the history backup"
+                record.write_bytes(damaged)
+                with self.assertRaisesRegex(ValueError, "private recovery declined"):
+                    run(lambda offer: offers.append(offer) or False)
+                self.assertEqual(len(offers), 2)
+                self.assertEqual(offers[1]["path"], str(record))
+                self.assertEqual(offers[1]["sha256"], hashlib.sha256(damaged).hexdigest())
+                self.assertFalse(Path(offers[1]["backup"]).exists())
+                with self.assertRaisesRegex(ValueError, "private recovery declined"):
+                    run()
+                self.assertEqual(record.read_bytes(), damaged)
+                self.assertEqual(path.read_bytes(), clean)
+                calls.clear()
+                result = run(lambda offer: offers.append(offer) or True)
+                self.assertEqual(len(offers), 3)
+                self.assertEqual(Path(offers[2]["backup"]).read_bytes(), damaged)
+                self.assertEqual(result["key"], key)
+                self.assertEqual(run(lambda offer: self.fail("duplicate prompt")), result)
+                self.assertEqual(calls, ["full"])
+                self.assertEqual(store.original(key)["decisions"], {})
+                self.assertEqual(path.read_text().count("local full review"), 1)
+
+    def test_recovery_handles_damaged_capture_before_save(self):
+        # AC3. The private response may be damaged before tasks.md changes.
+        from test_pr_candidate import git
+        from unittest.mock import patch
+        for args, path in self.review_projects():
+            store = local.LocalEvidence(*args[:3])
+            heads = [git(root, "rev-parse", "HEAD") for root in args[1:3]]
+            base = path.read_text()
+            request = dict(project=args[1], code=args[2], heads=heads, round=1, run_id="fixture")
+            reply = self.reply(request, finding=True)
+            key = store.capture(args[3], heads, base, reply["response"], reply["entry"])
+            record = store.path(key)
+            damaged = b"damaged private response\xff"
+            record.write_bytes(damaged)
+            other = store.path("f" * 64)
+            other.write_bytes(b"unrelated damage")
+            prior = self.reply(request, finding=True)["entry"].replace("Layout problem", "Earlier finding")
+            previous = store.capture(args[3], heads, base + "\n", prior, prior)
+            store.decide(previous, "I1", "Keep earlier reason")
+            previous_bytes = store.path(previous).read_bytes()
+            calls, offers = [], []
+            def fresh(info):
+                calls.append(info["scope"])
+                return self.reply(info, finding=True)
+            def run(consent):
+                return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                          dispatch=fresh, recover=consent)
+            with self.assertRaisesRegex(ValueError, "recover"):
+                run(lambda offer: offers.append(offer) or False)
+            self.assertEqual(offers[0]["path"], str(record))
+            self.assertEqual(offers[0]["heads"], heads)
+            self.assertFalse(Path(offers[0]["backup"]).exists())
+            self.assertEqual(record.read_bytes(), damaged)
+            with patch.object(local, "atomic_save", side_effect=OSError("backup failed")):
+                with self.assertRaisesRegex(OSError, "backup failed"):
+                    run(lambda offer: True)
+            self.assertEqual(record.read_bytes(), damaged)
+            def change(offer):
+                record.write_bytes(b"new state")
+                return True
+            with self.assertRaisesRegex(ValueError, "changed"):
+                run(change)
+            self.assertEqual(record.read_bytes(), b"new state")
+            self.assertEqual(path.read_text(), base)
+            record.write_bytes(damaged)
+            calls.clear()
+            with patch.object(local, "save_response", side_effect=OSError("restart")):
+                with self.assertRaisesRegex(OSError, "restart"):
+                    run(lambda offer: offers.append(offer) or True)
+            self.assertEqual(Path(offers[-1]["backup"]).read_bytes(), damaged)
+            self.assertEqual(path.read_text(), base)
+            result = run(lambda offer: self.fail())
+            self.assertEqual(run(lambda offer: self.fail()), result)
+            self.assertEqual(calls, ["full"])
+            self.assertEqual(result["key"], key)
+            self.assertEqual(store.original(key)["decisions"], {})
+            self.assertEqual(path.read_text().count("local full review"), 1)
+            self.assertEqual(other.read_bytes(), b"unrelated damage")
+            self.assertEqual(store.path(previous).read_bytes(), previous_bytes)
+
+    def test_recovery_handles_incomplete_markers(self):
+        # AC3. A cut marker is recoverable only at the committed insertion boundary.
+        from unittest.mock import patch
+        for args, path, key in self.orphaned_reviews():
+            store = local.LocalEvidence(*args[:3])
+            complete = path.read_bytes()
+            tail = complete[complete.index(b"## Later"):]
+            for marker in (b"review, rou", b"- Acc"):
+                with self.subTest(layout=args[2].name, marker=marker):
+                    store.path(key).unlink(missing_ok=True)
+                    saved = complete[:complete.index(marker) + len(marker)] + tail
+                    offers, calls = [], []
+                    def fresh(request):
+                        calls.append(request["scope"])
+                        return self.reply(request, finding=True)
+                    def run(consent):
+                        return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                                  dispatch=fresh, recover=consent)
+                    path.write_bytes(saved)
+                    with self.assertRaisesRegex(ValueError, "retry /anchor review"):
+                        run(lambda offer: offers.append(offer) or False)
+                    self.assertEqual(path.read_bytes(), saved)
+                    self.assertIn(marker.decode(), offers[0]["diff"])
+                    with patch.object(local, "atomic_save", side_effect=OSError("interrupted")):
+                        with self.assertRaisesRegex(OSError, "interrupted"):
+                            run(lambda offer: True)
+                    self.assertEqual(path.read_bytes(), saved)
+                    for conflict in (saved + b"other edit", saved.replace(marker, marker + b"wrong")):
+                        path.write_bytes(conflict)
+                        with self.assertRaisesRegex(ValueError, "conflict"):
+                            run(lambda offer: self.fail("unrelated change"))
+                        self.assertEqual(path.read_bytes(), conflict)
+                    self.assertFalse(calls)
+                    path.write_bytes(saved)
+                    result = run(lambda offer: True)
+                    self.assertEqual(Path(offers[0]["backup"]).read_bytes(), saved)
+                    self.assertEqual(run(lambda offer: self.fail()), result)
+                    self.assertEqual(calls, ["full"])
+                    self.assertEqual(path.read_text().count("local full review"), 1)
+                    self.assertNotIn("- Accepted", path.read_text())
+                    self.assertEqual(store.original(result["key"])["decisions"], {})
+
+    def test_registration_refuses_substituted_home(self):
+        # AC1, AC2. Switch the requested home immediately before its first open.
+        import os
+        from unittest.mock import patch
+        original = os.open
+        for team in (self.project, self.team):
+            for populated in (False, True):
+                with self.subTest(layout=team.name, populated=populated):
+                    parent = self.root / (team.name + str(populated))
+                    parent.mkdir()
+                    home, replacement = parent / "private", parent / "existing"
+                    replacement.mkdir(mode=0o700)
+                    if populated:
+                        (replacement / "keep").write_bytes(b"unchanged")
+                    before = replacement.stat()
+                    def substitute(name, *args, **kwargs):
+                        if name == home.name and home.is_dir() and replacement.exists():
+                            home.rename(parent / "original")
+                            replacement.rename(home)
+                        return original(name, *args, **kwargs)
+                    with patch.object(os, "open", substitute), self.assertRaises((ValueError, OSError)):
+                        local.register(home, self.project, team)
+                    self.assertTrue(os.path.samestat(before, home.stat()))
+                    self.assertEqual(home.stat().st_mode, before.st_mode)
+                    self.assertEqual(sorted(p.name for p in home.iterdir()), ["keep"] if populated else [])
+                    if populated:
+                        self.assertEqual((home / "keep").read_bytes(), b"unchanged")
+                    home.rename(replacement)
+                    local.register(home, self.project, team)
+                    self.assertEqual(local.policy(home, self.project, team), "local")
+
+    def test_push_requires_approved_remote_head(self):
+        # AC2, AC4. Change the bare ref after the last check, at Git invocation.
+        import os, shlex, shutil, subprocess
+        from test_pr_candidate import commit, git
+        worker = 'import json\nprint(json.dumps(dict(json.load(sys.stdin), isolated=True, status="passed")))'
+        real = shlex.quote(shutil.which("git"))
+        shim, marker = self.root / "git", self.root / "attempt"
+        ref = "refs/heads/topic"
+        for args, active in self.git_fixture(worker):
+            repo = args[2]
+            remote = self.root / ("remote-" + repo.name)
+            git(remote.parent, "init", "--bare", "-q", str(remote))
+            git(repo, "remote", "add", "origin", str(remote))
+            first = git(repo, "rev-parse", "HEAD")
+            (repo/"app").write_text("next")
+            old = commit(repo)
+            (repo/"app").write_text("final")
+            target = commit(repo)
+            divergent = git(repo, "commit-tree", "HEAD^{tree}", "-m", "unrelated")
+            git(remote, "fetch", "-q", str(repo), target, divergent)
+            zero = "0" * len(target)
+            argv = ["push", "origin", target + ":" + ref]
+            for expected, competing in ((old, zero), (old, first), (zero, first), (old, target)):
+                git(remote, "update-ref", ref, expected)
+                marker.unlink(missing_ok=True)
+                shim.write_text(f"""#!/bin/sh
+set -e
+case " $* " in
+  *" push "*)
+    {real} -C {shlex.quote(str(remote))} update-ref {ref} {competing} {expected}
+    touch {shlex.quote(str(marker))};;
+esac
+exec {real} "$@"
+""")
+                shim.chmod(0o755)
+                grant = dict(repository=str(repo), branch="topic", argv=argv, destination=str(remote),
+                             tree=git(repo, "write-tree"), remote_head=expected,
+                             heads=[git(root, "rev-parse", "HEAD") for root in args[1:]])
+                with local.git_session(*args, default_branch="main", approval=grant) as (installed, env):
+                    env["PATH"] = str(self.root) + os.pathsep + env["PATH"]
+                    result = subprocess.run([installed.git_policy, "-C", repo, *argv], env=env, capture_output=True)
+                self.assertTrue(marker.exists(), result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(git(remote, "for-each-ref", "--format=%(objectname)", ref),
+                                 "" if competing == zero else competing)
+
+    def test_push_preserves_fast_forward_only(self):
+        # AC4, AC5. Even approval of a divergent head cannot authorize rewriting it.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            repo = args[2]
+            ref = "refs/heads/topic"
+            git(repo, "commit", "-q", "--allow-empty", "-m", "advance")
+            self.save_fixture_review(args, path)
+            revision = git(repo, "rev-parse", "HEAD")
+            parent = git(repo, "rev-parse", "HEAD^")
+            other = git(repo, "commit-tree", "HEAD^{tree}", "-m", "other")
+            git(remote, "fetch", "-q", str(repo), revision, other)
+            writes = []
+            def approve(scope):
+                self.assertEqual(scope.get("remote_ref"), ref)
+                self.assertEqual(scope["remote_head"], git(remote, "rev-parse", ref))
+                return True
+            def submit(route, prior, title, body, target):
+                writes.append(dict(route=route, number=1, title=title, body=body, revision=target))
+            def publish():
+                return local.publish_local(*args, default_branch="main", title="Checks", body="Tested",
+                                           approve=approve, submit=submit,
+                                           lookup=lambda route: writes[-1] if writes else None)
+            git(remote, "update-ref", ref, other)
+            with self.assertRaisesRegex(ValueError, "fast-forward|approval"):
+                publish()
+            self.assertEqual(git(remote, "rev-parse", ref), other)
+            self.assertFalse(writes)
+            git(remote, "update-ref", ref, parent)
+            self.assertEqual(publish()["revision"], revision)
+            self.assertEqual(git(remote, "rev-parse", ref), revision)
+            self.assertEqual(len(writes), 1)
+
+
+    def merge_projects(self):
+        import os, json, shutil, subprocess, sys
+        from test_merge_check import CLAUDE
+        from test_pr_candidate import commit, git
+        # Route the policy's HTTPS base fetch to a local branch in this fixture.
+        shim = self.root / "git"
+        shim.write_text('#!/bin/sh\ncase " $* " in\n'
+                        '  *" fetch --quiet origin main "*) exec "' + shutil.which("git") +
+                        '" -C "$2" fetch -q . main;;\nesac\nexec "' + shutil.which("git") + '" "$@"\n')
+        shim.chmod(0o755)
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
+        marker = self.root / "fail"
+        worker = f'''import json, pathlib
+q = json.load(sys.stdin)
+hook = "--anchor-hook" in sys.argv
+marker = pathlib.Path({str(marker)!r})
+if marker.exists() and marker.read_text() == ("hook" if hook else "suite"):
+    sys.exit(1)
+print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{"clean":True}}))))
+'''
+        for args, active in self.git_fixture(worker):
+            project, repo = args[1:]
+            folder = project / "specs/001-demo"
+            folder.mkdir(parents=True, exist_ok=True)
+            for name in ("plan", "spec", "tasks"):
+                (folder / (name + ".md")).write_text("Status: approved\n## T1: Demo\n- Done: yes\n## Reviews\n")
+            if repo != project:
+                (project / "docs").mkdir()
+                (project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                commit(project)
+            git(repo, "remote", "add", "origin", "https://example.invalid/demo.git")
+            path = repo / "CLAUDE.md"
+            path.write_text(CLAUDE)
+            commit(repo)
+            git(repo, "switch", "-qc", "main")
+            path.write_text(CLAUDE.replace("Task: T1", "Task: T2"))
+            base = commit(repo)
+            git(repo, "switch", "-q", "topic")
+            path.write_text(CLAUDE.replace("Task: T1", "Task: T3"))
+            head = commit(repo)
+
+            def command(action, consent=None):
+                cmd = [sys.executable, "-IS", active.worker.with_name("anchor_local.py"),
+                       action, *args, "--base", "main", "--feature", "specs/001-demo"]
+                with subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as child:
+                    if consent is None:
+                        return child.communicate("")[0]
+                    first = child.stdout.readline()
+                    if not first:
+                        self.fail(child.communicate()[1])
+                    event = json.loads(first)
+                    self.assertEqual(event["event"], "merge")
+                    info = event["details"]
+                    self.assertEqual((info["branch"], info["head"], info["base_sha"]), ("topic", head, base))
+                    answer = consent()
+                    out, err = child.communicate(json.dumps(dict(nonce=event["nonce"], result=answer)) + "\n")
+                    return child.returncode, out, err
+            yield args, command, head, base, marker
+
+    def test_installed_current_work_merge(self):
+        # AC2, AC4, AC5. Stop the original attempt after a separately approved merge.
+        import json
+        from test_pr_candidate import git
+        for args, command, head, base, marker in self.merge_projects():
+            repo = args[2]
+            if args[1] != repo:
+                for action in ("review", "pr"):
+                    self.assertEqual(command(action), "")
+                self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+                continue
+            code, out, err = command("review", lambda: True)
+            self.assertEqual(code, 0, err)
+            result = json.loads(out)
+            merged = git(repo, "rev-parse", "HEAD")
+            self.assertEqual(git(repo, "show", "-s", "--format=%P", merged), head + " " + base)
+            self.assertEqual(result["merge_sha"], merged)
+            self.assertIn("Task: T3", str(result["kept"]))
+            self.assertEqual(result["checks"], dict(project_commit=merged, code_commit=merged))
+            self.assertIn("/anchor review", result["next"])
+            self.assertEqual(json.loads(command("review"))["event"], "preflight")
+            self.assertEqual(git(repo, "rev-parse", "HEAD"), merged)
+
+    def test_installed_merge_refusals(self):
+        # AC2, AC4. Declines, changed inputs and failures never reach PR submission.
+        from test_pr_candidate import git
+        for args, command, head, base, marker in self.merge_projects():
+            repo = args[2]
+            def rejected(consent):
+                code, out, err = command("pr", consent)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out, "")
+                return err
+            rejected(lambda: False)
+            def move_base():
+                git(repo, "branch", "-f", "main", head)
+                return True
+            rejected(move_base)
+            git(repo, "branch", "-f", "main", base)
+            def move_head():
+                git(repo, "commit", "--allow-empty", "-qm", "another client")
+                return True
+            rejected(move_head)
+            self.assertEqual(git(repo, "rev-parse", "HEAD^"), head)
+            git(repo, "switch", "-qc", "temporary")
+            git(repo, "branch", "-f", "topic", head)
+            git(repo, "switch", "-q", "topic")
+            extra = repo / "keep"
+            rejected(lambda: bool(extra.write_text("mine")))
+            self.assertEqual(extra.read_text(), "mine")
+            extra.unlink()
+            marker.write_text("hook")
+            self.assertIn("hook", rejected(lambda: True))
+            self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+            marker.write_text("suite")
+            self.assertIn("merge", rejected(lambda: True))
+            self.assertEqual(git(repo, "show", "-s", "--format=%P", "HEAD"), head + " " + base)
+            break
+
+
+    def test_planning_routes_final_decisions(self):
+        # AC1, AC3, AC5. Test the shipped instructions and the installed private pipe.
+        import json, subprocess, sys
+        from test_pr_candidate import git
+        root = Path(__file__).resolve().parents[1]
+        chart = (root / ".claude/skills/anchor/actions/chart.md").read_text()
+        self.assertIn("`decide`", chart)
+        self.assertIn("Authenticated review evidence", chart)
+        self.assertNotIn("For final decisions use the protected host procedure", chart)
+        self.assertNotIn("| authenticate reports and decisions,", (root / "docs/workflow.md").read_text())
+        for args, path in self.review_projects():
+            home, project, team, feature = args
+            store = local.LocalEvidence(*args[:3])
+            heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+            req = dict(project=project, code=team, heads=heads, round=1, run_id="test")
+            entry = self.reply(req, True)["entry"]
+            base = path.read_text()
+            key = store.capture(feature, heads, base, entry, entry)
+            store.save(key, heads)
+            controller = local.status(*args[:3])["controller"]
+            def decide(ref, reason, answer=None, ok=False):
+                cmd = [sys.executable, "-IS", controller, "decide", *args[:3], "--base", "main"]
+                with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as child:
+                    child.stdin.write(json.dumps([ref, "I1", reason]) + "\n")
+                    child.stdin.flush()
+                    reply = ""
+                    if answer is not None:
+                        event = json.loads(child.stdout.readline())
+                        self.assertEqual(event["event"], "decision")
+                        self.assertEqual(event["details"]["record"]["entry"], entry)
+                        reply = json.dumps(dict(nonce=event["nonce"], result=answer)) + "\n"
+                    out, err = child.communicate(reply)
+                    self.assertEqual(child.returncode == 0, ok, (out, err))
+                    if ok:
+                        self.assertEqual(json.loads(out)["key"], ref)
+                    else:
+                        self.assertEqual(out, "")
+            before = path.read_bytes()
+            decide(key, "Limited impact", False)
+            self.assertEqual(store.original(key)["decisions"], {})
+            blocked = entry.replace("Blockers: none", "Blockers: I1")
+            other = store.capture(feature, heads, base, blocked, blocked)
+            decide(other, "Cannot waive")
+            self.assertEqual(store.original(other)["decisions"], {})
+            self.assertEqual(path.read_bytes(), before)
+            decide(key, "Limited impact", True, ok=True)
+            saved = path.read_bytes()
+            self.assertEqual(saved.count(b"- Accepted "), 1)
+            path.write_bytes(before)  # Private decision survived an interrupted file save.
+            decide(key, "Limited impact", ok=True)
+            decide(key, "Changed reason")
+            store.path(key).unlink()
+            decide(key, "Limited impact")
+            policy = home / "policy.json"
+            policy.write_text(local.registration(local.roots(home, project, team), "authenticated"))
+            decide(other, "Cannot waive")
+            self.assertEqual(path.read_bytes(), saved)
+
+
+    def orphaned_reviews(self):
+        from test_pr_candidate import git, commit
+        for args, path in self.review_projects():
+            spec = path.with_name("spec.md")
+            spec.write_text("Brief path: Accelerated\n" + spec.read_text())
+            commit(self.project)
+            store = local.LocalEvidence(*args[:3])
+            heads = [git(repo, "rev-parse", "HEAD") for repo in args[1:3]]
+            request = dict(project=args[1], code=args[2], heads=heads, round=1, run_id="fixture")
+            reply = self.reply(request, finding=True)
+            key = store.capture(args[3], heads, path.read_text(), reply["response"], reply["entry"])
+            store.decide(key, "I1", "Preserve this decision")
+            store.save(key, heads)
+            if args[1] == args[2]:
+                store.path(key).unlink()
+            else:
+                store.path(key).write_bytes(b"damaged")
+                path.write_bytes(path.read_bytes().replace(b"this decision\n\n## Later", b"thi## Later"))
+            yield args, path, key
+
+    def test_review_recovers_without_original(self):
+        # AC2–5. Recovery needs consent, preservation and a new full response.
+        from unittest.mock import patch
+        for args, path, key in self.orphaned_reviews():
+            saved = path.read_bytes()
+            store = local.LocalEvidence(*args[:3])
+            with self.assertRaises((ValueError, OSError)):
+                store.decide(key, "I1", "Keep")
+            with self.assertRaises(ValueError):
+                local.verify_local(*args, default_branch="main")
+            calls = []
+            def fresh(request):
+                calls.append(request["scope"])
+                return self.reply(request, finding=True)
+            def run(**options):
+                return local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                          dispatch=fresh, **options)
+            with self.assertRaisesRegex(ValueError, "tasks.md.*recover"):
+                run()
+            offers = []
+            def consent(offer):
+                offers.append(offer)
+                return len(offers) > 1
+            with self.assertRaises(ValueError):
+                run(recover=consent)
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertEqual(calls, [])
+            self.assertEqual(offers[0]["path"], str(path))
+            self.assertIn("Preserve", offers[0]["diff"])
+            with patch.object(local, "run_checks", side_effect=ValueError("offline")):
+                with self.assertRaisesRegex(ValueError, "offline"):
+                    run(recover=consent)
+            self.assertEqual(Path(offers[-1]["backup"]).read_bytes(), saved)
+            self.assertNotIn(b"Preserve", path.read_bytes())
+            private = []
+            result = run(recover=lambda offer: private.append(offer) or True)
+            self.assertEqual(len(private), int(args[1] != args[2]))
+            if private:
+                self.assertEqual(private[0]["path"], str(store.path(key)))
+                self.assertEqual(Path(private[0]["backup"]).read_bytes(), b"damaged")
+            self.assertEqual(result["round"], 1)
+            self.assertEqual(run(), result)
+            self.assertEqual(calls, ["full"])
+            self.assertNotIn("Accepted", path.read_text())
+            self.assertEqual(path.read_text().count("local full review"), 1)
+            self.assertEqual(store.original(result["key"])["decisions"], {})
+
+    def test_review_recovery_preserves_conflicts(self):
+        # AC3. No backup failure or intervening edit may consume a review.
+        from unittest.mock import patch
+        from test_pr_candidate import git
+        for args, path, key in self.orphaned_reviews():
+            saved = path.read_bytes()
+            def run(**options):
+                return local.local_review(*args, default_branch="main", preflight=lambda r: self.fail(),
+                                          dispatch=lambda r: self.fail(), **options)
+            with self.assertRaisesRegex(ValueError, "tasks.md.*recover"):
+                run()
+            with patch.object(local, "atomic_save", side_effect=OSError("interrupted")):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    run(recover=lambda r: True)
+            self.assertEqual(path.read_bytes(), saved)
+            def edit(offer):
+                path.write_bytes(saved + b"keep my edit")
+                return True
+            with self.assertRaises(ValueError):
+                run(recover=edit)
+            self.assertEqual(path.read_bytes(), saved + b"keep my edit")
+            with self.assertRaises(ValueError):
+                run(recover=lambda r: self.fail())
+            path.write_bytes(saved)
+            def move(offer):
+                git(args[2], "commit", "--allow-empty", "-qm", "changed")
+                return True
+            with self.assertRaises(ValueError):
+                run(recover=move)
+            self.assertEqual(path.read_bytes(), saved)
+
+    def test_registration_creates_private_parents(self):
+        # AC1, AC2. A fresh installation has no Anchor directories yet.
+        import io, json, sys
+        from unittest.mock import patch
+        import anchor_worker
+        source, pin = self.distribution()
+        runtime = dict(docker="/bin/echo", socket=str(self.root/"socket"), image="sha256:"+"a"*64)
+        before = self.root.stat().st_mode
+        for team in (self.project, self.team):
+            for action in ("setup" if team == self.project else "adopt", "migrate"):
+                home = self.root / (team.name + action) / "anchor" / "private"
+                args = home, self.project, team
+                argv = ["ctl", action, *map(str, args), "--source", str(source), "--pin", pin]
+                mode = "authenticated" if action == "migrate" else "local"
+                if action == "migrate":
+                    argv.extend(["--mode", mode])
+                data = json.dumps(dict(runtimes=[runtime]))
+                with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(data)), \
+                        patch.object(anchor_worker, "select_runtime", return_value=runtime):
+                    result = local.command_line()
+                self.assertEqual((result["mode"], result["pin"]), (mode, pin))
+                self.assertEqual(local.policy(*args), mode)
+                for path in (home, home.parent, home.parent.parent):
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+                saved = (home/"policy.json").read_bytes()
+                with self.assertRaises(ValueError):
+                    local.register(*args)
+                self.assertEqual((home/"policy.json").read_bytes(), saved)
+                (home/"policy.json").unlink()
+                for check in (local.status, local.register, local.policy):
+                    with self.assertRaises(ValueError):
+                        check(*args)
+                with self.assertRaises(ValueError):
+                    local.configure(*args, source, pin, operation="upgrade", runtimes=[runtime])
+                self.assertFalse((home/"policy.json").exists())
+        self.assertEqual(self.root.stat().st_mode, before)
+
+    def test_registration_refuses_redirected_parents(self):
+        # AC1, AC2. Redirect immediately before the last mkdir.
+        import os
+        from unittest.mock import patch
+        for team in (self.project, self.team):
+            parent = self.root / ("base-" + team.name)
+            home = parent / "private"
+            args = home, self.project, team
+            parent.write_text("keep")
+            with self.assertRaises((OSError, ValueError)):
+                local.register(*args)
+            self.assertEqual(parent.read_text(), "keep")
+            parent.unlink()
+            parent.mkdir()
+            moved = parent.with_suffix(".old")
+            mkdir = os.mkdir
+            def redirect(path, *values, **kwargs):
+                if Path(path).name == home.name:
+                    parent.rename(moved)
+                    parent.symlink_to(team)
+                return mkdir(path, *values, **kwargs)
+            with patch.object(os, "mkdir", redirect), self.assertRaises((ValueError, OSError)):
+                local.register(*args)
+            self.assertTrue(parent.is_symlink())
+            self.assertEqual(list(team.iterdir()), [])
+            with self.assertRaises(ValueError):
+                local.register(*args)
+            parent.unlink()
+            local.register(*args)
+            self.assertEqual(local.policy(*args), "local")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.project = self.root / "project"
+        self.team = self.root / "team"
+        self.home = self.root / "private"
+        self.project.mkdir()
+        self.team.mkdir()
+
+    def distribution(self):
+        from test_pr_candidate import init, commit
+        from pr_candidate import WORKFLOW_FILES
+        source = self.root / "distribution"
+        init(source)
+        for name in (*WORKFLOW_FILES, "scripts/anchor_local.py"):
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
+        for tool in ("git", "worker"):
+            path = source / ("scripts/anchor_" + tool + ".py")
+            path.write_text("#!/usr/bin/env python3\nANCHOR_" + tool.upper() + "_PROTOCOL = 1\n")
+            path.chmod(0o755)
+        return source, commit(source)
+
+    def git_fixture(self, worker):
+        from test_pr_candidate import git, commit
+        source, _ = self.distribution()
+        script = source / "scripts/anchor_git.py"
+        script.write_bytes(Path(__file__).with_name("anchor_git.py").read_bytes())
+        (source / "scripts/anchor_worker.py").write_text(
+            "#!/usr/bin/env python3\nANCHOR_WORKER_PROTOCOL = 1\n"
+            "import sys\nif '--anchor-probe' in sys.argv: sys.exit(0)\n" + worker)
+        pin = commit(source)
+        for repo in (self.project, self.team):
+            git(repo, "init", "-qb", "topic")
+            git(repo, "config", "user.email", "test@example.invalid")
+            git(repo, "config", "user.name", "Test")
+            (repo / "app").write_text("old")
+            commit(repo)
+        for team in (self.project, self.team):
+            args = self.root / ("controls-" + team.name), self.project, team
+            local.register(*args)
+            yield args, local.install(*args, source, pin)
+
+    def private_reports(self):
+        feature = "specs/001-demo"
+        path = self.project / feature / "tasks.md"
+        path.parent.mkdir(parents=True)
+        for team in (self.project, self.team):
+            path.write_text("## Reviews\n\n## Later\nKeep this text.\n")
+            args = self.root / ("private-" + team.name), self.project, team
+            local.register(*args)
+            yield args, feature, path
+
+    def response(self, args, number, title="Limit"):
+        code = str(number) * 40
+        heads = ("a" * 40 if args[1] != args[2] else code, code)
+        pair = code + (", companion " + heads[0] if heads[0] != code else "")
+        entry = (f"- 2026-12-15, local full review, round {number}, at {pair}, clean: "
+                 "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit\n"
+                 "  - Scope: AC1 | Reason: full | Proof: demo | Blockers: none\n"
+                 f"  - I1 [AC1]: {title}")
+        return heads, "Reviewer output\n" + entry + "\nEnd", entry
+
+    def review_projects(self):
+        from test_pr_candidate import commit
+        feature = "specs/001-demo"
+        worker = '''import json
+q = json.load(sys.stdin)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+'''
+        for args, active in self.git_fixture(worker):
+            folder = self.project / feature
+            folder.mkdir(parents=True, exist_ok=True)
+            if args[1] != args[2]:
+                (self.project / "docs").mkdir()
+                (self.project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            (folder / "spec.md").write_text("Status: approved\n## Acceptance criteria\n- AC1: Demo\n")
+            (folder / "plan.md").write_text("Status: approved\n")
+            path = folder / "tasks.md"
+            path.write_text("Status: approved\n## T1: Demo\n- Done: yes\n## Reviews\n\n## Later\n")
+            commit(self.project)
+            yield (*args, feature), path
+
+    @staticmethod
+    def reply(request, finding=False):
+        project, code = request["heads"]
+        pair = code if request["project"] == request["code"] else f"{code}, companion {project}"
+        summary = "0 unmet, 1 important, 0 pre-existing, 0 diagram, 0 nit" if finding else "nothing to fix"
+        entry = (f"- 2026-12-15, local full review, round {request['round']}, at {pair}, clean: {summary}\n"
+                 "  - Scope: AC1 | Reason: first | Proof: tests passed | Blockers: none")
+        if finding:
+            entry += "\n  - I1 [AC1]: Layout problem"
+        return dict(run_id=request["run_id"], entry=entry, response="Local review\n" + entry)
+
+    def save_fixture_review(self, args, path, blocker=False):
+        from test_pr_candidate import git, commit
+        store = local.LocalEvidence(*args[:3])
+        heads = [git(repo, "rev-parse", "HEAD") for repo in args[1:3]]
+        req = dict(project=args[1], code=args[2], round=path.read_text().count("local full review") + 1,
+                   heads=heads, run_id="fixture")
+        entry = self.reply(req, blocker)["entry"]
+        if blocker:
+            entry = entry.replace("Blockers: none", "Blockers: I1")
+        key = store.capture(args[3], heads, path.read_text(), "Independent response\n" + entry, entry)
+        store.save(key, heads)
+        commit(args[1])
+        return key
+
+    def publications(self):
+        from test_pr_candidate import git
+        fixture = self.git_fixture
+        def with_hooks(worker):
+            return fixture(worker.replace("clean=True,", "**({} if '--anchor-hook' in sys.argv else {'clean': True}),"))
+        self.git_fixture = with_hooks
+        for args, path in self.review_projects():
+            remote = self.root / ("remote-" + args[2].name)
+            remote.mkdir()
+            git(remote, "init", "--bare", "-q")
+            git(args[2], "remote", "add", "origin", str(remote))
+            self.save_fixture_review(args, path)
+            yield args, path, remote
+
+    def test_discovery_before_probe(self):
+        # AC1, AC2: do not execute discovered tools or contact sockets under either root.
+        import io, json, sys
+        from unittest.mock import patch
+        import anchor_worker
+        source, pin = self.distribution()
+        trusted = self.root / "docker"
+        trusted.touch()
+        for team in (self.project, self.team):
+            action = "setup" if team == self.project else "adopt"
+            argv = ["ctl", action, str(self.home), str(self.project), str(team),
+                    "--source", str(source), "--pin", pin]
+            for kind in ("docker", "socket"):
+                candidate = team / kind
+                candidate.touch()
+                with self.subTest(kind=kind, layout=team.name), patch.object(sys, "argv", argv), \
+                        patch.object(sys, "stdin", io.StringIO(json.dumps(dict(image="sha256:"+"a"*64)))), \
+                        patch("shutil.which", return_value=str(candidate if kind == "docker" else trusted)), \
+                        patch("subprocess.check_output", return_value="unix://"+str(candidate)) as observed, \
+                        patch.object(anchor_worker, "select_runtime", side_effect=ValueError) as probe:
+                    with self.assertRaises(ValueError):
+                        local.command_line()
+                    if kind == "docker":
+                        observed.assert_not_called()
+                    probe.assert_not_called()
+
+    def test_worker_before_activation(self):
+        # AC1, AC5: only the normal command validates a usable host before calling the installer.
+        import io, json, sys
+        from unittest.mock import patch
+        import anchor_worker
+        source, pin = self.distribution()
+        for team in (self.project, self.team):
+            home = self.root / ("profile-"+team.name)
+            args = home, self.project, team
+            runtime = dict(docker="/bin/echo", socket=str(self.root/"missing"), image="sha256:"+"a"*64)
+            profile = dict(runtimes=[runtime])
+            def invoke(action, data):
+                argv = ["ctl", action, *map(str, args), "--source", str(source), "--pin", pin]
+                with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(data))):
+                    return local.command_line()
+            action = "setup" if team == self.project else "adopt"
+            with self.assertRaisesRegex(ValueError, "runtime"):
+                invoke(action, profile)
+            self.assertFalse(home.exists())
+            with patch.object(anchor_worker, "select_runtime", return_value=runtime):
+                invoke(action, profile)
+            prior = (home/"current").read_bytes()
+            with self.assertRaisesRegex(ValueError, "runtime"):
+                invoke("upgrade", {})
+            self.assertEqual((home/"current").read_bytes(), prior)
+            with patch.object(anchor_worker, "select_runtime", return_value=runtime):
+                self.assertEqual(invoke("upgrade", {})["mode"], "local")
+
+    def test_setup_registers_local_final_review(self):
+        # AC1, AC5: installation and subsequent discovery are normal commands.
+        import json, subprocess, sys
+        from test_pr_candidate import commit, init
+        source, _ = self.distribution()
+        for script in ("anchor_git.py", "anchor_worker.py"):
+            (source / "scripts" / script).write_bytes(Path(__file__).with_name(script).read_bytes())
+        pin = commit(source)
+        for root in (self.project, self.team):
+            init(root / "app")
+        for team in (self.project, self.team):
+            home = self.root / (team.name + "-home")
+            project, code = self.project / "app", team / "app"
+            action = "setup" if project == code else "adopt"
+            runtime = dict(docker="/bin/echo", socket="/tmp/synthetic.sock", image="sha256:" + "a"*64)
+            result = local.configure(home, project, code, source, pin, operation=action, runtimes=[runtime])
+            self.assertEqual(result["mode"], "local")
+            self.assertEqual(json.loads((home / "runtimes.json").read_text()), [runtime])
+            self.assertEqual(Path(result["controller"]).parent, local.installation(home, project, code).worker.parent)
+            info = subprocess.check_output([sys.executable, "-IS", result["controller"], "status",
+                                            home, project, code], text=True)
+            self.assertEqual(json.loads(info), result)
+            self.assertEqual(result["pin"], pin)
+            self.assertIn("/anchor review", result["next"])
+
+    def test_upgrade_keeps_authenticated_mode(self):
+        # AC1: preserve prior requirements even without an available worker.
+        source, pin = self.distribution()
+        for team in (self.project, self.team):
+            args = self.root / ("auth-" + team.name), self.project, team
+            local.register(*args, mode="authenticated")
+            result = local.configure(*args, source, pin, operation="upgrade", runtimes=[])
+            self.assertEqual(result["mode"], "authenticated")
+            self.assertFalse((args[0] / "runtimes.json").exists())
+            with self.assertRaises(ValueError):
+                local.configure(*args, source, pin, operation="upgrade", runtimes=[], mode="local")
+            with self.assertRaises(ValueError):
+                local.LocalEvidence(*args)
+            (args[0] / "policy.json").unlink()
+            with self.assertRaises(ValueError):
+                local.configure(*args, source, pin, operation="upgrade", runtimes=[])
+            self.assertFalse((args[0] / "policy.json").exists())
+
+    def test_companion_hook_selection(self):
+        # AC4: an adopted companion keeps starter files but disables its hook path.
+        import anchor_worker
+        from unittest.mock import patch
+        import pr_candidate as verifier
+        from test_pr_candidate import git, init, commit
+        from anchor_git import hook_manifest
+        repo = self.project / "private"
+        init(repo)
+        git(repo, "branch", "-M", "main")
+        hooks = repo / ".githooks"
+        hooks.mkdir()
+        hook = hooks / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        head = commit(repo)
+        (self.home / "copies").mkdir(parents=True)
+        request = dict(roots=[str(repo)] * 2, repository=str(repo), heads=[head] * 2,
+                       branch="main", argv=["commit", "-m", "record"], tree=git(repo, "write-tree"))
+        for active in (True, False):
+            with patch.object(verifier, "GIT", "git"), patch.object(anchor_worker, "run_container") as run:
+                with patch.object(verifier, "head", return_value=head), patch.object(
+                        verifier, "snapshot", side_effect=lambda *a: self.hook_copy(repo, a[-1])):
+                    anchor_worker.hook_checks(dict(request, required=hook_manifest(hooks) if active else None),
+                                              self.home, {})
+                self.assertEqual(["./.githooks/pre-commit"] in run.call_args.args[-1], active)
+
+    @staticmethod
+    def hook_copy(repo, target):
+        from test_pr_candidate import git
+        copy = target / "tree" / "repo"
+        copy.parent.mkdir(parents=True)
+        git(target, "clone", "-q", str(repo), str(copy))
+        return dict(project=str(copy))
+
+    def test_adoption_metadata(self):
+        # AC2, AC4: preserve disabled starter pushes and editor metadata.
+        from test_pr_candidate import git
+        for args, _ in self.git_fixture(""):
+            git(args[1], "config", "remote.starter.pushurl", "DISABLED")
+            git(args[2], "config", "branch.topic.vscode-merge-base", "origin/main")
+            with local.git_session(*args, default_branch="main"):
+                self.assertEqual(git(args[1], "config", "remote.starter.pushurl"), "DISABLED")
+
+    def test_private_publication_fields(self):
+        # AC5: validate both fields before contacting the PR host.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            if args[1] == args[2]:
+                continue
+            for private in ("../project/docs/handoff.md", path.parent.name, git(args[1], "rev-parse", "HEAD^")):
+                for field in ("body", "title"):
+                    with self.subTest(field=field, private=private):
+                        values = dict(title="Checks", body="Tested")
+                        values[field] += " " + private
+                        with self.assertRaisesRegex(ValueError, "private"):
+                            local.publish_local(*args, default_branch="main", **values, approve=None,
+                                                lookup=lambda route: self.fail("private content"), submit=None)
+
+    def test_host_https_transport(self):
+        # AC4: simulate a private remote with no real network or credential access.
+        import os, json, subprocess, shutil
+        from test_pr_candidate import git
+        url = "https://github.com/example/project.git"
+        shim = self.root / "git"
+        shim.write_text("#!/bin/sh\n" + r'''
+case " $* " in
+  *" ls-remote "*)
+    case "$*" in
+      *"credential.https://github.com/example/project.git.helper="*" auth git-credential"*) exit 0;;
+      *) exit 8;;
+    esac;;
+esac
+''' + 'exec "' + shutil.which("git") + '" "$@"\n')
+        shim.chmod(0o755)
+        helper = self.root / "gh"
+        helper.write_text("#!/bin/sh\nexit 1\n")
+        helper.chmod(0o755)
+        for args, _ in self.git_fixture(""):
+            git(args[2], "remote", "add", "origin", url)
+            (args[0] / "github.json").write_text(json.dumps(dict(destination=url, gh=str(helper))))
+            with local.git_session(*args, default_branch="main") as (active, env):
+                env["PATH"] = str(self.root) + os.pathsep + env["PATH"]
+                run = subprocess.run([active.git_policy, "-C", args[2], "anchor-remote", url, "topic"],
+                                     env=env, capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                git(args[2], "remote", "set-url", "origin", url + "2")
+                run = subprocess.run([active.git_policy, "-C", args[2], "anchor-remote", url + "2", "topic"],
+                                     env=env, capture_output=True)
+                self.assertNotEqual(run.returncode, 0)
+
+    def test_private_main_bookkeeping(self):
+        # AC4, AC5: private progress stays on companion main, never the team default branch.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            if args[1] == args[2]:
+                continue
+            git(args[1], "branch", "-m", "main")
+            heads = [git(root, "rev-parse", "HEAD") for root in args[1:3]]
+            store = local.LocalEvidence(*args[:3])
+            reply = self.reply(dict(project=args[1], code=args[2], round=2, heads=heads, run_id="demo"))
+            key = store.capture(args[3], heads, path.read_text(), reply["response"], reply["entry"])
+            store.save(key, heads)
+            records = []
+            def submit(route, previous, title, body, revision):
+                records.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+            local.publish_local(*args, default_branch="main", title="Checks", body="Verified",
+                                approve=lambda scope: True, lookup=lambda route: records[-1] if records else None,
+                                submit=submit)
+            self.assertEqual(git(args[1], "rev-parse", "main^"), heads[0])
+            self.assertEqual(git(remote, "rev-parse", "topic"), heads[1])
+            self.assertEqual(git(remote, "branch", "--list", "main"), "")
+
+    def test_local_publication_requires_exact_approval(self):
+        # AC4: a decision belongs only to the displayed operation.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            options = dict(default_branch="main", title="Improve checks", body="Tested locally",
+                           lookup=lambda route: None, submit=lambda *a: self.fail("unexpected PR"))
+            def move(scope):
+                self.assertEqual(scope["mode"], "local")
+                self.assertEqual(scope["route"], dict(destination=str(remote), head="topic", base="main"))
+                self.assertEqual(scope["heads"], [git(root, "rev-parse", "HEAD") for root in args[1:3]])
+                self.assertEqual(scope["body"], options["body"])
+                git(args[2], "remote", "set-url", "origin", str(self.root))
+                return True
+            for decide in (lambda scope: False, lambda scope: "yes", move):
+                with self.assertRaisesRegex(ValueError, "approval|changed|declined"):
+                    local.publish_local(*args, approve=decide, **options)
+                self.assertFalse(git(remote, "branch", "--list"))
+            git(args[2], "remote", "set-url", "origin", str(remote))
+            self.save_fixture_review(args, path, blocker=True)
+            with self.assertRaises(ValueError):
+                local.publish_local(*args, approve=lambda scope: True, **options)
+            self.assertFalse(git(remote, "branch", "--list"))
+
+    def existing_requests(self, advance=False):
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            team = args[2]
+            old = git(team, "rev-parse", "HEAD")
+            git(remote, "fetch", "-q", str(team), old + ":refs/heads/topic")
+            if advance:
+                git(team, "commit", "-q", "--allow-empty", "-m", "Advance topic")
+                self.save_fixture_review(args, path)
+            route = dict(destination=str(remote), base="main", head="topic")
+            request = dict(route=route, number=7, title="Checks", body="Human notes", revision=old)
+            def lookup(route):
+                return dict(request, revision=git(remote, "rev-parse", "topic")) if request else None
+            yield args, request, lookup
+
+    def test_local_pr_approves_existing_text_update(self):
+        # AC4, AC5. Reconcile a lost reply by checking the content and the same PR number.
+        from test_pr_candidate import git
+        for args, request, lookup in self.existing_requests(advance=True):
+            with self.subTest(layout=args[2].name):
+                revision = git(args[2], "rev-parse", "HEAD")
+                writes = []
+                for title, body in (("New checks", "Human notes"), ("New checks", "Human notes\nTested"),
+                                    ("Final checks", "Human notes\nPassed")):
+                    prior = lookup(request["route"])
+                    def approve(scope):
+                        self.assertEqual(scope["existing"], prior)
+                        self.assertEqual((scope["title"], scope["body"]), (title, body))
+                        return True
+                    def submit(route, previous, new_title, new_body, head):
+                        self.assertEqual(previous, dict(prior, revision=revision))
+                        self.assertEqual((head, new_title, new_body), (revision, title, body))
+                        writes.append(previous["number"])
+                        request.update(title=new_title, body=new_body, revision=head)
+                        raise TimeoutError
+                    options = dict(default_branch="main", title=title, body=body, existing=prior,
+                                   lookup=lookup, approve=approve, submit=submit)
+                    result = local.publish_local(*args, **options)
+                    self.assertEqual(result, request)
+                self.assertEqual(writes, [7, 7, 7])
+                prior = options["existing"] = request.copy()
+                repeated = local.publish_local(*args, **options)
+                self.assertEqual(repeated, request)
+                self.assertEqual(writes, [7, 7, 7])
+
+    def test_local_push_rechecks_pr_after_hook(self):
+        # AC4. The hook worker signals a competing host edit without relying on timing.
+        from test_pr_candidate import commit, git
+        marker = self.root / "hook-ran"
+        fixture = self.git_fixture
+        def signal(worker):
+            return fixture(worker.replace("q = json.load(sys.stdin)", f"""q = json.load(sys.stdin)
+if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
+    from pathlib import Path
+    Path({str(marker)!r}).touch()"""))
+        self.git_fixture = signal
+        for args, request, lookup in self.existing_requests():
+            team = args[2]
+            remote = request["route"]["destination"]
+            hook = team / ".githooks/pre-push"
+            hook.parent.mkdir()
+            hook.write_text("#!/bin/sh\nexit 0\n")
+            hook.chmod(0o755)
+            git(team, "config", "core.hooksPath", ".githooks")
+            commit(team)
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            old = request["revision"]
+            target = git(team, "rev-parse", "HEAD")
+            self.assertNotEqual(old, target)
+            writes = []
+            def submit(route, previous, title, body, revision):
+                writes.append(previous["number"])
+                request.update(title=title, body=body, revision=revision)
+            with self.subTest(layout=team.name):
+                competing = {"body": "Human edit"} if team == args[1] else {"number": 9}
+                for change in (competing, {}):
+                    marker.unlink(missing_ok=True)
+                    def current(route):
+                        found = lookup(route)
+                        return dict(found, **change) if marker.exists() else found
+                    options = dict(default_branch="main", title="Updated checks", body="Passed",
+                                   existing=request.copy(), lookup=current, approve=lambda scope: True, submit=submit)
+                    if change:
+                        with self.assertRaisesRegex(ValueError, "changed|approval"):
+                            local.publish_local(*args, **options)
+                        self.assertEqual(git(remote, "rev-parse", "topic"), old)
+                        self.assertEqual(writes, [])
+                    else:
+                        local.publish_local(*args, **options)
+                        self.assertEqual(git(remote, "rev-parse", "topic"), target)
+                        self.assertEqual(writes, [7])
+                    self.assertTrue(marker.exists())
+
+    def test_private_ids_stop_local_publication(self):
+        # AC5. Reject copied private references before contacting the service.
+        from test_pr_candidate import git
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            remote = request["route"]["destination"]
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for token in (number + "-AC5", number + " T1"):
+                        with self.subTest(update=bool(existing), field=field, token=token):
+                            values = dict(title="Checks", body="Passed")
+                            values[field] += " " + token
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **values, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+            self.assertEqual(git(remote, "rev-parse", "topic"), request["revision"])
+            with self.assertRaisesRegex(ValueError, "declined"):
+                local.publish_local(*args, default_branch="main", title="Issue " + number, body="10 tests passed",
+                                    existing=request, lookup=lookup, approve=lambda scope: False, submit=self.fail)
+
+    def test_spaced_criterion_ids_stop_before_pr_lookup(self):
+        # AC5. Older test summaries separate the feature and criterion with whitespace.
+        for args, request, _ in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for suffix in (" AC5", "\tac12"):
+                        with self.subTest(update=bool(existing), field=field, suffix=suffix):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = f"Verified {number}{suffix}"
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+
+    def test_companion_drafts_protect_other_features_and_allow_public_numbers(self):
+        # AC5. A draft may quote a different feature's test summary or commit subject.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            other = args[1] / "specs/042-export"
+            other.mkdir()
+            (other / "spec.md").write_text("Status: approved\n")
+            commit(args[1])
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in ("042 T27: Export", "987-AC12", "123\tac5", "Spec 042", other.name):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    local.publish_local(*args, default_branch="main", existing=existing,
+                                        title="Issue #042 and HTTP 404", body="123 tests, 100-item batches, 2026 T1",
+                                        lookup=lookup if existing else lambda route: None,
+                                        approve=lambda scope: False, submit=self.fail)
+
+    def test_companion_numbered_headings_stop_before_pr_lookup(self):
+        # AC5. Copied headings and commit subjects may name any companion feature.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            other = args[1] / "specs/042-export"
+            other.mkdir()
+            (other / "spec.md").write_text("# 042: Export\n")
+            commit(args[1])
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            number = Path(args[3]).name.split("-")[0]
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (f"{number}: Demo", "042: record review", "Notes\n# 042: Export",
+                                 "Copied **042:\tExport**"):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    local.publish_local(*args, default_branch="main", existing=existing,
+                                        title="Issue #042: retry HTTP 404: missing",
+                                        body="2026: 100 tests, 042 items, 123: public count",
+                                        lookup=lookup if existing else lambda route: None,
+                                        approve=lambda scope: False, submit=self.fail)
+
+    def test_companion_drafts_check_committed_headings_and_subjects(self):
+        # AC5. Use the actual private text, including older punctuation and word order.
+        from test_pr_candidate import git
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            other = args[1] / "specs/042-export"
+            other.mkdir()
+            heading = "# 042 Export the selected rows"
+            subject = "Record 042 review round 2"
+            (other / "spec.md").write_text(heading + "\n")
+            git(args[1], "add", "-A")
+            git(args[1], "commit", "-qm", subject)
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (heading, "Notes: 042 EXPORT the selected rows", subject,
+                                 "From `record 042  review round 2`"):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    local.publish_local(*args, default_branch="main", existing=existing,
+                                        title="Export 042 rows", body="Record 042 items in issue #042",
+                                        lookup=lookup if existing else lambda route: None,
+                                        approve=lambda scope: False, submit=self.fail)
+
+    def test_companion_handoff_references_stop_before_pr_lookup(self):
+        # AC5. Handoffs use ranges and the review record's full set of finding IDs.
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            references = ("Specs 042–077 merged", "Features **042** and 077", "042 N2",
+                          "042 I1", "042-P3", "042: D4", "042 / T5", "042 `AC6`",
+                          f"{number}/042", f"{number} and 042 walkthroughs")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in references:
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    local.publish_local(*args, default_branch="main", existing=existing,
+                                        title="Issues #042 and #077", body="HTTP 404 and 500, 100–200 rows",
+                                        lookup=lookup if existing else lambda route: None,
+                                        approve=lambda scope: False, submit=self.fail)
+
+    def test_copied_task_titles_and_public_issue_text(self):
+        # AC5. A task can refer to a different feature. Public words can begin with an ID.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            other = args[1] / "specs/042-export"
+            other.mkdir()
+            (other / "spec.md").write_text("# 042: Export\n")
+            tasks = args[1] / args[3] / "tasks.md"
+            title = "Verify export compatibility with 042"
+            tasks.write_text(tasks.read_text().replace("T1: Demo", "T1: " + title))
+            commit(args[1])
+            self.save_fixture_review(args, tasks)
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    draft = dict(title="Checks", body="Passed")
+                    with self.subTest(update=bool(existing), field=field):
+                        draft[field] = title
+                        with self.assertRaisesRegex(ValueError, "private"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft[field] = "Fix #123: i18n and #042: i18n"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
+    def test_formatted_references_and_older_companion_revisions(self):
+        # AC5. The private commit predates review and is absent from the feature history.
+        from test_pr_candidate import git
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            old = git(args[1], "rev-parse", "HEAD")
+            git(args[1], "commit", "--allow-empty", "-qm", "Advance private notes")
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (f"_{number} AC5_", "__042 N2__", f"Companion `{old[:7]}` records T16",
+                                 f"From **{old[:12]}**", old):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"Tested `{request['revision']}` for _#123: i18n_"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
+    def test_private_sentences_and_public_issue_priorities(self):
+        # AC5. The same line may contain several independent handoff sentences.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            notes = args[1] / "docs/handoff.md"
+            notes.write_text(f"Done. Manual runs for {number} remain pending. Next steps follow.\n"
+                             f"Other changes. Verification rejected the short\nform for {number}. More notes.\n")
+            commit(args[1])
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (f"Manual runs for {number} remain pending.",
+                                 f"Verification rejected the short form for {number}."):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"Fix #123: P1 crash and #{number}: P2 regression"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
+    def test_draft_and_private_records_normalize_filenames_together(self):
+        # AC5. File names are public, but handoff text containing them can be private.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            number = Path(args[3]).name.split("-")[0]
+            records = (f"Revisit `pr_candidate.py` after {number} merges.",
+                       f"Remove the `{number} ` prefixes in scripts/test_anchor_local.py")
+            (args[1] / "docs/handoff.md").write_text("\n".join(records) + "\n")
+            commit(args[1])
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in records:
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"Test pr_candidate.py and scripts/test_anchor_local.py at {request['revision']}"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
+    def test_private_records_without_feature_numbers_and_shared_paths(self):
+        # AC5. Match structured private records even when the feature number is absent.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            project, team = args[1:3]
+            private = "docs/decisions/0042-export-policy.md"
+            shared = "docs/export_policy.md"
+            (project / private).parent.mkdir()
+            (project / private).write_text("# Private export decision\n")
+            for repo in (project, team):
+                (repo / shared).parent.mkdir(exist_ok=True)
+                (repo / shared).write_text("# Public export guide\n")
+            commit(team)
+            folder = project / "specs/042-export"
+            folder.mkdir()
+            heading = "## T8: Compare export rows before writing"
+            finding = "I2 [AC3]: The exporter misses rows after a retry."
+            (folder / "tasks.md").write_text(f"{heading}\n## Reviews\n  - {finding}\n")
+            commit(project)
+            self.save_fixture_review(args, project / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (heading, heading.split(": ")[1], finding, finding.split(": ")[1], private):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"Public export guide in {shared} for issue #042: P1 crash"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
+    def test_formatted_paths_and_pending_records_before_approval(self):
+        # AC5. Compare the verified pending record before publishing its bookkeeping.
+        from test_pr_candidate import commit, git
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            project, team = args[1:3]
+            private = "docs/decisions/0042-export-policy.md"
+            (project / private).parent.mkdir()
+            (project / private).write_text("# Export policy\n")
+            shared = "docs/export_policy.md"
+            for repo in (project, team):
+                (repo / shared).parent.mkdir(exist_ok=True)
+                (repo / shared).write_text("# Export guide\n")
+                commit(repo)
+            path = project / args[3] / "tasks.md"
+            store = local.LocalEvidence(*args[:3])
+            heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+            reply = self.reply(dict(project=project, code=team, round=2, heads=heads, run_id="demo"))
+            entry = reply["entry"].replace("tests passed", "export recovery verified on clean copies")
+            key = store.capture(args[3], heads, path.read_text(), "Review\n" + entry, entry)
+            store.save(key, heads)
+            pending = path.read_bytes()
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (f"_{private}_", f"__{private}__", entry.splitlines()[1].strip()):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"Read __{shared}__ before retrying issue #042"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+            self.assertEqual(path.read_bytes(), pending)
+            self.assertEqual(git(project, "rev-parse", "HEAD"), heads[0])
+
+    def test_private_review_records_are_identified_by_section(self):
+        # AC5. Protect earlier decisions and alternate wording without matching public prose elsewhere.
+        from test_pr_candidate import commit
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            folder = args[1] / "specs/042-export"
+            folder.mkdir()
+            decision = "I3 accepted as a known limit (user, 2026-12-13): keep rows. Reason: preserve order."
+            note = "Alternate disposition for the export retry"
+            public = "Export retries preserve row order"
+            (folder / "tasks.md").write_text(f"## Reviews\n  - {decision}\n- {note}\n\n## Later\n- {public}\n")
+            commit(args[1])
+            self.save_fixture_review(args, args[1] / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (decision, note):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = public
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+
+    def test_local_pr_update_preserves_concurrent_edits(self):
+        # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
+        for args, request, lookup in self.existing_requests():
+            with self.subTest(layout=args[2].name):
+                prior = request.copy()
+                options = dict(default_branch="main", title="Checks", body="Human notes\nTested",
+                               existing=prior, lookup=lookup, submit=lambda *a: self.fail("unexpected edit"))
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    local.publish_local(*args, approve=lambda scope: False, **options)
+                self.assertEqual(request, prior)
+                for competing in (dict(prior, number=8), {}, dict(prior, body="Human revision")):
+                    request.clear()
+                    request.update(competing)
+                    with self.assertRaisesRegex(ValueError, "changed|conflict"):
+                        local.publish_local(*args, approve=self.fail, **options)
+                    self.assertEqual(request, competing)
+                request.update(prior)
+                calls = []
+                def edited(route):
+                    calls.append(route)
+                    if len(calls) == 3:
+                        request["title"] = "Concurrent edit"
+                    return lookup(route)
+                options["lookup"] = edited
+                with self.assertRaisesRegex(ValueError, "changed|conflict"):
+                    local.publish_local(*args, approve=lambda scope: True, **options)
+                self.assertEqual(request["title"], "Concurrent edit")
+
+    def test_local_pr_retry_reuses_matching_request(self):
+        # AC4, AC5: recover after a successful write with a lost reply.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            writes = []
+            def submit(route, previous, title, body, revision):
+                self.assertIsNone(previous)
+                self.assertEqual(git(remote, "rev-parse", "refs/heads/topic"), revision)
+                self.assertNotIn(args[3], body)
+                self.assertNotIn(str(self.project), body)
+                writes.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+                raise TimeoutError
+            def lookup(route):
+                return writes[-1].copy() if writes else None
+            options = dict(default_branch="main", title="Improve checks", body="Tested locally",
+                           approve=lambda scope: True, lookup=lookup, submit=submit)
+            for attempt in range(2):
+                result = local.publish_local(*args, **options)
+                self.assertEqual(result["number"], 7)
+                self.assertEqual(len(writes), 1)
+            writes[-1]["body"] += "\nHuman edit"
+            with self.assertRaisesRegex(ValueError, "conflict|edit"):
+                local.publish_local(*args, **options)
+            self.assertEqual(len(writes), 1)
+
+    def test_publication_pending_entry(self):
+        # AC4: keep an exact uncommitted review on decline, commit only on approval.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            old = git(args[1], "rev-parse", "HEAD")
+            heads = [git(root, "rev-parse", "HEAD") for root in args[1:3]]
+            record = local.LocalEvidence(*args[:3])
+            reply = self.reply(dict(project=args[1], code=args[2], round=2, heads=heads, run_id="demo"))
+            key = record.capture(args[3], heads, path.read_text(), reply["response"], reply["entry"])
+            record.save(key, heads)
+            saved = path.read_bytes()
+            requests = []
+            def submit(route, previous, title, body, revision):
+                requests.append(dict(route=route, number=1, title=title, body=body, revision=revision))
+            options = dict(default_branch="main", title="Checks", body="Tested",
+                           lookup=lambda route: requests[-1] if requests else None, submit=submit)
+            with self.assertRaisesRegex(ValueError, "approval|declined"):
+                local.publish_local(*args, approve=lambda scope: False, **options)
+            self.assertEqual(git(args[1], "rev-parse", "HEAD"), old)
+            def approve(scope):
+                self.assertIn(reply["entry"].splitlines()[0], scope["bookkeeping"])
+                return True
+            local.publish_local(*args, approve=approve, **options)
+            self.assertEqual(git(args[1], "rev-parse", "HEAD^"), old)
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertFalse(git(args[1], "status", "--porcelain"))
+            self.assertEqual(git(remote, "rev-parse", "topic"), git(args[2], "rev-parse", "HEAD"))
+
+    def test_captured_delta_target(self):
+        # AC4: always compare the revision returned to the caller.
+        from unittest.mock import patch
+        import pr_candidate as verifier
+        from test_pr_candidate import git, commit
+        original = verifier.check_delta
+        for args, path in self.review_projects():
+            with self.subTest(layout=args[2].name):
+                self.save_fixture_review(args, path)
+                repo = args[2]
+                approved = git(repo, "rev-parse", "HEAD")
+                (repo / "app").write_text("unreviewed")
+                bad = commit(repo)
+
+                def changed(root, *values, **options):
+                    if not root.samefile(repo):
+                        return original(root, *values, **options)
+                    git(root, "switch", "-q", "--detach", approved)
+                    try:
+                        return original(root, *values, **options)
+                    finally:
+                        git(root, "switch", "-q", "topic")
+
+                with patch.object(verifier, "check_delta", changed):
+                    with self.assertRaisesRegex(ValueError, bad):
+                        local.verify_local(*args, default_branch="main")
+
+    def test_exact_local_entry(self):
+        # AC3, AC4: compare evidence before blank-line normalization.
+        from test_pr_candidate import commit
+        for args, path in self.review_projects():
+            with self.subTest(layout=args[2].name):
+                self.save_fixture_review(args, path)
+                path.write_text(path.read_text().replace("\n  - Scope:", "\n\n  - Scope:"))
+                commit(args[1])
+                with self.assertRaisesRegex(ValueError, "changed|differ|fresh"):
+                    local.verify_local(*args, default_branch="main")
+
+    def test_local_history_checks_each_parent(self):
+        # AC4: a clean endpoint cannot hide a reverted side branch.
+        from test_pr_candidate import git, commit
+        for args, path in self.review_projects():
+            repo = args[2]
+            self.save_fixture_review(args, path)
+            git(repo, "switch", "-qc", "side-" + repo.name)
+            (repo / "app").write_text("unreviewed")
+            bad = commit(repo)
+            git(repo, "revert", "--no-edit", bad)
+            git(repo, "switch", "-q", "topic")
+            git(repo, "merge", "--no-ff", "-qm", "merge", "side-" + repo.name)
+            with self.assertRaisesRegex(ValueError, bad):
+                local.verify_local(*args, default_branch="main")
+            self.save_fixture_review(args, path)
+            result = local.verify_local(*args, default_branch="main")
+            self.assertEqual(result["code_commit"], git(repo, "rev-parse", "HEAD"))
+
+    def test_local_pr_requires_matching_original(self):
+        # AC3, AC4: decisions and local text cannot waive blockers or replace originals.
+        from test_pr_candidate import commit
+        for args, path in self.review_projects():
+            self.save_fixture_review(args, path, blocker=True)
+            with self.assertRaisesRegex(ValueError, "blocker"):
+                local.verify_local(*args, default_branch="main")
+            key = self.save_fixture_review(args, path)
+            record = args[0] / "reports" / key
+            saved = record.read_bytes()
+            record.unlink()
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                local.verify_local(*args, default_branch="main")
+            record.write_bytes(saved)
+            path.write_text(path.read_text().replace("nothing to fix", "0 unmet, 0 important, 0 pre-existing, 0 diagram, 0 nit"))
+            commit(args[1])
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                local.verify_local(*args, default_branch="main")
+
+    def test_local_review_requires_fresh_reviewer(self):
+        # AC1–3: no dispatch or stale reply cannot create evidence.
+        for args, path in self.review_projects():
+            original = path.read_bytes()
+            def run(dispatch):
+                return local.local_review(*args, default_branch="main",
+                                          preflight=lambda info: info["heads"], dispatch=dispatch)
+            for callback in (None, lambda req: dict(self.reply(req), run_id="old")):
+                with self.assertRaises(ValueError):
+                    run(callback)
+                self.assertEqual(path.read_bytes(), original)
+            calls = []
+            def fresh(request):
+                calls.append(request)
+                self.assertTrue(Path(request["skill"]).is_file())
+                self.assertFalse(Path(request["project"]).samefile(self.project))
+                self.assertEqual(request["mode"], "local")
+                self.assertEqual(request["checks"], request["heads"])
+                return self.reply(request, finding=True)
+            result = run(fresh)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("Layout problem", result["response"])
+            self.assertEqual(path.read_text().count("local full review"), 1)
+            self.assertFalse(Path(calls[0]["project"]).exists())
+
+    def test_changed_review_inputs_block_save(self):
+        from test_pr_candidate import commit
+        for args, path in self.review_projects():
+            original = path.read_bytes()
+            def run(dispatch):
+                return local.local_review(*args, default_branch="main",
+                                          preflight=lambda info: info["heads"], dispatch=dispatch)
+            for repo in dict.fromkeys(args[1:3]):
+                def moved(request):
+                    (repo / "change").write_text(request["run_id"])
+                    commit(repo)
+                    return self.reply(request)
+                with self.assertRaisesRegex(ValueError, "changed|moved"):
+                    run(moved)
+                self.assertEqual(path.read_bytes(), original)
+            result = run(self.reply)
+            self.assertEqual(result["round"], 1)
+            self.assertIn("nothing to fix", path.read_text())
+
+    def test_recovery_preserves_extra_bytes(self):
+        for args, feature, path in self.private_reports():
+            store = local.LocalEvidence(*args)
+            heads, report, entry = self.response(args, 1)
+            key = store.capture(feature, heads, path.read_text(), report, entry)
+            for decided in (False, True):
+                if decided:
+                    store.decide(key, "I1", "limited impact")
+                store.save(key, heads)
+                saved = path.read_bytes()
+                extra = saved.replace(b"## Later", b"\n## Later")
+                with self.subTest(layout=args[2].name, decided=decided):
+                    path.write_bytes(extra)
+                    with self.assertRaisesRegex(ValueError, "conflict"):
+                        store.save(key, heads)
+                    self.assertEqual(path.read_bytes(), extra)
+                path.write_bytes(saved)
+
+    def test_local_save_recovery(self):
+        # AC3: either write can fail without replacing a conflicting history.
+        from unittest.mock import patch
+        for args, feature, path in self.private_reports():
+            store = local.LocalEvidence(*args)
+            heads, report, entry = self.response(args, 1, "Résumé")
+            base = path.read_text()
+            with patch.object(local.os, "replace", side_effect=InterruptedError):
+                with self.assertRaises(InterruptedError):
+                    store.capture(feature, heads, base, report, entry)
+            self.assertEqual(path.read_text(), base)
+            key = store.capture(feature, heads, base, report, entry)
+            with patch.object(local.os, "replace", side_effect=InterruptedError):
+                with self.assertRaises(InterruptedError):
+                    store.save(key, heads)
+            self.assertEqual(path.read_text(), base)
+            resumed = local.LocalEvidence(*args)
+            self.assertEqual(resumed.original(key)["response"], report)
+            with self.assertRaises(ValueError):
+                resumed.save(key, ("f" * 40, heads[1]))
+            path.write_text(base.replace("## Later", entry[:47] + "## Later"))
+            resumed.save(key, heads)
+            complete = path.read_text()
+            self.assertEqual(complete.count(entry), 1)
+            self.assertIn("Keep this text.", complete)
+            resumed.save(key, heads)
+            self.assertEqual(path.read_text(), complete)
+            changed = complete.replace("Résumé", "Edited")
+            path.write_text(changed)
+            with self.assertRaises(ValueError):
+                resumed.save(key, heads)
+            self.assertEqual(path.read_text(), changed)
+            path.write_text(complete)
+            (args[0] / "reports" / key).unlink()
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                resumed.save(key, heads)
+            self.assertEqual(path.read_text(), complete)
+
+    def test_copied_decision_cannot_authorize_another_report(self):
+        # AC3, AC4: the same ID can recur across reports.
+        for args, feature, path in self.private_reports():
+            store = local.LocalEvidence(*args)
+            for number in (1, 2):
+                heads, report, entry = self.response(args, number)
+                key = store.capture(feature, heads, path.read_text(), report, entry)
+                store.save(key, heads)
+                decision = f"- Accepted {heads[1]} round {number} I1: small impact"
+                lines = entry.splitlines() + [decision]
+                if number == 1:
+                    store.decide(key, "I1", "small impact")
+                    store = local.LocalEvidence(*args)
+                    store.save(key, heads)
+                    store.save(key, heads)
+                    self.assertEqual(path.read_text().count(decision), 1)
+                    store.check(feature, number, lines)
+                else:
+                    with self.assertRaises(ValueError):
+                        store.check(feature, number, lines)
+                    self.assertFalse(decision in path.read_text())
+                    self.assertIn("round 1 I1: small impact", path.read_text())
+
+    def test_required_hook_matches_copy(self):
+        # AC2: never authorize an absent, different or replaced required hook.
+        from test_pr_candidate import git
+        import subprocess
+        scenario = self.root / "case"
+        worker = f'''import json
+from pathlib import Path
+q = json.load(sys.stdin)
+if Path({str(scenario)!r}).read_text() == "changed":
+    (Path(q["repository"]) / ".githooks/pre-commit").write_text("changed")
+print(json.dumps(dict(q, status="passed", isolated=True)))
+'''
+        for args, _ in self.git_fixture(worker):
+            repo = args[2]
+            git(repo, "config", "core.hooksPath", ".githooks")
+            hook = repo / ".githooks/pre-commit"
+            hook.parent.mkdir()
+            for action in ("missing", "different", "changed", "ok"):
+                with self.subTest(layout=repo.name, scenario=action):
+                    scenario.write_text(action)
+                    hook.write_text("#!/bin/sh\nexit 0\n")
+                    hook.chmod(0o755)
+                    if action != "missing":
+                        git(repo, "add", ".githooks")
+                    if action in ("missing", "different"):
+                        hook.write_text("#!/bin/sh\nexit 1\n")
+                    (repo / "app").write_text(action)
+                    git(repo, "add", "app")
+                    grant = dict(repository=str(repo), branch="topic", argv=["commit", "-m", "checked"],
+                                 heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                                 tree=git(repo, "write-tree"))
+                    with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                        run = subprocess.run([active.git_policy, "-C", repo, *grant["argv"]],
+                                             env=env, text=True, capture_output=True)
+                    self.assertEqual(run.returncode == 0, action == "ok", run.stderr)
+                    self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], action != "ok")
+
+    def test_worker_refreshes_only_candidate_revisions(self):
+        # AC1, AC2: a fresh request can follow either repository moving.
+        from test_pr_candidate import git, commit
+        worker = '''import json
+q = json.load(sys.stdin)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+'''
+        for args, active in self.git_fixture(worker):
+            if args[1] != args[2]:
+                (args[1] / "docs").mkdir()
+                (args[1] / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                commit(args[1])
+            for root in dict.fromkeys(args[1:]):
+                (root / "update").write_text(f"{args[2].name}:{root.name}")
+                commit(root)
+                result = local.run_checks(*args, "review", default_branch="main")
+                self.assertEqual(result, dict(project_commit=git(args[1], "rev-parse", "HEAD"),
+                                              code_commit=git(args[2], "rev-parse", "HEAD")))
+                self.assertEqual(local.installation(*args), active)
+
+    def test_local_worker_refuses_stale_results(self):
+        from test_pr_candidate import commit
+        mode = self.root / "mode"
+        worker = f'''import json
+from pathlib import Path
+q = json.load(sys.stdin)
+mode = Path({str(mode)!r}).read_text()
+if mode == "stale":
+    q["run_id"] = "old"
+if mode == "dirty":
+    (Path(q["project"]) / "changed").write_text("dirty")
+if mode == "failed":
+    sys.exit(1)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+'''
+        for args, active in self.git_fixture(worker):
+            if args[1] != args[2]:
+                (args[1] / "docs").mkdir()
+                (args[1] / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                commit(args[1])
+            for case in ("stale", "dirty", "failed"):
+                mode.write_text(case)
+                with self.assertRaises(ValueError):
+                    local.run_checks(*args, "verify", default_branch="main")
+                self.assertFalse(list(args[0].glob("session-*")))
+            self.assertEqual(local.installation(*args), active)
+
+    def test_runtime_lifecycle(self):
+        # AC2: exercise supervisor cleanup without starting candidate commands.
+        import anchor_worker as worker
+        from unittest.mock import patch
+        for failure in ("load", "setup", "suite", "none"):
+            calls = []
+
+            def fake(runtime, *argv, **kwargs):
+                calls.append(argv)
+                if argv[0] == "run" and failure in argv:
+                    raise ValueError("runtime refusal")
+                return b""
+
+            with patch.object(worker, "docker", fake, create=True):
+                with self.subTest(failure=failure):
+                    runtime = {"image": "sha256:" + "a" * 64}
+                    if failure == "none":
+                        worker.run_container(runtime, self.project, ".", [["setup"], ["suite"]])
+                    else:
+                        with self.assertRaises(ValueError):
+                            worker.run_container(runtime, self.project, ".", [["setup"], ["suite"]])
+                    self.assertEqual(calls[-1][:2], ("volume", "rm"))
+                    runs = [args for args in calls if args[0] == "run"]
+                    self.assertEqual(len(runs), {"load": 1, "setup": 2}.get(failure, 3))
+                    for call in runs:
+                        self.assertIn("--network=none", call)
+                        self.assertIn("--read-only", call)
+                        self.assertNotIn(str(self.project), call)
+                    self.assertTrue(any(call[:2] == ("rm", "-f") for call in calls))
+        with self.assertRaises(ValueError):
+            worker.select_runtime([])
+
+    def test_backing_directory_identity(self):
+        # AC2, AC4: a .git file can point to separate or shared metadata.
+        import subprocess
+        from test_pr_candidate import git
+        marker = self.root / "metadata"
+        worker = f'''import json, shutil
+from pathlib import Path
+request = json.load(sys.stdin)
+marker = Path({str(marker)!r})
+if marker.exists():
+    target = Path(marker.read_text())
+    backup = target.rename(target.with_name(target.name + "-prior"))
+    shutil.copytree(backup, target)
+    marker.unlink()
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            origin = args[2]
+            for layout in ("linked", "separate"):
+                with self.subTest(repo=origin.name, layout=layout):
+                    name = layout + "-" + origin.name
+                    repo = self.root / name
+                    if layout == "linked":
+                        git(origin, "worktree", "add", "-qb", name, str(repo))
+                        target = origin / ".git"
+                    else:
+                        target = self.root / ("metadata-" + name)
+                        git(origin, "clone", "-q", "--separate-git-dir", str(target),
+                            str(origin), str(repo))
+                        git(repo, "switch", "-qc", name)
+                        git(repo, "config", "user.name", "Test")
+                        git(repo, "config", "user.email", "test@example.invalid")
+                    pair = self.root / ("home-" + name), repo if origin == self.project else self.project, repo
+                    local.register(*pair)
+                    local.install(*pair, self.root / "distribution", controls.pin)
+                    marker.write_text(str(target))
+                    (repo / "app").write_text("update")
+                    git(repo, "add", "app")
+                    grant = dict(repository=str(repo), branch=name, argv=["commit", "-m", "checked"],
+                                 heads=[git(root, "rev-parse", "HEAD") for root in pair[1:]],
+                                 tree=git(repo, "write-tree"))
+                    for retry in (False, True):
+                        with local.git_session(*pair, default_branch="main", approval=grant) as (active, env):
+                            run = subprocess.run([active.git_policy, "-C", repo, *grant["argv"]],
+                                                 env=env, text=True, capture_output=True)
+                        self.assertFalse(marker.exists(), run.stderr)
+                        self.assertEqual(run.returncode == 0, retry, run.stderr)
+                        self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], not retry)
+
+    def test_session_refuses_identity_drift(self):
+        # AC2, AC4: even an identical clone is a different write destination.
+        from test_pr_candidate import git
+        import subprocess
+        mode = self.root / "change"
+        worker = f'''import json, subprocess, shutil
+from pathlib import Path
+request = json.load(sys.stdin)
+repo = Path(request["repository"])
+mode = Path({str(mode)!r}).read_text()
+if mode == "directory":
+    old = repo.rename(repo.with_name("original"))
+    shutil.copytree(old, repo)
+if mode == "email":
+    subprocess.run(["git", "-C", repo, "config", "user.email", "other@example.invalid"], check=True)
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            (repo / "app").write_text("new")
+            git(repo, "add", "app")
+            for change in ("email", "directory", "fresh"):
+                with self.subTest(layout=repo.name, change=change):
+                    mode.write_text(change)
+                    (repo / "app").write_text(change)
+                    git(repo, "add", "app")
+                    git(repo, "config", "user.email", "test@example.invalid")
+                    grant = dict(repository=str(repo), branch="topic", argv=["commit", "-m", "checked"],
+                                 heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                                 tree=git(repo, "write-tree"))
+                    with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                        run = subprocess.run([active.git_policy, "-C", repo, *grant["argv"]],
+                                             env=env, text=True, capture_output=True)
+                    observed = git(repo, "rev-parse", "HEAD")
+                    if change == "directory":
+                        repo.rename(repo.with_name("replacement-" + repo.name))
+                        repo.with_name("original").rename(repo)
+                    self.assertEqual(run.returncode == 0, change == "fresh", run.stderr)
+                    if change == "fresh":
+                        self.assertEqual(git(repo, "show", "-s", "--format=%ae/%ce", "HEAD"),
+                                         "test@example.invalid/test@example.invalid")
+                    else:
+                        self.assertEqual(observed, grant["heads"][1])
+
+    def test_session_directory_identity(self):
+        self.session_merge(alias=True)
+
+    def test_session_commit_identity(self):
+        self.session_merge(alias=False)
+
+    def session_merge(self, alias):
+        # AC2, AC4: use one registration through discovery and merge.
+        import os
+        import subprocess
+        import sys
+        from unittest.mock import patch
+        from test_pr_candidate import git, commit
+        config = self.root / "global"
+        hooks = self.root / "callbacks"
+        hooks.mkdir()
+        marker = self.root / "called"
+        hook = hooks / "pre-commit"
+        hook.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\nexit 1\n')
+        hook.chmod(0o700)
+        for args, _ in self.git_fixture(
+                'import json\nprint(json.dumps(dict(json.load(sys.stdin), isolated=True, status="passed")))'):
+            with self.subTest(layout=args[2].name):
+                repo = args[2]
+                head = git(repo, "rev-parse", "HEAD")
+                git(repo, "switch", "-qc", "base")
+                (repo / "app").write_text("update")
+                base = commit(repo)
+                git(repo, "switch", "-q", "topic")
+                if alias:
+                    other = repo.with_name(repo.name.upper())
+                    if not other.exists():
+                        other.symlink_to(repo, target_is_directory=True)
+                    args = (args[0], other if repo == self.project else self.project, other)
+                else:
+                    for key in ("user.name", "user.email"):
+                        git(repo, "config", "--unset", key)
+                grant = dict(repository=str(repo), branch="topic",
+                             heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                             tree=git(repo, "write-tree"),
+                             argv=["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base])
+                for missing in ((False,) if alias else (True, False)):
+                    config.write_text(f"[core]\n hooksPath = {hooks}\n" + (
+                        "" if missing else "[user]\n name = Trusted\n email = trusted@example.invalid\n"))
+                    with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(config)):
+                        with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                            outside = subprocess.run([active.git_policy, "-C", self.root, "rev-parse", "HEAD"],
+                                                     env=env, capture_output=True)
+                            self.assertNotEqual(outside.returncode, 0)
+                            run = subprocess.run(
+                                [sys.executable, "-IS", active.launcher.parent / "merge_check.py",
+                                 "merge", "--base-sha", base, "--expected-head", head,
+                                 "--git-policy", active.git_policy, "--registered-roots", *args[1:]],
+                                cwd=repo, env=env, capture_output=True, text=True)
+                    self.assertFalse(marker.exists())
+                    if missing:
+                        self.assertNotEqual(run.returncode, 0)
+                        self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+                        with self.subTest(missing=True):
+                            self.assertIn("user.email", run.stderr)
+                    else:
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        expected = "Test" if alias else "Trusted"
+                        self.assertEqual(git(repo, "show", "-s", "--format=%an/%cn", "HEAD"),
+                                         expected + "/" + expected)
+
+    def test_prepare_merge_before_live_write(self):
+        # AC2, AC4: the second check must still see the original checkout.
+        from test_pr_candidate import git, commit
+        import subprocess
+        import sys
+        mode = self.root / "mode"
+        worker = f'''import json, os
+from pathlib import Path
+request = json.load(sys.stdin)
+mode = Path({str(mode)!r}).read_text()
+repo = Path(request["repository"])
+if request["argv"][0] == "merge":
+    if mode == "edit":
+        (repo / "CLAUDE.md").write_text("private edit")
+    if mode == "upgrade":
+        (Path(os.environ["ANCHOR_SESSION"]).parent / "current").write_text("[]")
+elif (repo / ".git/MERGE_HEAD").exists() or (repo / "app").read_text() != "old":
+    sys.exit(1)
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            head = git(repo, "rev-parse", "HEAD")
+            git(repo, "switch", "-qc", "base")
+            (repo / "app").write_text("upstream")
+            base = commit(repo)
+            git(repo, "switch", "-q", "topic")
+            grant = dict(repository=str(repo), branch="topic",
+                         heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                         tree=git(repo, "write-tree"),
+                         argv=["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base])
+            current = args[0] / "current"
+            original = current.read_bytes()
+            for scenario in ("edit", "upgrade", "clean"):
+                with self.subTest(team=repo.name, scenario=scenario):
+                    mode.write_text(scenario)
+                    with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                        result = subprocess.run(
+                            [sys.executable, "-IS", active.launcher.parent / "merge_check.py",
+                             "merge", "--base-sha", base, "--expected-head", head,
+                             "--git-policy", active.git_policy, "--registered-roots", *args[1:]],
+                            cwd=repo, env=env, capture_output=True, text=True)
+                    current.write_bytes(original)
+                    self.assertFalse((repo / ".git/MERGE_HEAD").exists(), result.stderr)
+                    self.assertEqual(result.returncode == 0, scenario == "clean", result.stderr)
+                    if scenario == "clean":
+                        self.assertEqual(git(repo, "show", "-s", "--format=%P", "HEAD"), head + " " + base)
+                        self.assertEqual((repo / "app").read_text(), "upstream")
+                    else:
+                        self.assertNotIn("Nothing was merged", result.stderr)
+                        self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+                        self.assertEqual((repo / "app").read_text(), "old")
+                        self.assertEqual(git(repo, "write-tree"), grant["tree"])
+                    if scenario == "edit":
+                        self.assertEqual((repo / "CLAUDE.md").read_text(), "private edit")
+                        (repo / "CLAUDE.md").unlink()
+
+    def test_owned_merge_rollback(self):
+        # AC2, AC4: approval of the same base does not grant ownership.
+        from test_pr_candidate import git, commit
+        import subprocess
+        import sys
+        mode = self.root / "mode"
+        worker = f'''import json, subprocess
+from pathlib import Path
+request = json.load(sys.stdin)
+mode = Path({str(mode)!r}).read_text()
+repo = Path(request["repository"])
+def git(*args):
+    subprocess.run(["git", "-C", repo, *args], check=True)
+if request["argv"][0] == mode:
+    if mode == "merge":
+        git(*request["argv"])
+    (repo / "other").write_text("preserve")
+    git("add", "other")
+if request["argv"][0] == "commit":
+    sys.exit(1)
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            head = git(repo, "rev-parse", "HEAD")
+            git(repo, "switch", "-qc", "base")
+            (repo / "app").write_text("upstream")
+            base = commit(repo)
+            git(repo, "switch", "-q", "topic")
+            grant = dict(repository=str(repo), branch="topic",
+                         heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                         tree=git(repo, "write-tree"),
+                         argv=["merge", "--no-commit", "--no-ff", "--no-overwrite-ignore", base])
+            for scenario in ("owned", "merge", "commit"):
+                with self.subTest(team=repo.name, scenario=scenario):
+                    mode.write_text(scenario)
+                    with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                        result = subprocess.run(
+                            [sys.executable, "-IS", active.launcher.parent / "merge_check.py",
+                             "merge", "--base-sha", base, "--expected-head", head,
+                             "--git-policy", active.git_policy, "--registered-roots", *args[1:]],
+                            cwd=repo, env=env, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+                    if scenario == "owned":
+                        self.assertIn("merge was aborted", result.stderr)
+                        self.assertEqual(git(repo, "status", "--porcelain"), "")
+                    else:
+                        self.assertEqual((repo / ".git/MERGE_HEAD").exists(), scenario == "merge", result.stderr)
+                        self.assertEqual(git(repo, "show", ":other"), "preserve")
+                        if scenario == "merge":
+                            git(repo, "merge", "--abort")
+
+    def test_protected_branch_identity(self):
+        self.check_commit_identity("tag")
+
+    def test_commit_parent_stays_bound(self):
+        self.check_commit_identity("merge")
+
+    def check_commit_identity(self, change):
+        # AC2, AC4: branch names and staged content alone do not identify a commit.
+        from test_pr_candidate import git
+        import subprocess
+        marker = self.root / "during-check"
+        worker = f'''import json
+from pathlib import Path
+request = json.load(sys.stdin)
+marker = Path({str(marker)!r})
+if marker.exists():
+    (Path(request["repository"]) / ".git/MERGE_HEAD").write_bytes(marker.read_bytes())
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            parent = git(repo, "rev-parse", "HEAD")
+            if change == "tag":
+                git(repo, "branch", "-m", "main")
+                git(repo, "tag", "main")
+            else:
+                side = git(repo, "commit-tree", "HEAD^{tree}", "-p", parent, "-m", "side")
+                marker.write_text(side + "\n")
+            (repo / "app").write_text("ready")
+            git(repo, "add", "app")
+            for retry in (False, True):
+                command = ["commit", "-m", "approved"]
+                grant = dict(repository=str(repo), argv=command,
+                             branch=git(repo, "symbolic-ref", "--short", "HEAD"),
+                             heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                             tree=git(repo, "write-tree"))
+                with local.git_session(*args, default_branch="main", approval=grant) as (active, env):
+                    result = subprocess.run([active.git_policy, "-C", repo, *command],
+                                            env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, retry, result.stderr)
+                if retry:
+                    self.assertEqual(git(repo, "show", "-s", "--format=%P", "HEAD"), parent)
+                else:
+                    self.assertEqual(git(repo, "rev-parse", "HEAD"), parent)
+                    if change == "tag":
+                        git(repo, "branch", "-m", "topic")
+                    else:
+                        marker.unlink()
+                        (repo / ".git/MERGE_HEAD").unlink()
+
+    def test_local_policy_precedes_discovery(self):
+        # AC2: no fallback to Git when the approved tool disappears.
+        from test_pr_candidate import git
+        import subprocess
+        for args, controls in self.git_fixture("sys.exit(1)"):
+            path = controls.git_policy
+            backup = path.rename(path.with_suffix(".saved"))
+            with self.assertRaises(ValueError):
+                with local.git_session(*args, default_branch="main"):
+                    self.fail("discovery enabled without policy")
+            backup.rename(path)
+            with local.git_session(*args, default_branch="main") as (active, env):
+                for root in args[1:]:
+                    observed = subprocess.check_output([active.git_policy, "-C", root, "rev-parse", "HEAD"],
+                                                       env=env, text=True).strip()
+                    self.assertEqual(observed, git(root, "rev-parse", "HEAD"))
+                run = subprocess.run([active.git_policy, "-C", args[2], "commit", "-m", "no"],
+                                     env=env, capture_output=True)
+                self.assertNotEqual(run.returncode, 0)
+
+    def test_local_hook_refusal_blocks_write(self):
+        # AC2, AC4: simulate a trusted supervisor, including a simultaneous index edit.
+        import subprocess
+        from test_pr_candidate import git
+        mode = self.root / "mode"
+        worker = f'''import json, subprocess
+from pathlib import Path
+request = json.load(sys.stdin)
+mode = Path({str(mode)!r}).read_text()
+if mode == "refuse":
+    sys.exit(1)
+if mode == "move":
+    repo = Path(request["repository"])
+    (repo / "app").write_text("changed")
+    subprocess.run(["git", "-C", repo, "add", "app"], check=True)
+print(json.dumps(dict(request, isolated=True, status="passed")))
+'''
+        for args, controls in self.git_fixture(worker):
+            repo = args[2]
+            old = git(repo, "rev-parse", "HEAD")
+            command = ["commit", "-m", "approved"]
+            for scenario in ("refuse", "move", "protected", "ok"):
+                mode.write_text(scenario)
+                (repo / "app").write_text("new")
+                git(repo, "add", "app")
+                grant = dict(repository=str(repo), argv=command, branch="topic",
+                             heads=[git(root, "rev-parse", "HEAD") for root in args[1:]],
+                             tree=git(repo, "write-tree"))
+                default = "topic" if scenario == "protected" else "main"
+                with local.git_session(*args, default_branch=default, approval=grant) as (active, env):
+                    run = subprocess.run([active.git_policy, "-C", repo, *command],
+                                         capture_output=True, text=True, env=env)
+                self.assertEqual(run.returncode == 0, scenario == "ok", run.stderr)
+                self.assertEqual(git(repo, "rev-parse", "HEAD") == old, scenario != "ok")
+
+    def test_unlaunchable_controls_keep_pin(self):
+        # AC1, AC2: failure before activation leaves the old pair usable.
+        from test_pr_candidate import commit
+        source, pin = self.distribution()
+        attempts = []
+        for kind in ("git", "worker"):
+            tool = source / f"scripts/anchor_{kind}.py"
+            saved = tool.read_bytes()
+            tool.write_bytes(saved.split(b"\n", 1)[1])
+            attempts.append(commit(source))
+            tool.write_bytes(saved)
+        fixed = commit(source)
+        for team in (self.project, self.team):
+            args = self.root / ("install-" + team.name), self.project, team
+            local.register(*args, mode="authenticated")
+            prior = local.install(*args, source, pin)
+            for broken in attempts:
+                with self.subTest(team=team, broken=broken):
+                    with self.assertRaises(ValueError):
+                        local.install(*args, source, broken)
+                    self.assertEqual(local.installation(*args), prior)
+                    self.assertEqual(local.policy(*args), "authenticated")
+            local.install(*args, source, fixed)
+            self.assertEqual(local.installation(*args).pin, fixed)
+
+    def test_install_uses_independent_pin(self):
+        from test_pr_candidate import git, commit
+        source, pin = self.distribution()
+        verifier = source / "scripts/pr_candidate.py"
+        expected = verifier.read_bytes()
+        verifier.write_text("raise SystemExit('wrong revision')")
+        incompatible = commit(source)
+        for team in (self.project, self.team):
+            args = self.root / ("private-" + team.name), self.project, team
+            local.register(*args)
+            local.install(*args, source, pin)
+            active = local.installation(*args)
+            self.assertEqual(active.pin, pin)
+            self.assertEqual(active.launcher.read_bytes(), expected)
+            self.assertEqual(git(active.source, "rev-parse", pin), pin)
+            self.assertTrue(active.source.is_relative_to(args[0]))
+            alias = team / "substitute"
+            git(team, 'clone', '-q', str(source), str(alias))
+            for bad, revision in ((alias, pin), (source, pin[:8]), (source, incompatible)):
+                with self.assertRaises(ValueError):
+                    local.install(*args, bad, revision)
+                self.assertEqual(local.installation(*args), active)
+            for path in (active.launcher, active.git_policy, active.worker):
+                saved = path.read_bytes()
+                path.write_text("changed")
+                with self.assertRaises(ValueError):
+                    local.installation(*args)
+                path.write_bytes(saved)
+                self.assertEqual(local.installation(*args), active)
+
+    def test_interrupted_upgrade_preserves_restrictions(self):
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+        source, pin = self.distribution()
+        (source / "docs/workflow.md").write_text("new version")
+        updated = commit(source)
+        for team in (self.project, self.team):
+            args = self.root / ("private-" + team.name), self.project, team
+            local.register(*args, mode="authenticated")
+            local.install(*args, source, pin)
+            before = local.installation(*args)
+            with patch.object(local.os, "replace", side_effect=InterruptedError):
+                with self.assertRaises(InterruptedError):
+                    local.install(*args, source, updated)
+            self.assertEqual(local.installation(*args), before)
+            local.install(*args, source, updated)
+            self.assertEqual(local.installation(*args).pin, updated)
+            self.assertEqual(local.policy(*args), "authenticated")
+
+    def test_registration_rejects_directory_aliases(self):
+        for root in (self.project, self.team):
+            alias = self.root / root.name.upper()
+            if not alias.exists():
+                alias.symlink_to(root, target_is_directory=True)
+            self.assertTrue(alias.samefile(root))
+            with self.subTest(root=root):
+                with self.assertRaises(ValueError):
+                    local.register(alias / "private", self.project, root)
+                self.assertFalse((root / "private").exists())
+        nested = self.project / "nested"
+        nested.mkdir()
+        with self.assertRaises(ValueError):
+            local.register(self.home, self.project, self.root / "PROJECT/nested")
+        local.register(self.home, self.project, self.team)
+        self.assertEqual(local.policy(self.home, self.project, self.team), "local")
+
+    def test_new_registration_defaults_to_local(self):
+        for team in (self.project, self.team):
+            home = self.root / ("host-" + team.name)
+            with self.assertRaises(ValueError):
+                local.policy(home, self.project, team)
+            local.register(home, self.project, team)
+            self.assertEqual(local.policy(home, self.project, team), "local")
+            self.assertEqual(home.stat().st_mode & 0o077, 0)
+        with self.assertRaises(ValueError):
+            local.register(self.project / "host", self.project, self.team)
+
+    def test_required_authentication_survives_candidate_edits(self):
+        args = self.home, self.project, self.team
+        local.register(*args, mode="authenticated")
+        (self.project / "policy.json").write_text('{"mode":"local"}')
+        with self.assertRaises(ValueError):
+            local.register(*args)
+        with self.assertRaises(ValueError):
+            local.policy(self.home, self.team, self.project)
+        record = self.home / "policy.json"
+        original = record.read_bytes()
+        record.unlink()
+        with self.assertRaises(ValueError):
+            local.policy(*args)
+        record.write_text("{}")
+        with self.assertRaises(ValueError):
+            local.policy(*args)
+        record.write_bytes(original)
+        self.assertEqual(local.policy(*args), "authenticated")
+
+
+if __name__ == "__main__":
+    unittest.main()

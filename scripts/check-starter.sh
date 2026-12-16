@@ -21,7 +21,7 @@ for f in \
   docs/workflow.md docs/permissions.md docs/lessons-learned.md \
   docs/decisions/0000-template.md docs/handoff.md docs/interviews.md \
   .githooks/pre-commit tests/README.md .claude/settings.json scripts/run-checks.sh \
-  scripts/merge_check.py \
+  scripts/anchor_local.py scripts/anchor_worker.py scripts/anchor_git.py scripts/pr_candidate.py scripts/test_anchor_local.py scripts/test_pr_candidate.py scripts/merge_check.py \
   .claude/skills/anchor/SKILL.md .claude/skills/anchor/help.md \
   .claude/skills/anchor/diagrams.md .claude/skills/anchor/adopted-repo.md \
   .claude/skills/anchor/actions/adopt.md .claude/skills/spec-review/SKILL.md
@@ -245,6 +245,12 @@ EOF
 /.claude/settings.json
 /.githooks/**
 /scripts/check-starter.sh
+/scripts/anchor_local.py
+/scripts/anchor_worker.py
+/scripts/anchor_git.py
+/scripts/pr_candidate.py
+/scripts/merge_check.py
+/scripts/test_anchor_local.py
 /scripts/run-checks.sh
 /scripts/test-check-starter.sh
 $risk_paths
@@ -294,6 +300,11 @@ grep -q '^- Antigravity:.*fresh reviewer.*Gemini 4 Carbon' "$review_action" ||
   fail "review host: Antigravity must select Gemini 4 Carbon"
 grep -q 'stop without trying another host or model' "$review_action" ||
   fail "review host: failure must stop the review"
+
+grep -q 'Local final reviews' .claude/skills/anchor/help.md 2>/dev/null ||
+  fail 'local review: missing mode guidance'
+grep -q '^check controller .*test_anchor_local.py' scripts/run-checks.sh 2>/dev/null ||
+  fail 'local review: missing controller tests'
 
 # The final review and open-pr check the merge with the base branch first,
 # as the workflow says, so that the review covers the commit that ships.

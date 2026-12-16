@@ -75,6 +75,11 @@ Examples:
     /anchor plan-feature export drops the last row when a name has a comma
     /anchor plan-feature 001-export-invoices AC2: one empty row produces two records
 
+For an eligible final finding, check the registered mode. Local planning
+uses the installed `decide` command with the original key, finding ID and
+your reason. Restricted projects require authenticated decisions. Neither
+mode permits accepting a blocker.
+
 For a review finding, `chart` rereads `spec.md`, `plan.md` and `tasks.md`,
 matches the saved dated entry and ID (completing an unfinished trailing save
 from the verified report first if needed), and links the fix task to the round,
@@ -87,7 +92,11 @@ only for non-blocking Important findings, preserving earlier entries and
 decisions and confirming the round and `<spec folder>/tasks.md` under `Reviews`.
 
 ## build-feature / build
-Build one task. Claude draws the task's sequence, writes failing tests, and shows
+Build one task. Run the required checks without starting a reviewer.
+If tasks remain, continue with the next build. After the last task,
+request a final review before publication.
+
+Anchor draws the task's sequence, writes failing tests, and shows
 the evidence. After workflow approval, it implements the task, then checks
 the diagram against the code. For an approved verification-only task on
 unchanged code, it runs the required checks and records the tested revision and
@@ -134,7 +143,10 @@ Examples:
     /anchor test-feature 001-AC5
 
 ## spec-review / review
-Check finished work against its spec in a fresh context with no chat history.
+Request a review in a fresh context with no chat history. Interim reviews
+are optional. Codex starts a fresh Codex agent. Claude Code uses its
+forked skill. Antigravity uses Gemini 4 Carbon. If the selected reviewer
+is unavailable, restore it and retry in the same application.
 Looks for unmet criteria, bugs, regressions, security and data-loss risks,
 missing tests, code written only for tests, and stale diagrams. Saves the
 dated entry, `Scope:`, any `Previous:` link, resolutions and findings under `Reviews`
@@ -164,8 +176,32 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   runs `scripts/run-checks.sh` in an isolated worker on the committed inputs.
   The host supplies the trusted workflow and full pin. If either the pin or
   worker is unavailable, restore it and retry `/anchor review <spec folder>`.
-  No clean review is saved. Interim reviews stay unchanged.
-- **Report sources.** Follow “Authenticated review evidence” in docs/workflow.md.
+  No clean review is saved. Interim reviews cannot authorize publication.
+- **Current work conflicts.** A standalone review or PR can offer to merge
+  the displayed base when only Current work conflicts. This needs separate
+  consent and clean inputs. After the isolated checks, request
+  `/anchor review <spec folder>` for the merged revision. Resolve other
+  conflicts yourself, including all conflicts in a companion's team repo.
+- **Local final reviews** are the default on new unrestricted installations.
+  Setup, adoption and upgrade install the independent controller. Check
+  its status for the mode and pin. The fresh reviewer sees disposable
+  copies. Match the tested code and companion commits in the report and
+  confirm the saved round in Reviews. No signing, macOS identity check
+  or authenticated reviewer record is needed in local mode. After a failed
+  save retry `/anchor review <spec folder>` on unchanged inputs. Preserve
+  conflicting history and require a fresh full review if the original is lost.
+  A partial header or decision can also trigger a recovery offer.
+  Check the proposed diff and private copy location. Approve recovery only
+  to separate that pending text from committed history. Decline to leave
+  it in place. Retry the same review command after interruption.
+  If a private save was damaged before history changed, retry the same
+  command. Even a focused review now needs a fresh full response.
+  Anchor leaves unidentified damage intact. For a matching interrupted
+  save it asks for separate approval to recover that one record,
+  even after you approved history recovery. Check its path,
+  digest, size, revisions and backup location. Consent preserves the
+  original bytes before replacement. Decline to keep the record intact.
+- **Authenticated report sources.** For restricted installations follow “Authenticated review evidence” in docs/workflow.md.
   Verify earlier reports and decisions independently. Keep unverifiable
   reports as history and start a fresh full base. Renew only missing
   decisions for open non-blocking findings. Save authenticated events
@@ -307,10 +343,18 @@ Run the action again to update the same PR or check its current CI status.
     /anchor open-pr [spec folder]
 
 The host supplies the trusted source, full pin, isolated worker, Git
-policy and authenticated evidence. Check every commit against every
+policy and mode-specific evidence. Check every commit against every
 parent, including merged and reverted changes. Keep the team revision
 fixed in a companion. Recheck the destination and policy before push.
-Use “Trusted final review and PR verification” in docs/workflow.md.
+Use “Local final reviews” in docs/workflow.md for local mode. One explicit
+approval covers the displayed bookkeeping, recheck, push and PR write.
+It cannot accept findings or merge. Check the full remote branch ref and
+its expected revision or absence. Changes require fresh approval. Only
+branch creation and fast-forward updates are allowed. Reconcile timeouts
+before retrying. To edit a PR, start with its current text and keep human
+edits. Compare the PR number, original text and proposed text before
+approval. If someone changes the PR, refresh the draft and approve again.
+For authenticated mode use “Trusted final review and PR verification”.
 A missing or incompatible pin or unavailable worker blocks publication.
 Restore the prerequisite and retry `/anchor pr <spec folder>`. Recheck the
 pin, heads and review evidence before pushing. Local verification alone

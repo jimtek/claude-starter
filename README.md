@@ -120,7 +120,11 @@ failure and leaves the review history untouched.
 `/anchor help build-feature` for one action's details and examples.
 
 `/anchor spec-feature` → `/anchor plan-feature` → `/anchor build-feature` (once per task) →
-`/anchor spec-review` (every 5 tasks, and at the end) → `/anchor open-pr` → merge → `/anchor retro`
+`/anchor spec-review` (before publication) → `/anchor open-pr` → merge → `/anchor retro`
+
+Builds run checks without starting reviewers. Request an optional interim
+review or the required final review with `/anchor review`. Anchor uses
+the reviewer for the application handling that request.
 
 Local stages follow the project’s risk policy. Eligible low- and medium-risk
 work can advance automatically. High-risk work waits for your approval. The

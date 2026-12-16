@@ -1,3 +1,11 @@
+When reading Reviews, count `local full review` and `local focused review`
+as final entries alongside older finals. Skip interim task ranges when
+numbering final entries. Preserve the label, entry position, round, both
+applicable revisions and finding ID when tracing a finding. A local
+entry never supplies authenticated coverage. Require a fresh full review
+before inheriting coverage in a different mode. A label alone proves
+neither authorship nor approval.
+
 Accept an existing `NNN-name` feature folder as the first word, with or
 without the `specs/` prefix. Match a direct child of `specs/` containing
 `spec.md`. For merged work, also check the default branch if the folder is
@@ -49,17 +57,23 @@ this action asks for approval or directs a stop for review of a draft or tests.
      Important findings only, also offer to accept them as known limits;
      blockers still require the agreed change of approach or a spec revision.
      Each accepted non-blocking finding needs its own explicit user decision
-     and reason. For final decisions use the protected host procedure
-     under “Authenticated review evidence” in the trusted workflow.
-     Verify the report and capture each authenticated user decision
-     before its local save. Preserve old records. On retry recover the
-     same event and complete only the missing save. If capture never
-     succeeded, ask again for that outstanding decision. Stop on disagreement
-     or missing host support. Reread `tasks.md` before writing; on a concurrent conflict,
-     stop and show the differences. Record each accepted non-blocking finding
-     after the entry's finding details in ID order using the format in
-     `pr.md`, preserve matching decisions on retry, confirm the round and
-     `<spec folder>/tasks.md` under `Reviews`, and stop.
+     and reason. For a final decision read the installed `status` first.
+     Stop if the registration, original or mode cannot be verified.
+     - Local mode. Follow “Local final reviews” in the trusted workflow.
+       Use the installed `decide` command with the registered roots and
+       base. Supply the original key, finding ID and one-line reason.
+       Match the returned report to the feature, round, revisions and
+       finding. Show the report and proposed reason. Answer `decision`
+       with true only for that explicit choice. Retry the same command
+       after interruption. The controller saves the entry and decision.
+     - Authenticated mode. Follow “Authenticated review evidence” in the
+       trusted workflow. Verify the report and capture each authenticated
+       decision before saving it. Recover the same event on retry. Ask
+       again only if capture never succeeded. Stop without host support.
+       Reread `tasks.md` before writing. Append accepted findings in ID
+       order using the format in `pr.md`.
+     In both modes preserve earlier records and stop on conflicts. Confirm
+     the round and `<spec folder>/tasks.md` under `Reviews` and stop.
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the
    code involved.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the

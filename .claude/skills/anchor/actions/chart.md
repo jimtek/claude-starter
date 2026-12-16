@@ -34,11 +34,17 @@ shortcut or any task, test or code edit.
   parts, even for a new cause. Propose one change of approach and stop
   until I agree. For a non-blocking Important finding, also offer acceptance
   with a reason. Never offer acceptance for a blocker.
-- Reuse matching agreement without asking again. Plan the agreed change
-  in one linked task. Update an unfinished task in place if its scope or
-  tests fall short. Record the approach with the usual task approval.
-  Require tests that prove the rule for the whole class, including valid
-  cases. Preserve approved tests and the normal workflow approvals.
+- Reuse matching agreement on every path, including build resume. If an
+  approved unfinished task covers the approach and proof, use it. Otherwise
+  assess risk and write one pending draft in `tasks.md` at step 5. Revise
+  the linked unfinished task in place. Add one only if none matches.
+  Even when approval is manual, show the written draft before asking for
+  task approval. Do not ask separately for permission to draft.
+- Record the agreed approach and the proof that closes the whole class.
+  Derive tests from the rule across input forms, callers and layouts.
+  Include valid controls and verify which operations a refusal prevents.
+  Agreement alone never approves the task, changes to approved tests or
+  implementation. Keep the usual workflow approvals.
 
 ## Plan the feature
 For local feature stages, apply “Workflow approvals” in docs/workflow.md wherever
@@ -132,7 +138,7 @@ this action asks for approval or directs a stop for review of a draft or tests.
    revise its unfinished task or add one if missing. Link a review fix to
    the round, revisions, ID, affected criteria and expected proof. Name the
    task progress commit as the place to find the result. Set `tasks.md`
-   back to `draft`.
+   back to `Status: draft` and `Approval: pending`.
    Split by behavior, not by example, so that no task's tests already pass when
    it starts. Size each so its implementation is one small commit that can be
    reviewed and reverted on its own. If a task changes approved tests, first try

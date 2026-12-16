@@ -383,6 +383,47 @@ Pre-existing finding. Include all six fields below.
 For a missing test, name a wrong implementation that passes the current
 tests and the failure that the user would see.
 
+### Reassessment
+From round 3 (interim or final), compare **each** current Important
+finding with every earlier final Important finding, fixed or open. Match
+the specific rule violated and the mistaken assumption that let it fail.
+A different caller, input form or layout can expose the same cause after
+a verified fix. Sharing a file, a broad symptom or a test gap alone is
+insufficient. Cite the earlier round and ID for each match.
+
+Use earlier findings to guide the search before deciding the outcome.
+Trace each affected rule end to end, including paths the last fix skipped.
+- For history, check the whole chain. At each transition try missing,
+  unknown and newly introduced items. Trace what was actually verified,
+  what can be inherited and what happens to unresolved findings.
+- For private data, follow the same information in every representation,
+  including short and embedded identifiers, into each public field and
+  output path. Group forms with one cause into one finding. Name every
+  affected place and check both creation and updates.
+- For approvals, trace each approved value through callbacks, hooks and
+  retries to the first irreversible write. Check what can change after the
+  last comparison and whether refusal still prevents every affected write.
+
+From round 3, a repeated cause requires reassessment and the outcome
+**Change of approach recommended**.
+From round 4, reassess whenever any Important finding remains, even if
+all prior findings are resolved and the new cause is unrelated. In that
+case explain the new risk without claiming a repeat. Keep every blocker
+in the report and every current final blocker ID in the entry.
+
+When required, give this reassessment before any fix recommendation.
+
+1. The rule that must hold.
+2. The assumption the earlier fixes missed.
+3. All affected callers, input classes and layouts.
+4. Why the existing tests missed the failure.
+5. One change of approach, possibly a spec revision.
+6. The proof that closes the whole class, including valid cases.
+
+Use only saved review entries for per-round counts. Omit those counts
+if the history has gaps or ambiguous or incomplete records. Still give
+the current findings and entry counts.
+
 ## Report
 Start with the number of findings of each kind in the report, or say
 there is nothing to fix. Exclude save-only items from this summary.
@@ -390,10 +431,8 @@ List blockers first, then the other findings from most to least severe.
 Use the fields in "What each finding states" for new and reopened findings.
 Use the short statuses in "Follow-up reviews" for earlier findings.
 
-Name the commit you reviewed and any uncommitted changes. Then say what you could
-not check. If this is round 3 or later and there are
-still Important findings, say what they have in common and suggest a change of
-approach, not more separate fixes.
+Name the reviewed commit, any uncommitted changes and what you could
+not check. Check the triggers in "Reassessment" before recommending fixes.
 
 For each new or reopened Important finding, say whether it loses data and
 how the user recovers. For every outstanding decision offer only the

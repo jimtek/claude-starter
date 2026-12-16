@@ -179,10 +179,15 @@ stop and ask how to proceed. Preserve local work.
   Blockers block publication until resolved; acceptance cannot waive a blocker
   in `chart` or `pr`. Other open Important findings require an explicit
   individual `- Accepted ...` decision and user reason (or a fix); approval to
-  publish never counts as acceptance. From round 3 on (interim or final),
-  identify the common cause of remaining Important findings and propose one
-  change of approach instead of separate point fixes. Interim reviews save the
-  verified task-range entry directly. For a final review, keep agreed deferrals
+  publish never counts as acceptance. From round 3, interim and final
+  reviewers compare current Important findings with earlier final
+  Important findings, including resolved ones. A repeated cause calls for
+  **Change of approach recommended**. From round 4, any remaining Important
+  finding requires reassessment, even for an unrelated cause. Follow
+  [Reassessment](../.claude/skills/spec-review/SKILL.md#reassessment)
+  before recommending fixes. Keep every blocker.
+  Interim reviews save the verified task-range entry directly.
+  For a final review, keep agreed deferrals
   (`Out of scope` in `spec.md`, `Later` in `tasks.md` and prior decisions)
   deferred unless they expose a material risk (wrong result, lost data,
   security hole or stuck user). Ask `Scope question:` lines before saving

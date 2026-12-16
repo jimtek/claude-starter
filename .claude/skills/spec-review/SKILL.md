@@ -155,10 +155,14 @@ the returned entry.
 ## What to check
 1. **Criteria:** for each, which code meets it and which test proves it.
 2. **Bugs the spec doesn't mention:** follow each action from the user to the
-   saved data and back, with the cases in `REVIEW.md`. The spec can have gaps,
-   so code that matches it can still be wrong.
-3. **Missing tests:** criteria, examples, failure cases or edge cases with no
-   test.
+   saved data and back, with the cases in `REVIEW.md`. For each command,
+   compare its help with its arguments and actual output. Trace both success
+   and failure. Check order, completeness, exit status and which stream gets
+   the result. Look for a diagnostic sent to the result stream or vice versa.
+3. **Missing tests:** check that every test named in `plan.md` or `tasks.md`
+   exists. For each required case, identify the assertion and the defect it
+   would catch. Separate absent or ineffective proof from extra coverage
+   that would make a working test stronger.
 4. **Code written for the tests:** hard-coded expected values, branches on test
    inputs or test environment, mocks of the thing under test. Look for inputs
    the tests don't use that would break the code.
@@ -179,47 +183,176 @@ the returned entry.
    `scripts/run-checks.sh` exactly as written.
 10. **Diagrams:** read `.claude/skills/anchor/diagrams.md` from the private workflow for final review or the project for interim review. Check the sequence in
    `spec.md` against the criteria, and against the code once every task is done.
-   Check the sequence of each done task in `plan.md` against both. Report one
+   Check the sequence of each done task in `plan.md` against both. Compare
+   literal user messages with the actual output, even when a separate
+   implementation bug affects the same action. Report a diagram
    that is stale, still says "Proposed behavior" or has a second copy. A done
    task without a sequence isn't a finding: it may be older than this rule.
 
-## Before reporting
-- Try to prove each finding wrong: read the callers, the tests and the code that
-  might already handle it. Drop it if you succeed. Mark a suspected bug you
-  couldn't confirm as "unconfirmed", with a test that would show it.
-- Look for the same problem everywhere else, such as in every similar action.
-  Report it once, listing every place.
-- In a final review, group related findings that have one cause or one fix into one finding.
-  Give each Nit one short line.
+## How to decide
+Work in three steps. Report only the result.
+
+1. **Find:** collect candidates with "What to check".
+2. **Disprove:** try to prove each candidate wrong. Read the callers, the
+   tests and the code that might already handle it. Drop the candidate if you
+   succeed. If a check already reported the failure, give its diagnostic
+   once under checks. Do not count it again or give it a finding ID.
+   Look for the same problem everywhere else, such as in every similar action.
+   Group by cause. If one correction fixes several symptoms, name every
+   affected place in one finding. If fixing one leaves another unchanged,
+   keep them separate even in the same file or kind of output.
+3. **Classify:** give each remaining finding a severity and a confidence.
+   Neither one sets the other. Severity is separate from the task risk level.
+
+| Severity | Name | Consequence |
+|---|---|---|
+| P0 | Critical | data loss, destructive behavior, a security failure, unauthorized publication or a bypassed safety control |
+| P1 | Major | a reachable failure, regression, broken contract, unmet required behavior or silent wrong result |
+| P2 | Moderate | a concrete defect with limited impact, a workaround or a near-term maintenance cost |
+| P3 | Minor | an optional improvement or low-impact concern |
+| P4 | Noise | style, redundant validation, unsupported speculation, a duplicate or an irrelevant remark |
+
+| Confidence | Evidence |
+|---|---|
+| Confirmed | a reproduction, a failing test or a conclusive execution trace |
+| High | a reachable failure shown by reading the code and its contracts |
+| Medium | a plausible failure that depends on an unverified assumption |
+| Low | speculation, analogy or general best practice |
+
+A rare destructive failure stays P0. A concrete defect in user-visible
+output, error reporting or help text is at least P2 even when no criterion
+covers it. A wording difference confined to a diagram is P3 when the
+flow still matches. A request for extra coverage alone is P4 when the
+required tests prove their cases and the code works.
+
+For an exception, check which inputs reach it. Read the compatibility
+notes and older formats. A failure on supported inputs, a regression or
+a broken contract is at least P1. Use P2 for a failure confined to
+malformed or obsolete inputs when a simple workaround restores use,
+the current contract holds and no data is lost. An exception alone
+does not establish major impact.
+
+Use High confidence when every step of the failure is visible in the
+repository's code for a concrete input, without needing proof that such an
+input already exists in production. Use Medium confidence when the failure
+depends on an external package version, service behavior or environment fact
+that the repository does not pin or model and you cannot check.
+
+Treat `INVARIANT`, `RISK-ACCEPTED`, `INTENTIONAL` and `REVIEWED` comments as
+evidence to check, not as approval. A valid invariant or documented intent
+stops a redundant suggestion. Reopen the concern when the change breaks the
+stated condition or the cited decision was replaced. A comment added in the
+same change never dismisses a blocker. Never write such a comment.
+
+### Finding kinds and blockers
+Check the base branch and the changed callers before assigning a kind.
+Use `git diff` to distinguish an existing defect from a regression.
+
+- **Important:** a wrong result, lost data, a security hole, a crash, an
+  unreported failure, a user who gets stuck, an unmet criterion, a missing
+  part of a done task or an unlisted test change. Include missing required
+  proof. A missing named test is a blocker in a final review even if
+  the behavior currently works. If weak assertions mask a demonstrated
+  defect, explain them with that defect.
+- **Pre-existing:** an important problem already on the base branch in
+  unchanged code used within its contract. Check the implementation even
+  when only its callers changed. A new caller that breaks the contract
+  introduces a new problem.
+- **Diagram:** a stale diagram. Give its file and heading, the wrong
+  message and the spec or code line that proves it. If the code breaks a
+  criterion, report that defect as Important.
+- **Nit:** any other defect, including limited presentation or diagnostic
+  defects when the operation and its success or failure status are correct.
+
+In a final review, mark every Important finding for an unmet criterion,
+regression, security issue, data-loss risk or missing required proof as
+**Blocker**. Even a P2 proof gap blocks publication. First investigate
+a suspected failure as described below. An unresolved suspicion alone
+does not establish a blocker.
+
+### What to publish
+Apply the mandatory rules first. Report every finding in a blocker class and
+every finding that needs a decision. No severity, limit, report size or
+review mode hides or waives one. Then this table decides for each other new
+finding in a standard review:
+
+| Severity | Confirmed or High | Medium | Low |
+|---|---|---|---|
+| P0, P1 | report | investigate | suppress |
+| P2 | report | suppress | suppress |
+| P3 | save only | suppress | suppress |
+| P4 | suppress | suppress | suppress |
+
+"Investigate" means: try to confirm or disprove the suspicion. Report it if
+confirmed and drop it if disproved. If it stays undecided, record an
+Unconfirmed finding as below. "Save only" means that a final review saves
+the finding in its entry, and the report shows it only in that entry. Don't
+describe it, count it or list it anywhere else in the report. An interim
+review leaves it out and saves nothing. A new Diagram or Nit with severity
+P3 follows this row.
+
+A standard review details up to three new discretionary P2 findings in the
+report, across all kinds. A finding that blocks or needs a decision is never
+discretionary and does not use the allowance. First count all eligible P2
+findings, including Pre-existing, Diagram and Nit. Detail the first three
+or all if fewer. State how many more the limit left out. Save any excess
+in a final review as "save only" findings.
+
+A standard review is the default. When the request asks for a deep review,
+also look at architecture and maintainability. Report new P3 findings as
+optional improvements. A deep final review also saves them. A deep interim
+review saves none.
+
+A review with zero findings is a success. Add no improvement suggestions
+or speculative follow-ups. Keep required workflow commands separate.
+
+### Unconfirmed findings
+If you investigate a P0 or P1 suspicion and can neither confirm nor disprove
+it, record an Important finding. Start its description with `Unconfirmed.`
+and name the check that settles it. Never call it confirmed. It is not a
+blocker until the check confirms it. It needs a recorded decision. Offer
+only two options and recommend one: run the check, or accept the finding
+with a reason. A suspicion does not replace missing required proof, which
+is still a blocker.
+
+### What each finding states
+For each detailed finding, including each Nit, give its ID, `Severity P<n>`,
+confidence, affected criteria and whether it is a blocker. Always mark
+severity with the word "Severity", as in `P1 · Severity P2` for the first
+Pre-existing finding. Include all six fields below.
+- the location: file and line
+- the trigger: the input or action that causes it
+- the observable consequence for the user or caller, even for a small defect
+- the evidence, and how you got it. A defect found by reading says so. Don't
+  claim a test run.
+- the smallest fix
+- how to verify the fix
+
+For a missing test, name a wrong implementation that passes the current
+tests and the failure that the user would see.
 
 ## Report
-Start with the number of findings of each kind, or say there's nothing to fix.
-List them from most to least serious, each with file, line and an example of
-what goes wrong:
-- **Important:** a wrong result, lost data, a security hole, a crash, a failure
-  the user isn't told about, a user who gets stuck, an unmet criterion, a missing
-  part of a done task, or a changed test that isn't listed. Being unlikely
-  doesn't make one of these a nit.
-- **Pre-existing:** an important problem that was there before this work.
-- **Diagram:** a stale diagram. Give its file and heading, the message that's
-  wrong, and the line of the spec or code that proves it. If the code breaks a
-  criterion, that is an Important finding instead.
-- **Nit:** anything else. List at most 5, and say how many you left out.
+Start with the number of findings of each kind in the report, or say
+there is nothing to fix. Exclude save-only items from this summary.
+List blockers first, then the other findings from most to least severe.
+Use the fields in "What each finding states" for each detailed finding.
 
 Name the commit you reviewed and any uncommitted changes. Then say what you could
 not check. If this is round 3 or later and there are
 still Important findings, say what they have in common and suggest a change of
 approach, not more separate fixes.
 
-In a final review, these Important findings are blockers: an unmet criterion, a regression, a
-security issue, a data-loss risk and missing required proof. They block
-publication until they are fixed. Mark each one "Blocker".
+For each Important finding, say whether it loses data and how the user
+recovers. Offer only the choices in the applicable row and recommend one.
 
-For each Important finding, say how likely it is, whether it loses data and how
-the user recovers. Then give the owner three choices: fix it, change the approach
-or accept it as a known limit. Recommend one. For a final-review blocker, give only the first
-two choices: acceptance can't waive a blocker. Other Important findings need an
-explicit user decision.
+| Important finding | Choices |
+|---|---|
+| Blocker | Fix it or change the approach. Acceptance cannot waive it. |
+| Unconfirmed | Run the named check or accept with a reason. |
+| Other | Fix it, change the approach or accept as a known limit. |
+
+Each non-blocking Important finding needs an explicit user decision.
+Offer no choices for Pre-existing, Diagram or Nit findings.
 
 Compare the actual diff with the high-risk areas in REVIEW.md and the rules or
 effects in the task's approval record, if available. When the change affects

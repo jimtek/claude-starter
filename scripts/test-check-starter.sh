@@ -508,6 +508,13 @@ run_case "the reviewer doesn't read the guide" \
   "review guide: /anchor review doesn't read REVIEW.md" \
   'edit .claude/skills/spec-review/SKILL.md "/REVIEW.md/d"'
 
+section "Review policy"
+run_case "second severity scale fails" \
+  "severity scale: .claude/skills/anchor/actions/feedback.md" \
+  'scale=$(sed -n "/^| Severity | Name |/,/^$/p" .claude/skills/spec-review/SKILL.md) &&
+   [ -n "$scale" ] &&
+   printf "\n%s\n" "$scale" >> .claude/skills/anchor/actions/feedback.md'
+
 section "Feature approvals"
 run_case "a fully approved feature" pass \
   'feature approved approved approved "AC1, AC2"'

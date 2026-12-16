@@ -1476,6 +1476,48 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                                 lookup=lookup if existing else lambda route: None,
                                                 approve=lambda scope: False, submit=self.fail)
 
+    def test_formatted_paths_and_pending_records_before_approval(self):
+        # AC5. Compare the verified pending record before publishing its bookkeeping.
+        from test_pr_candidate import commit, git
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            project, team = args[1:3]
+            private = "docs/decisions/0042-export-policy.md"
+            (project / private).parent.mkdir()
+            (project / private).write_text("# Export policy\n")
+            shared = "docs/export_policy.md"
+            for repo in (project, team):
+                (repo / shared).parent.mkdir(exist_ok=True)
+                (repo / shared).write_text("# Export guide\n")
+                commit(repo)
+            path = project / args[3] / "tasks.md"
+            store = local.LocalEvidence(*args[:3])
+            heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+            reply = self.reply(dict(project=project, code=team, round=2, heads=heads, run_id="demo"))
+            entry = reply["entry"].replace("tests passed", "export recovery verified on clean copies")
+            key = store.capture(args[3], heads, path.read_text(), "Review\n" + entry, entry)
+            store.save(key, heads)
+            pending = path.read_bytes()
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for text in (f"_{private}_", f"__{private}__", entry.splitlines()[1].strip()):
+                        with self.subTest(update=bool(existing), field=field, text=text):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = text
+                            with self.assertRaisesRegex(ValueError, "private"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=self.fail, approve=self.fail, submit=self.fail)
+                    with self.subTest(update=bool(existing), public_field=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"Read __{shared}__ before retrying issue #042"
+                        with self.assertRaisesRegex(ValueError, "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup if existing else lambda route: None,
+                                                approve=lambda scope: False, submit=self.fail)
+            self.assertEqual(path.read_bytes(), pending)
+            self.assertEqual(git(project, "rev-parse", "HEAD"), heads[0])
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

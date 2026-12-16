@@ -72,6 +72,7 @@ review finding. The project policy determines which approvals need you.
 Examples:
 
     /anchor plan-feature
+    /anchor plan-feature round 3 D1
     /anchor plan-feature export drops the last row when a name has a comma
     /anchor plan-feature 001-export-invoices AC2: one empty row produces two records
 
@@ -86,10 +87,14 @@ from the verified report first if needed), and links the fix task to the round,
 revisions, ID, criteria and expected proof in the task completion commit.
 Blockers (`Blockers:` on `Scope:`, or unmet criteria, regressions, security
 issues, data-loss risks and missing required proof) cannot be accepted in any
-round. From round 3 on, `chart` proposes one change of approach instead of
-separate point fixes and allows explicit individual `- Accepted ...` decisions
-only for non-blocking Important findings, preserving earlier entries and
-decisions and confirming the round and `<spec folder>/tasks.md` under `Reviews`.
+round. Only a non-blocking Important finding can have an individual
+`- Accepted ...` decision. Anchor preserves earlier entries and decisions
+and confirms the round and `<spec folder>/tasks.md` under `Reviews`.
+
+From round 3, fixing an Important finding requires agreement on one
+change of approach before edits or a build referral. Anchor reuses that
+agreement on resume. Targeting an optional finding such as D1 or running
+only the check for an Unconfirmed finding skips this stop.
 
 ## build-feature / build
 Build one task. Run the required checks without starting a reviewer.

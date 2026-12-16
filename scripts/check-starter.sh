@@ -282,13 +282,32 @@ if [ -f docs/handoff.md ]; then
 fi
 
 # 7. The reviewer reads the review guide, which stays short.
-grep -q 'REVIEW\.md' .claude/skills/spec-review/SKILL.md 2>/dev/null ||
+review_policy=.claude/skills/spec-review/SKILL.md
+grep -q 'REVIEW\.md' "$review_policy" 2>/dev/null ||
   fail "review guide: /anchor review doesn't read REVIEW.md"
 if [ -f REVIEW.md ]; then
   lines=$(awk 'END { print NR }' REVIEW.md)
   [ "$lines" -le "$MAX_REVIEW_LINES" ] ||
     fail "line limit: REVIEW.md has $lines lines (max $MAX_REVIEW_LINES)"
 fi
+
+# A second scale defines all five levels in one file. Allow individual
+# examples and references. Leave the Codex links to the shared skills alone.
+for dir in .claude/skills .agents/skills; do
+  [ -d "$dir" ] || continue
+  scales=$(find "$dir" -type f -name '*.md' ! -path "$review_policy" -exec awk '
+    { gsub(/[*`]/, ""); sub(/^[ \t]*[-+|]?[ \t]*/, "") }
+    /^P[0-4][ \t]*[|:=-][ \t]*[^|[:space:]]/ {
+      level = substr($0, 1, 2)
+      if (seen[FILENAME, level]++) next
+      if (++levels[FILENAME] == 5) print FILENAME
+    }' {} +) || fail "severity scale: cannot check $dir"
+  while IFS= read -r f; do
+    [ -z "$f" ] || fail "severity scale: $f must use the scale in $review_policy"
+  done <<EOF
+$scales
+EOF
+done
 
 # Review instructions are the entry point on each host.
 review_action=.claude/skills/anchor/actions/review.md

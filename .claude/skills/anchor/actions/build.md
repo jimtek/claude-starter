@@ -12,6 +12,12 @@ exit status. An empty selection cannot pass. For an unexplained failure, offer
 `/anchor diagnose <failed check and symptom>` with the observed result.
 
 ## Start
+Before step 1, match any linked review finding and apply the
+[round 3 stop](chart.md#round-3-stop). Do this on every start and resume,
+even with written or committed tests. If the task omits the agreed change
+or its required proof, return to planning for that task. Otherwise continue
+here without repeating the decision.
+
 1. If `tasks.md` isn't `approved`: if `spec.md` or `plan.md` isn't approved, or
    `tasks.md` has gaps or a criterion without a task, stop and name
    `/anchor chart`. Otherwise show me `tasks.md` and ask me to approve it. After

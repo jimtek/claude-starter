@@ -224,10 +224,12 @@ the returned entry.
 10. **Diagrams:** read `.claude/skills/anchor/diagrams.md` from the private workflow for final review or the project for interim review. Check the sequence in
    `spec.md` against the criteria, and against the code once every task is done.
    Check the sequence of each done task in `plan.md` against both. Compare
-   literal user messages with the actual output, even when a separate
-   implementation bug affects the same action. Report a diagram
-   that is stale, still says "Proposed behavior" or has a second copy. A done
-   task without a sequence isn't a finding: it may be older than this rule.
+   literal user messages with the actual output. If the code breaks the
+   approved sequence, ask what would still differ if the code met it.
+   Cite the sequence and step in the implementation finding. Give a
+   diagram its own ID only for a defect that would remain, such as a
+   stale reply, a "Proposed behavior" label or a second copy. Omit missing
+   sequences for done tasks because they may predate this rule.
 
 ## How to decide
 Work in three steps. Report only the result.
@@ -237,10 +239,12 @@ Work in three steps. Report only the result.
    tests and the code that might already handle it. Drop the candidate if you
    succeed. If a check already reported the failure, give its diagnostic
    once under checks. Do not count it again or give it a finding ID.
-   Look for the same problem everywhere else, such as in every similar action.
-   Group by cause. If one correction fixes several symptoms, name every
-   affected place in one finding. If fixing one leaves another unchanged,
-   keep them separate even in the same file or kind of output.
+   Before assigning IDs, identify the rule and the correction that restores
+   it. Trace every affected input form and caller through that correction.
+   Group all symptoms it removes in one new finding. Name each affected
+   place, trigger and consequence there, including any sequence the fix
+   restores. Keep defects that need independent corrections separate,
+   even when they share code. Preserve each earlier finding and its proof.
 3. **Classify:** give each remaining finding a severity and a confidence.
    Neither one sets the other. Severity is separate from the task risk level.
 
@@ -298,9 +302,9 @@ Use `git diff` to distinguish an existing defect from a regression.
   unchanged code used within its contract. Check the implementation even
   when only its callers changed. A new caller that breaks the contract
   introduces a new problem.
-- **Diagram:** a stale diagram. Give its file and heading, the wrong
-  message and the spec or code line that proves it. If the code breaks a
-  criterion, report that defect as Important.
+- **Diagram:** an independent defect under "Diagrams" above. Give the
+  file and heading, the wrong message and the spec or code line that
+  proves it. A failure to implement a criterion is Important.
 - **Nit:** any other defect, including limited presentation or diagnostic
   defects when the operation and its success or failure status are correct.
 
@@ -403,10 +407,14 @@ Trace each affected rule end to end, including paths the last fix skipped.
 - For history, check the whole chain. At each transition try missing,
   unknown and newly introduced items. Trace what was actually verified,
   what can be inherited and what happens to unresolved findings.
-- For private data, follow the same information in every representation,
-  including short and embedded identifiers, into each public field and
-  output path. Group forms with one cause into one finding. Name every
-  affected place and check both creation and updates.
+- For private data, identify what must stay private from the project
+  rules. Trace the content as well as its identifiers. For companion
+  material, check short and embedded references and copied prose that
+  contains no identifier. Trace each form into the PR title and body
+  on creation and update, and into any other public output. In one
+  finding for a shared disclosure path, name the affected forms and
+  callers. Give proof for each form and valid public controls without
+  quoting private text in public.
 - For approvals, trace each approved value through callbacks, hooks and
   retries to the first irreversible write. Check what can change after the
   last comparison and whether refusal still prevents every affected write.

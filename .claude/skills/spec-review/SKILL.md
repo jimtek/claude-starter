@@ -199,10 +199,13 @@ the returned entry.
    compare its help with its arguments and actual output. Trace both success
    and failure. Check order, completeness, exit status and which stream gets
    the result. Look for a diagnostic sent to the result stream or vice versa.
-3. **Missing tests:** check that every test named in `plan.md` or `tasks.md`
-   exists. For each required case, identify the assertion and the defect it
-   would catch. Separate absent or ineffective proof from extra coverage
-   that would make a working test stronger.
+3. **Tests and proof:** check that every test named in `plan.md` or
+   `tasks.md` exists. Before citing a test, trace the case at the reviewed
+   revision through its setup, parameters and helpers to the actual input
+   and assertion. Identify the defect that assertion would catch. For a
+   gap, show what the closest passing case covers and which input or
+   assertion would expose the failure. Separate missing required proof
+   from extra coverage that would make a working test stronger.
 4. **Code written for the tests:** hard-coded expected values, branches on test
    inputs or test environment, mocks of the thing under test. Look for inputs
    the tests don't use that would break the code.
@@ -386,8 +389,10 @@ Pre-existing finding. Include all six fields below.
 - the location: file and line
 - the trigger: the input or action that causes it
 - the observable consequence for the user or caller, even for a small defect
-- the evidence, and how you got it. A defect found by reading says so. Don't
-  claim a test run.
+- the evidence and its source. State the inputs and results actually
+  observed or recorded. Label a counterexample derived by reading the
+  code and explain the predicted result separately. Never attribute that
+  input or result to a test that did not exercise it.
 - the smallest fix
 - how to verify the fix
 
@@ -404,9 +409,12 @@ insufficient. Cite the earlier round and ID for each match.
 
 Use earlier findings to guide the search before deciding the outcome.
 Trace each affected rule end to end, including paths the last fix skipped.
-- For history, check the whole chain. At each transition try missing,
-  unknown and newly introduced items. Trace what was actually verified,
-  what can be inherited and what happens to unresolved findings.
+- For history, check the whole chain. Compare what each revision defines
+  with what its review covers. For a scope gap, show the base and successor
+  sets in the passing test. Say which omitted items it can inherit. Contrast
+  that case with a successor that omits an item first introduced there.
+  Trace an unknown item separately. Follow unresolved findings and
+  decisions through every link.
 - For private data, identify what must stay private from the project
   rules. Trace the content as well as its identifiers. For companion
   material, check short and embedded references and copied prose that

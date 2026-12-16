@@ -817,7 +817,7 @@ def verify_local(home, project, team, feature, *, default_branch):
             raise ValueError("cannot establish reviewed ancestry, request a fresh full review") from error
 
 
-def copies_private_record(project, revision, public, numbers, paths):
+def copies_private_record(project, revision, public, numbers, paths, added):
     """Check committed planning and review records independently of feature labels."""
     import pr_candidate as verifier
 
@@ -839,9 +839,14 @@ def copies_private_record(project, revision, public, numbers, paths):
     label = re.compile(r"^(?:#+\s*T\d+|(?:-\s*)?(?:Resolved\s+)?[IPDN]\d+\s*\[[^]]+\])\s*:\s*", re.I)
     metadata = re.compile(r"^(?:#\s+\d{4}\b|-\s+(?:Scope:|Previous:|Evidence\b|Accepted\b|"
                           r"\d{4}-\d\d-\d\d,))", re.I)
-    # Read committed blobs in batches. A task in one feature may name another.
-    for start in range(0, len(records), 64):
-        data = os.fsdecode(verifier.git(project, "show", "--no-textconv", *records[start:start + 64]))
+    def sources():
+        # Only the verified bookkeeping delta can supplement committed records.
+        if added:
+            yield "\n".join(added)
+        for start in range(0, len(records), 64):
+            yield os.fsdecode(verifier.git(project, "show", "--no-textconv", *records[start:start + 64]))
+
+    for data in sources():
         # Keep headings and single-line records. Prose can wrap across lines
         # or share one line with other sentences in a handoff.
         for line in data.splitlines():
@@ -874,7 +879,7 @@ def mentions_private_revision(project, team, heads, public):
     return any(sha[:7] in prefixes and sha.startswith(tuple(refs)) for sha in private)
 
 
-def mentions_companion_feature(project, team, heads, public):
+def mentions_companion_feature(project, team, heads, public, added=()):
     """Match private paths and records against the exact reviewed trees."""
     import pr_candidate as verifier
 
@@ -884,10 +889,14 @@ def mentions_companion_feature(project, team, heads, public):
 
     paths = files(project, heads[0])
     team_paths = {path.casefold() for path in files(team, heads[1])}
-    raw = public.replace("\\", "/").replace("./", "/")
+    # Strip Markdown delimiters at path boundaries, keeping internal underscores.
+    raw = public.replace("\\", "/")
+    unwrapped = re.sub(r"(?<!\w)_+|_+(?!\w)", "", raw)
     for path in {path.casefold() for path in paths} - team_paths:
-        if path in raw and re.search(r"(?<![\w.-])" + re.escape(path) + r"(?![\w/-]|\.\w)", raw):
-            return True
+        if path in raw:
+            pattern = re.compile(r"(?<![\w.-])" + re.escape(path) + r"(?![\w/-]|\.\w)")
+            if pattern.search(raw) or pattern.search(unwrapped):
+                return True
     public = re.sub(r"[*_`~]+", " ", public)
     # Recognize labeled references even for removed features. Markdown, line
     # breaks and punctuation can separate the parts of a single reference.
@@ -915,7 +924,7 @@ def mentions_companion_feature(project, team, heads, public):
     if any(re.search(rf"\b{number}[\W_]+(?:later|review|round|plan|tasks?|spec)\b", public)
            for number in numbers):
         return True
-    return copies_private_record(project, heads[0], raw, numbers, paths)
+    return copies_private_record(project, heads[0], raw, numbers, paths, added)
 
 
 def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit,
@@ -950,24 +959,12 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         names = branches()
         url = read(team, "anchor-destination")
         route = dict(destination=url, base=default_branch, head=names[1])
-        if project != team:
-            public = (title + "\n" + body).casefold()
-            # Preserve raw paths, but treat Markdown emphasis and code delimiters
-            # as separators around identifiers, including trailing underscores.
-            plain = re.sub(r"[*_`~]+", " ", public)
-            history = re.findall(r", companion ([a-f0-9]{40,64})", contents["tasks"])
-            private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
-                       heads[0][:7], *(value[:7] for value in history)]
-            if (any(value.casefold() in public for value in private)
-                    or mentions_companion_feature(project, team, heads, public)
-                    or mentions_private_revision(project, team, heads, plain)
-                    or re.search(r",\s*companion\s+[a-f0-9]{7,}|, local (full|focused) review,", plain)):
-                raise ValueError("remove private companion references")
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError("restore the original tasks file")
         data = path.read_bytes()
         original = contents["tasks"]
         pending = data != original.encode()
+        added = []
         if pending:
             code, companion, added = verifier.final_review(*pair, feature, data.decode(), evidence)
             _, _, tail = verifier.split_reviews(original)
@@ -978,6 +975,19 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
                 raise ValueError("bookkeeping differs from the reviewed inputs")
         else:
             local_coverage(pair, feature, evidence)
+        if project != team:
+            public = (title + "\n" + body).casefold()
+            # Preserve raw paths, but treat Markdown emphasis and code delimiters
+            # as separators around identifiers, including trailing underscores.
+            plain = re.sub(r"[*_`~]+", " ", public)
+            history = re.findall(r", companion ([a-f0-9]{40,64})", contents["tasks"])
+            private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
+                       heads[0][:7], *(value[:7] for value in history)]
+            if (any(value.casefold() in public for value in private)
+                    or mentions_companion_feature(project, team, heads, public, added)
+                    or mentions_private_revision(project, team, heads, plain)
+                    or re.search(r",\s*companion\s+[a-f0-9]{7,}|, local (full|focused) review,", plain)):
+                raise ValueError("remove private companion references")
         diff = "".join(difflib.unified_diff(original.splitlines(True), data.decode().splitlines(True),
                                             relative, relative))
         def remote():

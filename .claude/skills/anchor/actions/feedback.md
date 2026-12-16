@@ -27,10 +27,13 @@ feedback does not select another target.
    A moved line or resolved thread alone proves nothing about the behavior.
 5. Give each distinct claim one verdict, its evidence and one next step:
    - **Confirmed:** show where the current behavior breaks the criterion or
-     otherwise demonstrates the reported defect. Name an unfinished task if it covers
-     the fix. Otherwise give `/anchor plan-feature <folder> <finding>` with
-     the evidence for a new task. If the criterion needs a product decision,
-     give `/anchor spec-feature <folder>` and the question.
+     otherwise demonstrates the reported defect. For each confirmed claim,
+     report severity and confidence separately from the verdict. Use the
+     scales under "How to decide" in `.claude/skills/spec-review/SKILL.md`.
+     Name an unfinished task if it covers the fix. Otherwise give
+     `/anchor plan-feature <folder> <finding>` with the evidence for a new
+     task. If the criterion needs a product decision, give
+     `/anchor spec-feature <folder>` and the question.
    - **Already addressed:** show how the head satisfies the concern. Cite the
      fixing revision if verified. Say when the code already worked at the
      reviewed revision. No follow-up is needed.

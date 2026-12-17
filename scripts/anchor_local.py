@@ -862,7 +862,8 @@ def copies_private_record(project, revision, public, numbers, paths, added):
     marker = re.compile(r"(?:Severity P[0-4]|Unconfirmed)\.\s+")
     decision = re.compile(rf"^(?:-\s*)?(?:Accepted {HASH} round \d+ I\d+|"
                           r"I\d+ accepted\b.*?\bReason):\s*", re.I)
-    statements = re.compile(r"(?<=[.!?;])\s+|\n\s*\n")
+    # Closing quotes, brackets and Markdown marks can precede the space.
+    statements = re.compile(r"(?<=[.!?;])[\"'”’»›)\]}*_`~]*\s+|\n\s*\n")
     metadata = re.compile(r"^(?:#\s+\d{4}\b|-\s+(?:Scope:|Previous:|Evidence\b|Accepted\b|"
                           r"\d{4}-\d\d-\d\d,))", re.I)
 

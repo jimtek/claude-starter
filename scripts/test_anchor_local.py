@@ -1966,6 +1966,155 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
             self.assertEqual(path.read_text().count("local full review"), 1)
             self.assertFalse(Path(calls[0]["project"]).exists())
 
+    def mapped_reviews(self):
+        import hashlib
+        import json
+        from test_pr_candidate import commit, git
+
+        for args, tasks in self.review_projects():
+            home, project, team, feature = args
+            runner = project / "scripts/run-checks.sh"
+            runner.parent.mkdir(exist_ok=True)
+            runner.write_text("#!/bin/sh\nset -e\necho controller\necho app\necho lint\n")
+            runner.chmod(0o755)
+            if project != team:
+                spec = tasks.with_name("spec.md")
+                spec.write_text("Brief path: Accelerated\n" + spec.read_text())
+            commit(project)
+            profile = {
+                "runner_sha256": hashlib.sha256(runner.read_bytes()).hexdigest(),
+                "commands": {name: ["echo", name] for name in ("controller", "app", "lint")},
+                "always": ["lint"],
+                "affected": {"project/" + feature + "/tasks.md": ["lint"],
+                             "project/app": ["app"], "team/app": ["app"],
+                             "project/shared": ["app", "controller"]},
+            }
+            (home / "review-checks.json").write_text(json.dumps(profile))
+            (home / "runtimes.json").write_text(json.dumps([{"image": "sha256:" + "a"*64}]))
+            def heads():
+                return [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+            yield args, tasks, profile, heads
+
+    def test_followup_selection_and_recovery(self):
+        # A standard review stays full in scope even when its checks are targeted.
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+
+        for args, tasks, profile, heads in self.mapped_reviews():
+            with self.subTest(companion=args[1] != args[2]):
+                requests, runs = [], []
+                def run(*params, **options):
+                    runs.append((params[-1], options.get("selection")))
+                    project, code = heads()
+                    return dict(project_commit=project, code_commit=code)
+
+                def dispatch(request):
+                    requests.append(request)
+                    return self.reply(request)
+
+                def review():
+                    return local.local_review(*args, default_branch="main",
+                                              preflight=lambda r: r["heads"], dispatch=dispatch)
+
+                with patch.object(local, "run_checks", side_effect=run):
+                    first = heads()
+                    review()
+                    self.assertEqual(runs, [("review", None)])
+                    commit(args[1])
+                    (args[2] / "app").write_text("new")
+                    commit(args[2])
+                    result = review()
+                    self.assertIsNotNone(runs[-1][1], "contained follow-up ran the full suite")
+                    self.assertEqual(runs[-1][1]["commands"], [["echo", "app"], ["echo", "lint"]])
+                    self.assertEqual(requests[-1]["scope"], "full" if args[1] == args[2] else "focused eligible")
+                    proof = requests[-1]["verification"]
+                    self.assertEqual(proof["source"], first)
+                    self.assertEqual(proof["reused"], ["controller"])
+                    self.assertEqual(proof["ran"], ["app", "lint"])
+                    self.assertEqual(result["verification"], proof)
+                    self.assertEqual(review(), result)
+                    self.assertEqual(len(requests), 2)
+                    self.assertEqual(len(runs), 2)
+                    commit(args[1])
+                    local.verify_local(*args, default_branch="main")
+                    self.assertEqual(runs[-1], ("verify", None))
+
+    def test_followup_falls_back_on_uncertain_coverage(self):
+        import json
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+
+        for args, tasks, profile, heads in self.mapped_reviews():
+            home, project, team, feature = args
+            store = local.LocalEvidence(*args[:3])
+            def review(dispatch):
+                return local.local_review(*args, default_branch="main",
+                                          preflight=lambda r: r["heads"], dispatch=dispatch)
+            def plan():
+                with patch.object(local, "run_checks", side_effect=ValueError("stop at worker")) as run:
+                    with self.assertRaisesRegex(ValueError, "stop at worker"):
+                        review(self.fail)
+                    return run.call_args.kwargs.get("selection")
+
+            a, b = heads()
+            with patch.object(local, "run_checks", return_value=dict(project_commit=a, code_commit=b)):
+                key = review(self.reply)["key"]
+            commit(project)
+            self.assertIsNotNone(plan())
+            path = home / "review-checks.json"
+            for changed in (None, {}, dict(profile, always=[]), dict(profile, always=["unknown"]),
+                            dict(profile, commands=dict(profile["commands"], app=["echo", "changed"]))):
+                with self.subTest(profile=changed, companion=project != team):
+                    if changed is None:
+                        path.unlink()
+                    else:
+                        path.write_text(json.dumps(changed))
+                    self.assertIsNone(plan())
+            path.write_text(json.dumps(profile))
+            runtime = home / "runtimes.json"
+            original = runtime.read_bytes()
+            runtime.write_bytes(original.replace(b"a"*64, b"b"*64))
+            self.assertIsNone(plan())
+            runtime.write_bytes(original)
+            original = store.path(key).read_bytes()
+            store.path(key).unlink()
+            self.assertIsNone(plan())
+            store.path(key).write_bytes(original)
+            self.assertIsNotNone(plan())
+            (project / "shared").write_text(team.name)
+            commit(project)
+            self.assertIsNone(plan())
+
+    def test_followup_rechecks_intervening_changes(self):
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+        for args, tasks, profile, heads in self.mapped_reviews():
+            def review(dispatch):
+                return local.local_review(*args, default_branch="main",
+                                          preflight=lambda r: r["heads"], dispatch=dispatch)
+            with patch.object(local, "run_checks") as checks:
+                def success(*params, **options):
+                    a, b = heads()
+                    return dict(project_commit=a, code_commit=b)
+                checks.side_effect = success
+                review(self.reply)
+                commit(args[1])
+                before = tasks.read_bytes()
+                checks.side_effect = ValueError("selected check failed")
+                with self.assertRaisesRegex(ValueError, "selected check failed"):
+                    review(self.fail)
+                self.assertTrue(checks.call_args.kwargs.get("selection"))
+                self.assertEqual(before, tasks.read_bytes())
+                extra = args[2] / "unknown"
+                extra.write_text("change")
+                commit(args[2])
+                extra.unlink()
+                commit(args[2])
+                checks.side_effect = success
+                result = review(self.reply)
+                self.assertIsNone(checks.call_args.kwargs.get("selection"))
+                self.assertEqual(result["verification"]["reused"], [])
+
     def test_changed_review_inputs_block_save(self):
         from test_pr_candidate import commit
         for args, path in self.review_projects():

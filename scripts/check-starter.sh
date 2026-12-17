@@ -296,10 +296,25 @@ fi
 for dir in .claude/skills .agents/skills; do
   [ -d "$dir" ] || continue
   scales=$(find "$dir" -type f -name '*.md' ! -path "$review_policy" -exec awk '
-    { gsub(/[*`]/, ""); sub(/^[ \t]*[-+|]?[ \t]*/, "") }
-    /^P[0-4][ \t]*[|:=-][ \t]*[^|[:space:]]/ {
-      level = substr($0, 1, 2)
-      if (seen[FILENAME, level]++) next
+    {
+      row = tolower($0)
+      gsub(/[*`_]/, "", row)
+      sub(/^[[:space:]]*[-+]?[[:space:]]*/, "", row)
+      n = split(row, cells, /[|]/)
+      level = ""
+      description = 0
+      for (i = 1; i <= n; i++) {
+        cell = cells[i]
+        sub(/^[[:space:]]*/, "", cell)
+        sub(/[[:space:]]*$/, "", cell)
+        sub(/^severity[[:space:]]+/, "", cell)
+        if (cell ~ /^p[0-4]$/) level = cell
+        else if (cell ~ /^p[0-4][[:space:]]*[:=-][[:space:]]*[^[:space:]]/) {
+          level = substr(cell, 1, 2)
+          description = 1
+        } else if (cell != "") description = 1
+      }
+      if (!description || !level || seen[FILENAME, level]++) next
       if (++levels[FILENAME] == 5) print FILENAME
     }' {} +) || fail "severity scale: cannot check $dir"
   while IFS= read -r f; do

@@ -1577,6 +1577,69 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 remote = request["route"]["destination"]
                 self.assertEqual(git(remote, "rev-parse", "topic"), request["revision"])
 
+    def test_private_statements_and_reasons_stop_publication(self):
+        # AC24. A finding and its check can each disclose private information.
+        from itertools import product
+        from unittest.mock import Mock
+        from test_pr_candidate import commit, git
+
+        concern = "Export may lose rows."
+        check = "Compare row counts."
+        reason = "Export is disabled for this release"
+        legacy = "Keep the original delivery schedule."
+        earlier = "The sync report omits totals."
+        for args, request, _ in self.existing_requests(advance=True):
+            home, project, team, feature = args
+            companion = project != team
+            if companion:
+                folder = project / "specs/042-sync"
+                folder.mkdir()
+                (folder / "tasks.md").write_text(
+                    f"## Reviews\n  - N1 [none]: {earlier} Inspect the final page.\n"
+                    f"  - I3 accepted as a known limit (user, 2026-12-13): defer sync. Reason: {legacy}\n")
+                commit(project)
+            path = project / feature / "tasks.md"
+            heads = [git(root, "rev-parse", "HEAD") for root in (project, team)]
+            review = dict(project=project, code=team, round=3, heads=heads, run_id="demo")
+            entry = self.reply(review, finding=True)["entry"].replace(
+                "Layout problem", f"Unconfirmed. {concern} {check}")
+            store = local.LocalEvidence(home, project, team)
+            key = store.capture(feature, heads, path.read_text(), "Review\n" + entry, entry)
+            store.decide(key, "I1", reason)
+            store.save(key, heads)
+            saved = path.read_bytes()
+
+            for pending in (True, False):
+                if not pending:
+                    commit(project)
+                before = git(project, "rev-parse", "HEAD")
+                private = [concern, check, reason]
+                if not pending:
+                    private.extend([legacy, earlier])
+                public = "Unconfirmed. Severity P2. Export totals."
+                texts = private + [public] if companion else [" ".join(private), public]
+                for existing, field, text in product((None, request), ("title", "body"), texts):
+                    with self.subTest(companion=companion, pending=pending, update=bool(existing),
+                                      field=field, text=text):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = text
+                        blocked = companion and text in private
+                        lookup = Mock(return_value=existing)
+                        approve = Mock(return_value=False)
+                        expected = "private companion references" if blocked else "declined"
+                        with self.assertRaisesRegex(ValueError, expected):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup, approve=approve, submit=self.fail)
+                        if blocked:
+                            lookup.assert_not_called()
+                            approve.assert_not_called()
+                        else:
+                            approve.assert_called_once()
+                self.assertEqual(path.read_bytes(), saved)
+                self.assertEqual(git(project, "rev-parse", "HEAD"), before)
+                remote = request["route"]["destination"]
+                self.assertEqual(git(remote, "rev-parse", "topic"), request["revision"])
+
     def test_private_review_records_are_identified_by_section(self):
         # AC5. Protect earlier decisions and alternate wording without matching public prose elsewhere.
         from test_pr_candidate import commit

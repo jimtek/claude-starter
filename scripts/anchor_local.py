@@ -817,6 +817,25 @@ def verify_local(home, project, team, feature, *, default_branch):
             raise ValueError("cannot establish reviewed ancestry, request a fresh full review") from error
 
 
+def first_review_record(lines, start):
+    """Skip one complete published introduction immediately after the Reviews heading."""
+    # A project can edit its template, so only the trusted release defines public text.
+    introductions = (
+        [
+            "Keep each dated result, its finding details and user decisions together.",
+            "Link a fix task to the round, revision, finding ID and affected criteria.",
+            "Find the resolution and proof in the commit that marks the task done.",
+        ],
+        ["The review action appends its result here. Keep earlier review lines intact."],
+        ["One line per `/anchor review`, copied from its report."],
+        ["One line per `/spec-review`, copied from its report."],
+    )
+    for intro in introductions:
+        if lines[start:start + len(intro)] == intro:
+            return start + len(intro)
+    return start
+
+
 def copies_private_record(project, revision, public, numbers, paths, added):
     """Check committed planning and review records independently of feature labels."""
     import pr_candidate as verifier
@@ -857,16 +876,19 @@ def copies_private_record(project, revision, public, numbers, paths, added):
             yield "other", os.fsdecode(verifier.git(project, "show", "--no-textconv", *other[start:start + 64]))
 
     for kind, data in sources():
-        in_reviews = kind == "pending"
-        for line in data.splitlines():
+        lines = data.splitlines()
+        review_start = 0 if kind == "pending" else None
+        for index, line in enumerate(lines):
             if kind == "tasks" and re.match(r"^##(?:[ \t]|$)", line):
-                in_reviews = line.rstrip() == "## Reviews"
-                if in_reviews:
+                if line.rstrip() == "## Reviews":
+                    review_start = first_review_record(lines, index + 1)
                     continue
+                review_start = None
             line = line.strip()
             match = label.match(line)
             if match and copied(line[match.end():], structured=True):
                 return True
+            in_reviews = review_start is not None and index >= review_start
             if copied(line, review=in_reviews, structured=bool(match or metadata.match(line))):
                 return True
         if numbers and any(copied(text) for text in re.split(r"(?<=[.!?;])\s+|\n\s*\n", data)):

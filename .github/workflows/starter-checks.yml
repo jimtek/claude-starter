@@ -25,6 +25,30 @@ jobs:
         run: scripts/test-check-starter.sh
       - name: Test local final review controls
         run: python3 scripts/test_anchor_local.py
+      - name: Check published and customized review instructions
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import tempfile
+          from test_anchor_local import CURRENT_REVIEW_INTRODUCTION
+
+          template = Path("specs/_template/tasks.md")
+          text = template.read_text()
+          section = text.split("## Reviews\n")[1].split("\n## Later")[0].rstrip("\n")
+          if section != CURRENT_REVIEW_INTRODUCTION:
+              raise SystemExit("Check the published Reviews introduction against the release fixture")
+          with tempfile.TemporaryDirectory() as directory:
+              project = Path(directory)
+              for name in ("scripts", "docs", ".claude/skills", "specs/_template"):
+                  shutil.copytree(name, project / name, symlinks=True)
+              extra = section + "\nKeep the audit owner on each line."
+              (project / template).write_text(text.replace(section, extra, 1))
+              subprocess.run(["python3", "scripts/test_anchor_local.py",
+                              "LocalTests.test_public_review_instructions_in_companion_drafts"],
+                             cwd=project, check=True)
+          PY
       - name: Test PR candidate verification
         run: python3 scripts/test_pr_candidate.py
       - name: Test the risk reporter

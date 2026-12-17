@@ -817,6 +817,25 @@ def verify_local(home, project, team, feature, *, default_branch):
             raise ValueError("cannot establish reviewed ancestry, request a fresh full review") from error
 
 
+def first_review_record(lines, start):
+    """Skip one complete published introduction immediately after the Reviews heading."""
+    # A project can edit its template, so only the trusted release defines public text.
+    introductions = (
+        [
+            "Keep each dated result, its finding details and user decisions together.",
+            "Link a fix task to the round, revision, finding ID and affected criteria.",
+            "Find the resolution and proof in the commit that marks the task done.",
+        ],
+        ["The review action appends its result here. Keep earlier review lines intact."],
+        ["One line per `/anchor review`, copied from its report."],
+        ["One line per `/spec-review`, copied from its report."],
+    )
+    for intro in introductions:
+        if lines[start:start + len(intro)] == intro:
+            return start + len(intro)
+    return start
+
+
 def copies_private_record(project, revision, public, numbers, paths, added):
     """Check committed planning and review records independently of feature labels."""
     import pr_candidate as verifier
@@ -827,9 +846,11 @@ def copies_private_record(project, revision, public, numbers, paths, added):
 
     draft = words(public)
 
-    def copied(text, *, structured=False):
+    def copied(text, *, structured=False, review=False):
         phrase = words(text)
         tokens = phrase.split()
+        if review:
+            return bool(tokens) and phrase in draft
         return len(tokens) > 1 and (structured or not numbers.isdisjoint(tokens)) and phrase in draft
 
     records = [revision + ":" + path for path in sorted(paths)
@@ -839,22 +860,36 @@ def copies_private_record(project, revision, public, numbers, paths, added):
     label = re.compile(r"^(?:#+\s*T\d+|(?:-\s*)?(?:Resolved\s+)?[IPDN]\d+\s*\[[^]]+\])\s*:\s*", re.I)
     metadata = re.compile(r"^(?:#\s+\d{4}\b|-\s+(?:Scope:|Previous:|Evidence\b|Accepted\b|"
                           r"\d{4}-\d\d-\d\d,))", re.I)
+
     def sources():
         # Only the verified bookkeeping delta can supplement committed records.
         if added:
-            yield "\n".join(added)
-        for start in range(0, len(records), 64):
-            yield os.fsdecode(verifier.git(project, "show", "--no-textconv", *records[start:start + 64]))
+            yield "pending", "\n".join(added)
+        # A batch of blobs has no file boundaries. End each task section at EOF.
+        other = []
+        for record in records:
+            if record.endswith("/tasks.md"):
+                yield "tasks", os.fsdecode(verifier.git(project, "cat-file", "blob", record))
+            else:
+                other.append(record)
+        for start in range(0, len(other), 64):
+            yield "other", os.fsdecode(verifier.git(project, "show", "--no-textconv", *other[start:start + 64]))
 
-    for data in sources():
-        # Keep headings and single-line records. Prose can wrap across lines
-        # or share one line with other sentences in a handoff.
-        for line in data.splitlines():
+    for kind, data in sources():
+        lines = data.splitlines()
+        review_start = 0 if kind == "pending" else None
+        for index, line in enumerate(lines):
+            if kind == "tasks" and re.match(r"^##(?:[ \t]|$)", line):
+                if line.rstrip() == "## Reviews":
+                    review_start = first_review_record(lines, index + 1)
+                    continue
+                review_start = None
             line = line.strip()
             match = label.match(line)
             if match and copied(line[match.end():], structured=True):
                 return True
-            if copied(line, structured=bool(match or metadata.match(line))):
+            in_reviews = review_start is not None and index >= review_start
+            if copied(line, review=in_reviews, structured=bool(match or metadata.match(line))):
                 return True
         if numbers and any(copied(text) for text in re.split(r"(?<=[.!?;])\s+|\n\s*\n", data)):
             return True

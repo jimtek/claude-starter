@@ -1682,6 +1682,75 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 self.assertEqual(git(project, "rev-parse", "HEAD"), before)
                 self.assertEqual(git(request["route"]["destination"], "rev-parse", "topic"), request["revision"])
 
+    def test_review_fields_stop_publication(self):
+        # AC24. Test each private field without its label or neighboring fields.
+        from itertools import product
+        from test_pr_candidate import commit, git
+
+        observation = "The archive excludes pending invoices."
+        reason = "The exporter is disabled."
+        statements = ("保存に失敗しました。", "件数を確認してください。")
+        for args, request, lookup in self.existing_requests(advance=True):
+            home, project, team, feature = args
+            companion = project != team
+            if companion:
+                old = project / "specs/042-export/tasks.md"
+                old.parent.mkdir()
+                old.write_text("## Reviews\n  - I3 accepted as a known limit (user, 2026-12-13): "
+                               f"{observation} Reason: {reason}\n## Later\n")
+                commit(project)
+            path = project / feature / "tasks.md"
+            heads = [git(root, "rev-parse", "HEAD") for root in (project, team)]
+            review = dict(project=project, code=team, round=3, heads=heads, run_id="demo")
+            entry = self.reply(review, finding=True)["entry"].replace(
+                "Layout problem", "Unconfirmed. " + "".join(statements))
+            store = local.LocalEvidence(home, project, team)
+            key = store.capture(feature, heads, path.read_text(), "Review\n" + entry, entry)
+            store.decide(key, "I1", "Local backup available")
+            store.save(key, heads)
+            saved = path.read_bytes()
+            for pending in (True, False):
+                if not pending:
+                    commit(project)
+                before = git(project, "rev-parse", "HEAD")
+                private = (*statements, observation, reason)
+                texts = private if companion else (" ".join(private),)
+                for existing, field, text in product((None, request), ("title", "body"), (*texts, "Severity P2")):
+                    with self.subTest(companion=companion, pending=pending, update=bool(existing),
+                                      field=field, text=text):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = text
+                        blocked = companion and text in private
+                        find = lookup if existing else lambda route: None
+                        with self.assertRaisesRegex(ValueError, "private companion" if blocked else "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=self.fail if blocked else find, submit=self.fail,
+                                                approve=self.fail if blocked else lambda scope: False)
+                self.assertEqual(path.read_bytes(), saved)
+                self.assertEqual(git(project, "rev-parse", "HEAD"), before)
+                self.assertEqual(git(request["route"]["destination"], "rev-parse", "topic"), request["revision"])
+
+    def test_review_content_survives_presentation_changes(self):
+        from itertools import product
+        from test_pr_candidate import commit
+        for args, path in self.review_projects():
+            if args[1] == args[2]:
+                continue
+            variants = ("Café orders remain pending", "Cafe\u0301 **orders** remain pending",
+                        "Ｃａｆé orders remain pending", "Café [orders](guide.md) remain pending")
+            for source, draft in product(variants, repeat=2):
+                record = f"  - N1 [none]: Severity P2. {source}. Verify the ledger."
+                with self.subTest(source=source, draft=draft):
+                    self.assertTrue(local.copies_private_record(args[1], "HEAD", draft, set(), set(), [record]))
+            legacy = ("  - I3 accepted as a known limit (user, 2026-12-13): First statement. "
+                      "Second statement. Reason: Third statement.")
+            path.write_text("## Reviews\n" + legacy + "\n## Later\n- Other text.\n")
+            revision = commit(args[1])
+            for text in ("First statement", "Second statement", "Third statement", "Other text"):
+                with self.subTest(text=text):
+                    self.assertEqual(local.copies_private_record(args[1], revision, text, set(),
+                                                                {args[3] + "/tasks.md"}, ()), text != "Other text")
+
     def test_private_review_records_are_identified_by_section(self):
         # AC5. Protect earlier decisions and alternate wording without matching public prose elsewhere.
         from test_pr_candidate import commit

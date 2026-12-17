@@ -1640,6 +1640,48 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 remote = request["route"]["destination"]
                 self.assertEqual(git(remote, "rev-parse", "topic"), request["revision"])
 
+    def test_quoted_review_statements_stop_publication(self):
+        # AC24. Check both sides of each boundary, including nested closing marks.
+        from itertools import product
+        from test_pr_candidate import commit, git
+
+        sentences = ('Export reports "All rows saved."', "Compare row counts.",
+                     "Sync reports “Retry later!”", "Inspect the queue.",
+                     'The dialog asks ("Continue?")', "Read the pending entries.")
+        public = "Export and sync messages"
+        for args, request, lookup in self.existing_requests(advance=True):
+            home, project, team, feature = args
+            path = project / feature / "tasks.md"
+            heads = [git(root, "rev-parse", "HEAD") for root in (project, team)]
+            review = dict(project=project, code=team, round=3, heads=heads, run_id="demo")
+            entry = self.reply(review, finding=True)["entry"].replace(
+                "Layout problem", "Unconfirmed. " + " ".join(sentences))
+            store = local.LocalEvidence(home, project, team)
+            key = store.capture(feature, heads, path.read_text(), "Review\n" + entry, entry)
+            store.decide(key, "I1", "Feature is disabled")
+            store.save(key, heads)
+            saved = path.read_bytes()
+            companion = project != team
+            texts = (*sentences, public) if companion else (" ".join(sentences), public)
+            for pending in (True, False):
+                if not pending:
+                    commit(project)
+                before = git(project, "rev-parse", "HEAD")
+                for existing, field, text in product((None, request), ("title", "body"), texts):
+                    with self.subTest(companion=companion, pending=pending, update=bool(existing),
+                                      field=field, text=text):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = text
+                        blocked = companion and text != public
+                        find = lookup if existing else lambda route: None
+                        with self.assertRaisesRegex(ValueError, "private companion" if blocked else "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=self.fail if blocked else find, submit=self.fail,
+                                                approve=self.fail if blocked else lambda scope: False)
+                self.assertEqual(path.read_bytes(), saved)
+                self.assertEqual(git(project, "rev-parse", "HEAD"), before)
+                self.assertEqual(git(request["route"]["destination"], "rev-parse", "topic"), request["revision"])
+
     def test_private_review_records_are_identified_by_section(self):
         # AC5. Protect earlier decisions and alternate wording without matching public prose elsewhere.
         from test_pr_candidate import commit

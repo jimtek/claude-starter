@@ -508,6 +508,71 @@ run_case "the reviewer doesn't read the guide" \
   "review guide: /anchor review doesn't read REVIEW.md" \
   'edit .claude/skills/spec-review/SKILL.md "/REVIEW.md/d"'
 
+section "Review policy"
+run_case "second severity scale fails" \
+  "severity scale: .claude/skills/anchor/actions/feedback.md" \
+  'scale=$(sed -n "/^| Severity | Name |/,/^$/p" .claude/skills/spec-review/SKILL.md) &&
+   [ -n "$scale" ] &&
+   printf "\n%s\n" "$scale" >> .claude/skills/anchor/actions/feedback.md'
+run_case "labeled severity rows fail" \
+  "severity scale: .claude/skills/anchor/actions/feedback.md" \
+  'for n in 0 1 2 3 4; do
+     printf "| Severity **P%s** | Level %s | Consequence |\n" "$n" "$n"
+   done >> .claude/skills/anchor/actions/feedback.md'
+run_case "severity in a later column fails" \
+  "severity scale: .agents/skills/other/policy.md" \
+  'mkdir -p .agents/skills/other &&
+   for n in 0 1 2 3 4; do
+     printf "| Level %s | P%s | Consequence |\n" "$n" "$n"
+   done > .agents/skills/other/policy.md'
+run_case "individual severity examples and references pass" pass \
+  'printf "\n| Severity P0 | Critical |\n| Major | P1 |\nSee P0, P1, P2, P3 and P4.\n" >> .claude/skills/anchor/actions/feedback.md'
+for dir in .claude/skills .agents/skills; do
+  run_case "combined severity definitions fail in $dir" "severity scale: $dir/other/levels.md" \
+    "mkdir -p $dir/other && cat > $dir/other/levels.md <<'EOF'
+| Level | Effect |
+| --- | --- |
+| **P0 (Critical)** | Severe loss |
+| P1 (Major) | Failure |
+| P2 (Moderate) | Workaround |
+| P3 (Minor) | Optional |
+| P4 (Noise) | Style |
+EOF"
+done
+run_case "mixed severity presentations form one scale" \
+  "severity scale: .claude/skills/anchor/actions/feedback.md" \
+  'cat >> .claude/skills/anchor/actions/feedback.md <<EOF
+
+### Critical (P0)
+Loss of data.
+1. **Major** — P1 — unavailable
+- [P2](guide.md) **Moderate**
+> P3 — Minor
+<em>P4</em> Noise
+EOF'
+run_case "references alone do not define a scale" pass \
+  'for n in 0 1 2 3 4; do
+     printf "See the policy for P%s.\\n" "$n"
+   done >> .claude/skills/anchor/actions/feedback.md'
+
+for dir in .claude/skills .agents/skills; do
+  run_case "transposed severity definitions fail in $dir" "severity scale: $dir/other/scale.md" \
+    "mkdir -p $dir/other && cat > $dir/other/scale.md <<'EOF'
+| Severity | P3 | **P0** | P4 | P1 | P2 |
+| --- | --- | --- | --- | --- | --- |
+| Name | Minor | Critical | Noise | Major | Moderate |
+| Impact | Optional | Loss | Style | Failure | Workaround |
+EOF"
+  run_case "level-first references pass in $dir" pass \
+    "mkdir -p $dir/other && cat > $dir/other/links.md <<'EOF'
+- [P0](guide.md) — see the shared policy
+- [P1](guide.md) — see the shared policy
+- [P2](guide.md) — see the shared policy
+- [P3](guide.md) — see the shared policy
+- [P4](guide.md) — see the shared policy
+EOF"
+done
+
 section "Feature approvals"
 run_case "a fully approved feature" pass \
   'feature approved approved approved "AC1, AC2"'

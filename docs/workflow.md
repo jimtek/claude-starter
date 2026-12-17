@@ -37,9 +37,21 @@ doesn't count. To revise a spec,
 run `/anchor spec-feature <folder>`. `scripts/check-starter.sh` fails while a file is approved
 before the one it depends on, or while approved tasks miss a criterion.
 
-To fix a review finding, run `/anchor plan-feature <finding>` to add a task for it,
-then `/anchor build-feature` with that task. If the finding is new behavior, revise the
-spec first.
+To fix a review finding, run `/anchor plan-feature <finding>` to link a task,
+then `/anchor build-feature` with that task. For new behavior, revise the spec first.
+
+Direct fix requests, planning and linked builds all use the
+[round 3 stop](../.claude/skills/anchor/actions/chart.md#round-3-stop).
+Start at the dated interim or final finding and trace verified links
+to the current open occurrence. A targeted diagram needs a linked task
+even if its original task is done. Check that link on follow-up.
+Interim entries never supply final coverage or advance final rounds. Preserve both references. Stop on verified closure or
+ambiguous continuity before editing or referring a task.
+From round 3, a fix for an Important finding needs a reassessment and
+agreement on one change of approach before edits or a build referral.
+Reuse that agreement on resume. Test the whole class in one linked task.
+An optional target or a task that only checks an Unconfirmed finding
+proceeds without this stop.
 
 Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
 it, so it won't act on them early. When one is ready, describe it in `/anchor spec-feature`.
@@ -96,6 +108,25 @@ stop and ask how to proceed. Preserve local work.
   reviews are optional, regardless of task count or changes to trust
   boundaries. Wait for the user to request `/anchor review` or
   `/anchor spec-review`. Use only the reviewer for the current application.
+- Both commands accept `[folder] [deep] [compact|standard|detailed]`.
+  Omit the folder to use "Spec:" in CLAUDE.md. Pass only the folder as
+  the controller feature. Give the fresh reviewer the depth and size
+  separately from the folder and interim task range or required final
+  scope. Neither option narrows coverage.
+- **Depth and size.** Standard depth uses the publication rules in the
+  reviewer skill. `deep` adds architecture and maintainability checks
+  and shows new P3 findings as optional improvements. A final review
+  saves them at either depth. An interim review saves none of them.
+  Report size changes wording only. Findings, blockers, required evidence
+  and the entry stay the same. Clean reviews and follow-ups default to
+  compact. Other first reviews default to standard.
+- **Report.** Read the outcome, one sentence, status, required actions,
+  changes and one next command before the findings and entry. Blockers
+  come first. Details distinguish severity from confidence. A clean
+  interim review says **Review passed**. **Ready for PR** requires final
+  coverage and gives no publication approval. If a required check cannot
+  run or its evidence is unavailable, **Verification incomplete** gives
+  the reason, impact and retry command. Never claim a pass in that case.
 - Require final coverage before publication. Request another review if
   behavior, requirements, tests or configuration changed after the last
   final review. Run all required checks on every final review.
@@ -119,7 +150,10 @@ stop and ask how to proceed. Preserve local work.
      own round equal to `M + 1`, ending at a `full review` or older clean
      `all tasks` base.
   3. Saved review entries and their details did not change after each review.
-  4. Every earlier finding traces to verified proof.
+  4. Every earlier Important finding has a verified outcome at each link.
+     An exact carry needs no completed fix. An open optional finding
+     alone needs no linked task, fix proof or decision. Recheck it for
+     changed evidence or impact.
   When prior coverage holds, classify `git log` and `git diff` since the last
   reviewed revisions across all applicable repos: **evidence only** (unchanged
   spec and code, with `plan.md` updated only for verification bookkeeping:
@@ -150,8 +184,9 @@ stop and ask how to proceed. Preserve local work.
   and original criteria. Include all those criteria in scope. Give the
   proof source and observed result. Check it against the original problem.
 
-  Count and number current findings from 1 in report order. For example,
-  if I1 and I2 both affect AC2, resolving I1 leaves I2 open. If I2 is the
+  Count and number current findings from 1 in report order. Renumber
+  carries too, keeping their criteria, descriptions and blocker status.
+  If I1 and I2 both affect AC2, resolving I1 leaves I2 open. If I2 is the
   only remaining blocker and the only Important finding, carry it as I1
   and write `Blockers: I1`. Give its prior round and ID in the report
   outside the copied line. General scope proof cannot close either finding.
@@ -179,17 +214,22 @@ stop and ask how to proceed. Preserve local work.
   Blockers block publication until resolved; acceptance cannot waive a blocker
   in `chart` or `pr`. Other open Important findings require an explicit
   individual `- Accepted ...` decision and user reason (or a fix); approval to
-  publish never counts as acceptance. From round 3 on (interim or final),
-  identify the common cause of remaining Important findings and propose one
-  change of approach instead of separate point fixes. Interim reviews save the
-  verified task-range entry directly. For a final review, keep agreed deferrals
+  publish never counts as acceptance. From round 3, interim and final
+  reviewers compare current Important findings with earlier final
+  Important findings, including resolved ones. A repeated cause calls for
+  **Change of approach recommended**. From round 4, any remaining Important
+  finding requires reassessment, even for an unrelated cause. Follow
+  [Reassessment](../.claude/skills/spec-review/SKILL.md#reassessment)
+  before recommending fixes. Keep every blocker.
+  Interim reviews save the verified task-range entry directly.
+  For a final review, keep agreed deferrals
   (`Out of scope` in `spec.md`, `Later` in `tasks.md` and prior decisions)
   deferred unless they expose a material risk (wrong result, lost data,
   security hole or stuck user). Ask `Scope question:` lines before saving
   consequential scope changes; save nothing when an answer changes the agreed
   scope. From the saved record, the next step is `/anchor chart <finding>` to
   fix a blocker or unaccepted finding, `/anchor build <task>` for open tasks or
-  a stale `plan.md` diagram, `/anchor brief <spec folder>` for a spec or
+  an untargeted stale `plan.md` diagram, `/anchor brief <spec folder>` for a spec or
   `spec.md` diagram change, `/anchor review <spec folder>` when revisions or
   coverage are unreviewed or incomplete, or `/anchor pr <spec folder>` when all
   tasks are done, blockers are resolved, non-blocking Important findings are
@@ -206,9 +246,11 @@ stop and ask how to proceed. Preserve local work.
   and reassess whether their recorded revisions, links and proof still
   establish coverage under the current rules; run a fresh `full review` when
   earlier evidence no longer applies.
-- For changes to logins, permissions, private data or untrusted input, the
-  reviewer recommends `/anchor security-review` with the affected target.
-  The user starts it. The ordinary review still reports its findings and next step.
+- For changes to logins, permissions, private data or untrusted input,
+  report the security checks. In a clean final review keep the summary
+  to 20 lines or fewer and omit suggestions. Otherwise recommend
+  `/anchor security-review` with the affected target in the details.
+  The user starts it. Keep the ordinary review's findings and next step.
 
 For reviewer feedback, paste the comments after `/anchor feedback` or name a
 PR, for example `/anchor feedback #42`. The report checks the relevant commit

@@ -282,13 +282,100 @@ if [ -f docs/handoff.md ]; then
 fi
 
 # 7. The reviewer reads the review guide, which stays short.
-grep -q 'REVIEW\.md' .claude/skills/spec-review/SKILL.md 2>/dev/null ||
+review_policy=.claude/skills/spec-review/SKILL.md
+grep -q 'REVIEW\.md' "$review_policy" 2>/dev/null ||
   fail "review guide: /anchor review doesn't read REVIEW.md"
 if [ -f REVIEW.md ]; then
   lines=$(awk 'END { print NR }' REVIEW.md)
   [ "$lines" -le "$MAX_REVIEW_LINES" ] ||
     fail "line limit: REVIEW.md has $lines lines (max $MAX_REVIEW_LINES)"
 fi
+
+# A second scale defines all five levels in one file. Allow individual
+# examples and references. Leave the Codex links to the shared skills alone.
+for dir in .claude/skills .agents/skills; do
+  [ -d "$dir" ] || continue
+  scales=$(find "$dir" -type f -name '*.md' ! -path "$review_policy" -exec awk '
+    # Reduce Markdown to words. A level and its name can occupy any cells.
+    function words(line) {
+      gsub(/<[^>]+>|\]\([^)]*\)|[*`_]/, "", line)
+      gsub(/[^[:alnum:]]+/, " ", line)
+      sub(/^ /, "", line)
+      sub(/ $/, "", line)
+      return tolower(line)
+    }
+    function define(level) {
+      if (!seen[FILENAME, level]++ && ++levels[FILENAME] == 5) print FILENAME
+    }
+    FILENAME == ARGV[1] {
+      # Read names once from the definition table, not the publication matrix.
+      n = split(words($0), tokens, / /)
+      if (tokens[1] ~ /^p[0-4]$/ && n >= 2 && !(tokens[1] in names))
+        names[tokens[1]] = tokens[2]
+      next
+    }
+    # A linked label alone names another policy. It can still introduce
+    # a definition when its own name or consequence follows the link.
+    function reference(text) {
+      return text ~ /^(see|refer to|as defined in|link to|details in|policy|reference)( |$)/
+    }
+    function table(row,    width,i,value,level,labels,description) {
+      sub(/^[[:space:]]*[|]/, "", row)
+      sub(/[|][[:space:]]*$/, "", row)
+      width = split(row, cells, /[|]/)
+      if (width != previous) {
+        for (i in columns) delete columns[i]
+        previous = width
+      }
+      labels = 0
+      for (i = 1; i <= width; i++) {
+        value = words(cells[i])
+        if (value ~ /^(severity )?p[0-4]$/) {
+          sub(/^severity /, "", value)
+          header[i] = value
+          level = value
+          labels++
+        } else if (value != "" && !reference(value)) {
+          description = 1
+          if (i in columns && value !~ /^(name|impact|consequence|severity|level)$/)
+            define(columns[i])
+        }
+      }
+      if (labels > 1) {
+        for (i in columns) delete columns[i]
+        for (i in header) columns[i] = header[i]
+      } else if (labels == 1 && description) define(level)
+      for (i in header) delete header[i]
+    }
+    FNR == 1 { previous = 0 }
+    {
+      row = $0
+      sub(/^[[:space:]]*[0-9]+[.)][[:space:]]+/, "", row)
+      is_table = index(row, "|")
+      if (is_table) table(row)
+      else previous = 0
+      n = split(words(row), tokens, / /)
+      count = 0
+      for (i = 1; i <= n; i++) {
+        level = tokens[i]
+        if (level !~ /^p[0-4]$/) continue
+        count++
+        pos = i
+        if (level in names && (tokens[i-1] == names[level] || tokens[i+1] == names[level]))
+          define(level)
+      }
+      if (is_table || count != 1 || n == pos) next
+      if (pos != 1 && !(pos == 2 && tokens[1] == "severity")) next
+      description = words(row)
+      sub(/^(severity )?p[0-4] /, "", description)
+      if (!reference(description)) define(tokens[pos])
+    }' "$review_policy" {} +) || fail "severity scale: cannot check $dir"
+  while IFS= read -r f; do
+    [ -z "$f" ] || fail "severity scale: $f must use the scale in $review_policy"
+  done <<EOF
+$scales
+EOF
+done
 
 # Review instructions are the entry point on each host.
 review_action=.claude/skills/anchor/actions/review.md

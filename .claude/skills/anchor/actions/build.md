@@ -12,6 +12,16 @@ exit status. An empty selection cannot pass. For an unexplained failure, offer
 `/anchor diagnose <failed check and symptom>` with the observed result.
 
 ## Start
+Before step 1, match any linked review finding and apply the
+[round 3 stop](chart.md#round-3-stop). Do this on every start and resume,
+even with written or committed tests. Trace the task's original reference
+to its current open occurrence first. An interim task range can be
+the only origin. Keep its link and verify both revisions in a companion.
+For a linked diagram correction, update the original sequence in place. Never use a historical round to
+skip the stop. If the task omits the agreed change
+or its required proof, return to planning for that task. Otherwise continue
+here without repeating the decision.
+
 1. If `tasks.md` isn't `approved`: if `spec.md` or `plan.md` isn't approved, or
    `tasks.md` has gaps or a criterion without a task, stop and name
    `/anchor chart`. Otherwise show me `tasks.md` and ask me to approve it. After
@@ -22,8 +32,18 @@ exit status. An empty selection cannot pass. For an unexplained failure, offer
    Preserve earlier review entries, including finding details and decisions.
 2. On either brief path, if the approved task only runs existing checks
    on unchanged code and adds no tests, follow "Verification only" below.
-   If the task has a test commit, go to step 8. If its tests are written but
-   not committed, go to step 6.
+   Before either resume shortcut, read the actual tests, including any
+   recorded test commit, later additions and uncommitted work. Compare
+   their inputs and assertions with every part of the current task's
+   proof and any agreed change of approach.
+   - If coverage is incomplete, keep the existing agreement and tests.
+     Run step 3 for the affected behavior, separating any expected red
+     cases from baseline failures. Add the missing cases at step 4.
+     Never modify an approved test without separate approval.
+   - If coverage is complete but some tests are uncommitted, verify the
+     failures at step 5 before step 6.
+   - Only when the complete tests are committed may you resume at step 8.
+   With no tests yet, continue at step 3.
 3. Run the relevant existing checks for a baseline. Stop on a failure. For
    new behavior with no existing test, record that gap and proceed to red.
 
@@ -52,10 +72,10 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
 
 ## Green, after approval
 7. Commit any stub alone (`NNN T1: add stub for ...`), then the tests alone
-   (`NNN T1: add failing tests for ...`). Record the tests' commit hash under
-   "Test commit" in `tasks.md`. If that commit changes older tests, also list it
-   under "Test fixes" with the reason. Leave `plan.md` and `tasks.md` for the
-   commit in step 11.
+   (`NNN T1: add failing tests for ...`). Record the first test commit
+   under "Test commit" in `tasks.md`. Preserve it on resume. List any
+   additional test commit or approved correction under "Test fixes"
+   with the reason. Leave `plan.md` and `tasks.md` for step 11.
 8. Implement until the tests pass. Follow a fitting project pattern. Before
    adding an abstraction, dependency or option, name the current requirement
    it serves. For a shared bug, trace each affected caller and verify the fix

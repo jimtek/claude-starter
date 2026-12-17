@@ -72,6 +72,7 @@ review finding. The project policy determines which approvals need you.
 Examples:
 
     /anchor plan-feature
+    /anchor plan-feature round 3 D1
     /anchor plan-feature export drops the last row when a name has a comma
     /anchor plan-feature 001-export-invoices AC2: one empty row produces two records
 
@@ -86,10 +87,18 @@ from the verified report first if needed), and links the fix task to the round,
 revisions, ID, criteria and expected proof in the task completion commit.
 Blockers (`Blockers:` on `Scope:`, or unmet criteria, regressions, security
 issues, data-loss risks and missing required proof) cannot be accepted in any
-round. From round 3 on, `chart` proposes one change of approach instead of
-separate point fixes and allows explicit individual `- Accepted ...` decisions
-only for non-blocking Important findings, preserving earlier entries and
-decisions and confirming the round and `<spec folder>/tasks.md` under `Reviews`.
+round. Only a non-blocking Important finding can have an individual
+`- Accepted ...` decision. Anchor preserves earlier entries and decisions
+and confirms the round and `<spec folder>/tasks.md` under `Reviews`.
+
+For an interim target, include the task range and revisions if the
+ID repeats. For example, `/anchor chart T4-T4 round 1 D1` links the
+saved diagram to a correction even before the first final review.
+
+From round 3, fixing an Important finding requires agreement on one
+change of approach before edits or a build referral. Anchor reuses that
+agreement on resume. Targeting an optional finding such as D1 or running
+only the check for an Unconfirmed finding skips this stop.
 
 ## build-feature / build
 Build one task. Run the required checks without starting a reviewer.
@@ -152,10 +161,24 @@ missing tests, code written only for tests, and stale diagrams. Saves the
 dated entry, `Scope:`, any `Previous:` link, resolutions and findings under `Reviews`
 in `tasks.md` (uncommitted) and confirms the round and location.
 
-    /anchor spec-review [spec folder]
+    /anchor spec-review [folder] [deep] [compact|standard|detailed]
+    /anchor review [folder] [deep] [compact|standard|detailed]
 
-- `spec folder` (optional): a folder in `specs/`.
-  If omitted: uses "Spec:" in CLAUDE.md.
+- Omit the folder to use "Spec:" in CLAUDE.md, even with options.
+- `deep` adds architecture and maintainability checks and shows new P3
+  findings as optional improvements. A final review saves them at either
+  depth. An interim review saves none of them.
+- Choose `compact` for short phrases, `standard` for short explanations or
+  `detailed` for the reasoning behind each conclusion. The default is
+  compact for clean reviews and follow-ups, standard otherwise. Size
+  changes only the wording. Neither option narrows coverage or changes
+  the requested task range.
+- Read the outcome first. The summary lists blockers before other findings
+  and ends with one command. Details show severity and confidence. The
+  review entry comes last. **Ready for PR** requires final coverage and
+  gives no permission to publish. A successful interim review says
+  **Review passed**. If verification cannot finish, **Verification
+  incomplete** gives the reason, impact and retry command.
 
 - **Standard vs. Accelerated scope:** Round 1 on either path and every final
   round on the standard path (any spec without a single `Brief path:
@@ -165,10 +188,11 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   ancestor in its repo (both repos in a companion), each focused entry's
   `Previous: entry K, round M, at <hashes>` matches the preceding final entry
   with round `M + 1` back to a `full review` or clean `all tasks` base, saved
-  review history is unchanged, and every prior finding traces to verified
-  proof. An older `all tasks` entry with unmet criteria cannot serve as a
-  base because it does not identify its blockers. Request a fresh full review
-  even if later entries describe fixes.
+  review history is unchanged, and every prior Important finding has a
+  verified outcome. An open optional finding alone needs no linked task,
+  fix proof or decision. An older `all tasks` entry with unmet criteria
+  cannot serve as a base because it does not identify its blockers.
+  Request a fresh full review even if later entries describe fixes.
   Scope covers affected criteria for **evidence only** (unchanged spec and
   code), the finding, fix, callers, dependencies and tests for a
   **contained fix**, or every affected area for a **shared change**; missing,
@@ -215,7 +239,8 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   criteria in scope, a proof source and an observed result. For example,
   `  - Resolved I1 [AC2]: T3 export test found the missing column`.
   This resolves only I1. A second finding on AC2 needs its own outcome.
-  Count only current findings. Renumber carries in report order. If the
+  Count only current findings. Renumber carries in report order without
+  changing their criteria, descriptions or blocker status. If the
   old I2 is the only remaining Important finding, it becomes I1. If it
   blocks publication, write `Blockers: I1`. Give its earlier round and ID
   outside the copied line. If a link is missing or ambiguous,
@@ -232,7 +257,7 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   In a final review, agreed deferrals stay deferred unless they expose a material risk;
   `Scope question:` lines pause before saving consequential scope changes. Next
   steps: `/anchor chart <finding>` for blockers or fixes, `/anchor build <task>`
-  for open tasks or a stale `plan.md` diagram, `/anchor brief <spec folder>`
+  for open tasks or an untargeted stale `plan.md` diagram, `/anchor brief <spec folder>`
   for spec changes, or `/anchor pr <spec folder>` when coverage is clean and
   decided. Interim reviews report high-impact findings for a task range and
   save the verified entry directly.
@@ -245,9 +270,10 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   revisions, links and proof still hold; run a fresh `full review` when they do
   not.
 
-Example:
+Examples include
 
     /anchor spec-review specs/001-export-invoices
+    /anchor review deep compact
 
 ## security-review / security
 Review code or a proposed change for security risks. Only reports.

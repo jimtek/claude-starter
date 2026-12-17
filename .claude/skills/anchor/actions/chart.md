@@ -16,6 +16,76 @@ For a different target or an interrupted switch, follow “Switching features
 for a fix” in docs/workflow.md before editing pointers or feature files. Use
 that checkout and folder throughout.
 
+## Round 3 stop
+For a direct fix request, planning or a linked build, first match the
+finding using step 1. Check the target before a build referral, a resume
+shortcut or any task, test or code edit.
+
+Treat the requested ID as a starting point. Resolve its current status
+before deciding which rule applies. This includes direct fixes, old links
+in approved tasks and every build resume.
+
+1. Search every dated entry, including interim task ranges. Match the
+   feature, date, entry position, review kind, task range if interim,
+   round, revisions and finding ID. Record criteria, description and
+   blocker status. For a short round and ID request, check unfinished
+   tasks for an exact source link before asking. If one unfinished task
+   uniquely identifies a matching entry by kind and revisions, follow
+   that link and name it. Respect any explicit range or revision. If
+   several candidates remain, ask which entry before edits or referral.
+   An interim entry alone is a valid source.
+   It never counts toward final numbering, coverage or publication.
+2. Trace later occurrences in order. An interim finding can remain open
+   without any final entry or become a verified final finding. A later
+   interim report cannot waive a final blocker. Check explicit links,
+   verified decisions, resolutions and task proof. Follow a carry by the same criteria, description and blocker
+   status even if its ID changed. For a full review with revised wording,
+   require evidence that the same issue is still open. Compare the
+   underlying issue and its proof, not Markdown or severity labels.
+   A reused ID, similar topic or shared criterion alone proves nothing.
+3. If the issue was resolved or validly accepted, report the proof and
+   stop. Treat a later regression as a new finding. Optional items can
+   remain open without another line. Do not infer closure from omission.
+   If an important link is missing, ambiguous or contradictory, show the
+   competing evidence and ask for clarification before edits or referral.
+4. Apply the rules below to the **current open occurrence**, including
+   its current kind and round. For example, if round 2 I2 is carried as
+   round 3 I1, either reference requires the round 3 stop, even if round
+   3 I2 is unrelated. Link the current occurrence and retain the original
+   reference in the task. Reuse an agreement only for the same approach,
+   scope and proof. An optional finding that remains optional proceeds
+   even if the same entry has Important findings.
+
+- For a targeted optional finding, including an interim diagram, draft
+  one linked task in step 5 or reuse a matching unfinished one. Include
+  the original range, date, round, ID and applicable revisions. A
+  completed task owning a stale diagram is not the linked correction.
+  Do not refer the developer back to that completed task. Correct its
+  existing sequence in place through the linked task.
+- For an Unconfirmed finding, honor a valid decision. Otherwise offer only
+  the named check (recommended) or acceptance with a reason and wait for
+  my choice. Running only that check needs no change of approach. Missing
+  required proof still blocks.
+- To fix an **Important finding from round 3 onward**, check for my
+  explicit agreement to the approach for this finding. An existing task
+  or test commit alone is insufficient. Without agreement, read
+  [Reassessment](../../spec-review/SKILL.md#reassessment) and give all six
+  parts, even for a new cause. Propose one change of approach and stop
+  until I agree. For a non-blocking Important finding, also offer acceptance
+  with a reason. Never offer acceptance for a blocker.
+- Reuse matching agreement on every path, including build resume. If an
+  approved unfinished task covers the approach and proof, use it. Otherwise
+  assess risk and write one pending draft in `tasks.md` at step 5. Revise
+  the linked unfinished task in place. Add one only if none matches.
+  Even when approval is manual, show the written draft before asking for
+  task approval. Do not ask separately for permission to draft.
+- Record the agreed approach and the proof that closes the whole class.
+  Derive tests from the rule across input forms, callers and layouts.
+  Include valid controls and verify which operations a refusal prevents.
+  Agreement alone never approves the task, changes to approved tests or
+  implementation. Keep the usual workflow approvals.
+
+## Plan the feature
 For local feature stages, apply “Workflow approvals” in docs/workflow.md wherever
 this action asks for approval or directs a stop for review of a draft or tests.
 1. Read the selected feature’s `spec.md`. If its Status is not
@@ -27,8 +97,6 @@ this action asks for approval or directs a stop for review of a draft or tests.
    it with `/anchor brief <folder>`. The rule under "When things go wrong" covers
    every action, even one without an example. If `plan.md` and `tasks.md` are both
    approved and there's no finding, say so and stop.
-   If the plan and tasks are approved and an unfinished task already covers
-   this finding, name its exact build command and stop. Otherwise continue.
    For a finding, reread `spec.md`, `plan.md` and `tasks.md` and recheck
    current revisions in each applicable repo first, including after a lost
    reply, restart or duplicate request. If any read or save fails, explain
@@ -40,9 +108,7 @@ this action asks for approval or directs a stop for review of a draft or tests.
      exact trailing prefix from the verified original report and confirm its
      round and location, or stop and request that report when unavailable.
      Preserve all prior entries and decisions. For an older summary, get
-     missing details from the report. Never guess. Link the new task to the
-     round, revisions, ID, affected criteria and expected proof. Name the
-     task progress commit as the place to find the result.
+     missing details from the report. Never guess.
      A diagnosis supplies reproduction evidence. Keep it with the task.
    - Search for every other place with the same problem, such as each similar
      action, and list them. One task fixes and tests them all.
@@ -50,14 +116,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
      unmet criteria, regressions, security issues, data-loss risks and
      missing required proof. Acceptance cannot waive a blocker in any round.
      Never offer or record acceptance for a blocker.
-   - If the review that produced this finding says round 3 or later and has
-     important findings, don't add more separate fixes. Tell me what the
-     findings so far have in common, propose one change of approach and stop.
-     Once I agree to it, plan that change as the finding. For non-blocking
-     Important findings only, also offer to accept them as known limits;
-     blockers still require the agreed change of approach or a spec revision.
-     Each accepted non-blocking finding needs its own explicit user decision
-     and reason. For a final decision read the installed `status` first.
+   - Honor valid decisions. Apply the [round 3 stop](#round-3-stop) to
+     the current open occurrence, tracing forward from the requested ID.
+   - If I choose acceptance, require a separate explicit decision and reason
+     for each non-blocking Important finding. For a final decision read
+     the installed `status` first.
      Stop if the registration, original or mode cannot be verified.
      - Local mode. Follow “Local final reviews” in the trusted workflow.
        Use the installed `decide` command with the registered roots and
@@ -74,6 +137,9 @@ this action asks for approval or directs a stop for review of a draft or tests.
        order using the format in `pr.md`.
      In both modes preserve earlier records and stop on conflicts. Confirm
      the round and `<spec folder>/tasks.md` under `Reviews` and stop.
+   - Only then, if the plan and tasks are approved and an unfinished task
+     covers the finding, required proof and any agreed approach, name its
+     exact build command and stop. Otherwise continue.
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the
    code involved.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the
@@ -107,8 +173,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
    every criterion covered. Keep finished tasks and the `Reviews` and `Later`
    sections, including all finding details and user decisions, as they are.
    Reread `tasks.md` before writing; on a concurrent conflict, stop and show
-   the differences. Add tasks for new or changed criteria and for the finding,
-   setting `tasks.md` back to `draft`.
+   the differences. Add tasks for new or changed criteria. For a finding,
+   revise its unfinished task or add one if missing. Link a review fix to
+   the round, revisions, ID, affected criteria and expected proof. Name the
+   task progress commit as the place to find the result. Set `tasks.md`
+   back to `Status: draft` and `Approval: pending`.
    Split by behavior, not by example, so that no task's tests already pass when
    it starts. Size each so its implementation is one small commit that can be
    reviewed and reverted on its own. If a task changes approved tests, first try

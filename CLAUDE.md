@@ -43,7 +43,7 @@ Start with my request. Continue approved local stages under “Workflow approval
 - Don't open, search or diff `ideas/`: those features aren't ready yet.
 
 ## Rules
-- If I ask for a change that has no task, add one first (docs/workflow.md).
+- For direct review fixes, apply the round 3 stop in `.claude/skills/anchor/actions/chart.md` before edits. If a change has no task, add one first (docs/workflow.md).
 - Use an existing pattern when it fits. State any assumption that changes what a user or caller observes.
 - Keep each edit tied to the task. Put unrelated ideas and cleanup under "Later" in tasks.md.
 - Fix a bug everywhere it occurs, not only where it was found.

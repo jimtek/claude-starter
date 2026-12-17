@@ -555,6 +555,24 @@ run_case "references alone do not define a scale" pass \
      printf "See the policy for P%s.\\n" "$n"
    done >> .claude/skills/anchor/actions/feedback.md'
 
+for dir in .claude/skills .agents/skills; do
+  run_case "transposed severity definitions fail in $dir" "severity scale: $dir/other/scale.md" \
+    "mkdir -p $dir/other && cat > $dir/other/scale.md <<'EOF'
+| Severity | P3 | **P0** | P4 | P1 | P2 |
+| --- | --- | --- | --- | --- | --- |
+| Name | Minor | Critical | Noise | Major | Moderate |
+| Impact | Optional | Loss | Style | Failure | Workaround |
+EOF"
+  run_case "level-first references pass in $dir" pass \
+    "mkdir -p $dir/other && cat > $dir/other/links.md <<'EOF'
+- [P0](guide.md) — see the shared policy
+- [P1](guide.md) — see the shared policy
+- [P2](guide.md) — see the shared policy
+- [P3](guide.md) — see the shared policy
+- [P4](guide.md) — see the shared policy
+EOF"
+done
+
 section "Feature approvals"
 run_case "a fully approved feature" pass \
   'feature approved approved approved "AC1, AC2"'

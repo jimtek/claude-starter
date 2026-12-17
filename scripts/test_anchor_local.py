@@ -1682,6 +1682,59 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 self.assertEqual(git(project, "rev-parse", "HEAD"), before)
                 self.assertEqual(git(request["route"]["destination"], "rev-parse", "topic"), request["revision"])
 
+    def test_decision_fields_stop_publication(self):
+        # AC24. Vary the decision prefix independently of its content.
+        from itertools import product
+        from test_pr_candidate import commit, git
+
+        decisions = [
+            "Keep exports disabled.",
+            "Reason: The pilot closes Friday.",
+            'Export is deferred. **Reason:** “保存できません。” Check the ledger.',
+        ]
+        private = ["Keep exports disabled", "The pilot closes Friday",
+                   "Export is deferred", "保存できません", "Check the ledger"]
+        for args, request, lookup in self.existing_requests(advance=True):
+            home, project, team, feature = args
+            companion = project != team
+            if companion:
+                legacy = project / "specs/042-export/tasks.md"
+                legacy.parent.mkdir()
+                legacy.write_text("## Reviews\n  - I3 accepted as a known limit (user): "
+                                  "Old report omitted. Reason: Old pilot ended.\n")
+                commit(project)
+            path = project / feature / "tasks.md"
+            heads = [git(root, "rev-parse", "HEAD") for root in (project, team)]
+            review = dict(project=project, code=team, round=3, heads=heads, run_id="demo")
+            entry = self.reply(review, finding=True)["entry"].replace("1 important", "3 important")
+            entry += "\n  - I2 [AC1]: Delay\n  - I3 [AC1]: Missing feature"
+            store = local.LocalEvidence(home, project, team)
+            key = store.capture(feature, heads, path.read_text(), "Review\n" + entry, entry)
+            for number, decision in enumerate(decisions, 1):
+                store.decide(key, f"I{number}", decision)
+            store.save(key, heads)
+            saved = path.read_bytes()
+            controls = ["Severity P2", CURRENT_REVIEW_INTRODUCTION]
+            texts = private + ["Old report omitted", "Old pilot ended"] if companion else [" ".join(private)]
+            for pending in (True, False):
+                if not pending:
+                    commit(project)
+                before = git(project, "rev-parse", "HEAD")
+                for existing, field, text in product((None, request), ("title", "body"), texts + controls):
+                    with self.subTest(companion=companion, pending=pending, field=field,
+                                      update=bool(existing), text=text):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = text
+                        blocked = companion and text in texts
+                        find = lookup if existing else lambda route: None
+                        with self.assertRaisesRegex(ValueError, "private companion" if blocked else "declined"):
+                            local.publish_local(*args, default_branch="main", existing=existing, **draft,
+                                                lookup=self.fail if blocked else find, submit=self.fail,
+                                                approve=self.fail if blocked else lambda scope: False)
+                self.assertEqual(path.read_bytes(), saved)
+                self.assertEqual(git(project, "rev-parse", "HEAD"), before)
+                self.assertEqual(git(request["route"]["destination"], "rev-parse", "topic"), request["revision"])
+
     def test_review_fields_stop_publication(self):
         # AC24. Test each private field without its label or neighboring fields.
         from itertools import product

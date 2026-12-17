@@ -6,6 +6,12 @@ from pathlib import Path
 import anchor_local as local
 
 
+# The published wording is independent of each project's editable template.
+CURRENT_REVIEW_INTRODUCTION = """Keep each dated result, its finding details and user decisions together.
+Link a fix task to the round, revision, finding ID and affected criteria.
+Find the resolution and proof in the commit that marks the task done."""
+
+
 class LocalTests(unittest.TestCase):
     def interrupted_focused_reviews(self):
         from test_pr_candidate import commit

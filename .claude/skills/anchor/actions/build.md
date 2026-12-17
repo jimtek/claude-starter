@@ -15,7 +15,9 @@ exit status. An empty selection cannot pass. For an unexplained failure, offer
 Before step 1, match any linked review finding and apply the
 [round 3 stop](chart.md#round-3-stop). Do this on every start and resume,
 even with written or committed tests. Trace the task's original reference
-to its current open occurrence first. Never use a historical round to
+to its current open occurrence first. An interim task range can be
+the only origin. Keep its link and verify both revisions in a companion.
+For a linked diagram correction, update the original sequence in place. Never use a historical round to
 skip the stop. If the task omits the agreed change
 or its required proof, return to planning for that task. Otherwise continue
 here without repeating the decision.

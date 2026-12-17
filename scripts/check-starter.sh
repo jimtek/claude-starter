@@ -314,9 +314,46 @@ for dir in .claude/skills .agents/skills; do
         names[tokens[1]] = tokens[2]
       next
     }
+    # A linked label alone names another policy. It can still introduce
+    # a definition when its own name or consequence follows the link.
+    function reference(text) {
+      return text ~ /^(see|refer to|as defined in|link to|details in|policy|reference)( |$)/
+    }
+    function table(row,    width,i,value,level,labels,description) {
+      sub(/^[[:space:]]*[|]/, "", row)
+      sub(/[|][[:space:]]*$/, "", row)
+      width = split(row, cells, /[|]/)
+      if (width != previous) {
+        for (i in columns) delete columns[i]
+        previous = width
+      }
+      labels = 0
+      for (i = 1; i <= width; i++) {
+        value = words(cells[i])
+        if (value ~ /^(severity )?p[0-4]$/) {
+          sub(/^severity /, "", value)
+          header[i] = value
+          level = value
+          labels++
+        } else if (value != "" && !reference(value)) {
+          description = 1
+          if (i in columns && value !~ /^(name|impact|consequence|severity|level)$/)
+            define(columns[i])
+        }
+      }
+      if (labels > 1) {
+        for (i in columns) delete columns[i]
+        for (i in header) columns[i] = header[i]
+      } else if (labels == 1 && description) define(level)
+      for (i in header) delete header[i]
+    }
+    FNR == 1 { previous = 0 }
     {
       row = $0
       sub(/^[[:space:]]*[0-9]+[.)][[:space:]]+/, "", row)
+      is_table = index(row, "|")
+      if (is_table) table(row)
+      else previous = 0
       n = split(words(row), tokens, / /)
       count = 0
       for (i = 1; i <= n; i++) {
@@ -327,15 +364,11 @@ for dir in .claude/skills .agents/skills; do
         if (level in names && (tokens[i-1] == names[level] || tokens[i+1] == names[level]))
           define(level)
       }
-      # Without a canonical name, require one label and a description.
-      if (count != 1 || n == 1 || (n == 2 && tokens[1] == "severity")) next
-      level = tokens[pos]
-      if (pos == 1 || (pos == 2 && tokens[1] == "severity")) define(level)
-      fields = split(row, cells, /[|]/)
-      for (i = 1; i <= fields; i++) {
-        value = words(cells[i])
-        if (value == level || value == "severity " level) define(level)
-      }
+      if (is_table || count != 1 || n == pos) next
+      if (pos != 1 && !(pos == 2 && tokens[1] == "severity")) next
+      description = words(row)
+      sub(/^(severity )?p[0-4] /, "", description)
+      if (!reference(description)) define(tokens[pos])
     }' "$review_policy" {} +) || fail "severity scale: cannot check $dir"
   while IFS= read -r f; do
     [ -z "$f" ] || fail "severity scale: $f must use the scale in $review_policy"

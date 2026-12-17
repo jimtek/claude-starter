@@ -75,6 +75,13 @@ tests or configuration changes without a task in either kind of review.
 ## Follow-up reviews
 Read all earlier finals, including optional lines missing from the latest
 entry. Trace each finding by entry, revisions, round, ID and criteria.
+Also follow tasks linked to interim findings, even at the first final
+review. Locate the exact dated range, round, ID and applicable revisions.
+Check the original problem against the task and its proof. Report the
+interim identity and status outside the entry. Count a partial optional
+fix as open and a verified complete fix as resolved. Do not duplicate
+a linked finding under two identities. Interim records never supply
+final coverage, final numbering or final resolution lines.
 Use `git log -p -- <feature>/tasks.md` to find linked tasks. Read completion
 messages, saved evidence and decisions. Check the original failure against
 the candidate, including evidence from checks on unchanged code.
@@ -493,7 +500,7 @@ After the heading, use this order. Omit empty sections.
    incomplete verification with the requested options. For a fix use
    `/anchor plan-feature <folder> round N I1` with the actual finding.
    Use `/anchor spec-feature <folder>` for a spec change, `/anchor build <task>`
-   for an open task or a stale plan sequence, or `/anchor review <folder>`
+   for an open task or an untargeted stale plan sequence, or `/anchor review <folder>`
    when final coverage is due. For Ready for PR use `/anchor pr <folder>`.
 6. **Finding details.** Give blockers first, then the other findings from
    most to least severe. Use "What each finding states" for new and

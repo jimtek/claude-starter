@@ -855,13 +855,12 @@ def review_fields(line):
         if match:
             yield review_description(match.groups()[-1])
             return
-    accepted = re.match(rf"Accepted {HASH} round \d+ I\d+:\s*", body, re.I)
-    if accepted:
-        yield body[accepted.end():]
-        return
-    legacy = re.match(r"I\d+\s+accepted\b[^:]*:\s*", body, re.I)
-    if legacy:
-        yield from re.split(r"\bReason\s*:\s*", body[legacy.end():], maxsplit=1, flags=re.I)
+    prefix = re.match(rf"(?:Accepted {HASH} round \d+ I\d+|I\d+\s+accepted\b[^:]*):\s*", body, re.I)
+    if prefix:
+        # Both decision formats can hold a reason alone or an observation and reason.
+        content = body[prefix.end():]
+        yield content
+        yield from re.split(r"\bReason\s*:\s*", content, flags=re.I)
 
 
 def review_description(text):

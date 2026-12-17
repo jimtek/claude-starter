@@ -42,8 +42,10 @@ then `/anchor build-feature` with that task. For new behavior, revise the spec f
 
 Direct fix requests, planning and linked builds all use the
 [round 3 stop](../.claude/skills/anchor/actions/chart.md#round-3-stop).
-Trace an older link through later final entries to the current open
-occurrence. Preserve both references. Stop on verified closure or
+Start at the dated interim or final finding and trace verified links
+to the current open occurrence. A targeted diagram needs a linked task
+even if its original task is done. Check that link on follow-up.
+Interim entries never supply final coverage or advance final rounds. Preserve both references. Stop on verified closure or
 ambiguous continuity before editing or referring a task.
 From round 3, a fix for an Important finding needs a reassessment and
 agreement on one change of approach before edits or a build referral.
@@ -227,7 +229,7 @@ stop and ask how to proceed. Preserve local work.
   consequential scope changes; save nothing when an answer changes the agreed
   scope. From the saved record, the next step is `/anchor chart <finding>` to
   fix a blocker or unaccepted finding, `/anchor build <task>` for open tasks or
-  a stale `plan.md` diagram, `/anchor brief <spec folder>` for a spec or
+  an untargeted stale `plan.md` diagram, `/anchor brief <spec folder>` for a spec or
   `spec.md` diagram change, `/anchor review <spec folder>` when revisions or
   coverage are unreviewed or incomplete, or `/anchor pr <spec folder>` when all
   tasks are done, blockers are resolved, non-blocking Important findings are

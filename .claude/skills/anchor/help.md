@@ -91,6 +91,10 @@ round. Only a non-blocking Important finding can have an individual
 `- Accepted ...` decision. Anchor preserves earlier entries and decisions
 and confirms the round and `<spec folder>/tasks.md` under `Reviews`.
 
+For an interim target, include the task range and revisions if the
+ID repeats. For example, `/anchor chart T4-T4 round 1 D1` links the
+saved diagram to a correction even before the first final review.
+
 From round 3, fixing an Important finding requires agreement on one
 change of approach before edits or a build referral. Anchor reuses that
 agreement on resume. Targeting an optional finding such as D1 or running
@@ -253,7 +257,7 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   In a final review, agreed deferrals stay deferred unless they expose a material risk;
   `Scope question:` lines pause before saving consequential scope changes. Next
   steps: `/anchor chart <finding>` for blockers or fixes, `/anchor build <task>`
-  for open tasks or a stale `plan.md` diagram, `/anchor brief <spec folder>`
+  for open tasks or an untargeted stale `plan.md` diagram, `/anchor brief <spec folder>`
   for spec changes, or `/anchor pr <spec folder>` when coverage is clean and
   decided. Interim reviews report high-impact findings for a task range and
   save the verified entry directly.

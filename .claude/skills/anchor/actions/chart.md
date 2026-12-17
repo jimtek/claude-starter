@@ -25,12 +25,20 @@ Treat the requested ID as a starting point. Resolve its current status
 before deciding which rule applies. This includes direct fixes, old links
 in approved tasks and every build resume.
 
-1. Identify the original occurrence by feature, dated final entry, round,
-   revisions, kind and ID. Record its criteria, description and blocker
-   status. IDs are local to one entry. Do not match by number alone.
-2. Walk each later final in order, skipping interim reports and evidence
-   lines. Check explicit links, verified decisions, resolutions and task
-   proof. Follow a carry by the same criteria, description and blocker
+1. Search every dated entry, including interim task ranges. Match the
+   feature, date, entry position, review kind, task range if interim,
+   round, revisions and finding ID. Record criteria, description and
+   blocker status. For a short round and ID request, check unfinished
+   tasks for an exact source link before asking. If one unfinished task
+   uniquely identifies a matching entry by kind and revisions, follow
+   that link and name it. Respect any explicit range or revision. If
+   several candidates remain, ask which entry before edits or referral.
+   An interim entry alone is a valid source.
+   It never counts toward final numbering, coverage or publication.
+2. Trace later occurrences in order. An interim finding can remain open
+   without any final entry or become a verified final finding. A later
+   interim report cannot waive a final blocker. Check explicit links,
+   verified decisions, resolutions and task proof. Follow a carry by the same criteria, description and blocker
    status even if its ID changed. For a full review with revised wording,
    require evidence that the same issue is still open. Compare the
    underlying issue and its proof, not Markdown or severity labels.
@@ -48,6 +56,12 @@ in approved tasks and every build resume.
    scope and proof. An optional finding that remains optional proceeds
    even if the same entry has Important findings.
 
+- For a targeted optional finding, including an interim diagram, draft
+  one linked task in step 5 or reuse a matching unfinished one. Include
+  the original range, date, round, ID and applicable revisions. A
+  completed task owning a stale diagram is not the linked correction.
+  Do not refer the developer back to that completed task. Correct its
+  existing sequence in place through the linked task.
 - For an Unconfirmed finding, honor a valid decision. Otherwise offer only
   the named check (recommended) or acceptance with a reason and wait for
   my choice. Running only that check needs no change of approach. Missing

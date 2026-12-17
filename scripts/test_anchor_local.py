@@ -2115,6 +2115,31 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 self.assertIsNone(checks.call_args.kwargs.get("selection"))
                 self.assertEqual(result["verification"]["reused"], [])
 
+    def test_followup_rechecks_the_private_map_before_dispatch(self):
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+
+        for args, tasks, profile, heads in self.mapped_reviews():
+            def review(dispatch):
+                return local.local_review(*args, default_branch="main",
+                                          preflight=lambda r: r["heads"], dispatch=dispatch)
+            a, b = heads()
+            with patch.object(local, "run_checks", return_value=dict(project_commit=a, code_commit=b)):
+                review(self.reply)
+            commit(args[1])
+            before = tasks.read_bytes()
+
+            def withdraw(*params, **options):
+                self.assertTrue(options["selection"])
+                (args[0] / "review-checks.json").unlink()
+                a, b = heads()
+                return dict(project_commit=a, code_commit=b)
+
+            with patch.object(local, "run_checks", side_effect=withdraw):
+                with self.assertRaisesRegex(ValueError, "check map or runtime changed"):
+                    review(self.fail)
+            self.assertEqual(tasks.read_bytes(), before)
+
     def test_changed_review_inputs_block_save(self):
         from test_pr_candidate import commit
         for args, path in self.review_projects():

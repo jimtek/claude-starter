@@ -21,8 +21,47 @@ For a direct fix request, planning or a linked build, first match the
 finding using step 1. Check the target before a build referral, a resume
 shortcut or any task, test or code edit.
 
-- Use the matched finding's kind and round. An optional target such as
-  round 3 D1 proceeds even if the same entry has Important findings.
+Treat the requested ID as a starting point. Resolve its current status
+before deciding which rule applies. This includes direct fixes, old links
+in approved tasks and every build resume.
+
+1. Search every dated entry, including interim task ranges. Match the
+   feature, date, entry position, review kind, task range if interim,
+   round, revisions and finding ID. Record criteria, description and
+   blocker status. For a short round and ID request, check unfinished
+   tasks for an exact source link before asking. If one unfinished task
+   uniquely identifies a matching entry by kind and revisions, follow
+   that link and name it. Respect any explicit range or revision. If
+   several candidates remain, ask which entry before edits or referral.
+   An interim entry alone is a valid source.
+   It never counts toward final numbering, coverage or publication.
+2. Trace later occurrences in order. An interim finding can remain open
+   without any final entry or become a verified final finding. A later
+   interim report cannot waive a final blocker. Check explicit links,
+   verified decisions, resolutions and task proof. Follow a carry by the same criteria, description and blocker
+   status even if its ID changed. For a full review with revised wording,
+   require evidence that the same issue is still open. Compare the
+   underlying issue and its proof, not Markdown or severity labels.
+   A reused ID, similar topic or shared criterion alone proves nothing.
+3. If the issue was resolved or validly accepted, report the proof and
+   stop. Treat a later regression as a new finding. Optional items can
+   remain open without another line. Do not infer closure from omission.
+   If an important link is missing, ambiguous or contradictory, show the
+   competing evidence and ask for clarification before edits or referral.
+4. Apply the rules below to the **current open occurrence**, including
+   its current kind and round. For example, if round 2 I2 is carried as
+   round 3 I1, either reference requires the round 3 stop, even if round
+   3 I2 is unrelated. Link the current occurrence and retain the original
+   reference in the task. Reuse an agreement only for the same approach,
+   scope and proof. An optional finding that remains optional proceeds
+   even if the same entry has Important findings.
+
+- For a targeted optional finding, including an interim diagram, draft
+  one linked task in step 5 or reuse a matching unfinished one. Include
+  the original range, date, round, ID and applicable revisions. A
+  completed task owning a stale diagram is not the linked correction.
+  Do not refer the developer back to that completed task. Correct its
+  existing sequence in place through the linked task.
 - For an Unconfirmed finding, honor a valid decision. Otherwise offer only
   the named check (recommended) or acceptance with a reason and wait for
   my choice. Running only that check needs no change of approach. Missing
@@ -78,7 +117,7 @@ this action asks for approval or directs a stop for review of a draft or tests.
      missing required proof. Acceptance cannot waive a blocker in any round.
      Never offer or record acceptance for a blocker.
    - Honor valid decisions. Apply the [round 3 stop](#round-3-stop) to
-     the matched finding.
+     the current open occurrence, tracing forward from the requested ID.
    - If I choose acceptance, require a separate explicit decision and reason
      for each non-blocking Important finding. For a final decision read
      the installed `status` first.

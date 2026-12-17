@@ -296,27 +296,80 @@ fi
 for dir in .claude/skills .agents/skills; do
   [ -d "$dir" ] || continue
   scales=$(find "$dir" -type f -name '*.md' ! -path "$review_policy" -exec awk '
-    {
-      row = tolower($0)
-      gsub(/[*`_]/, "", row)
-      sub(/^[[:space:]]*[-+]?[[:space:]]*/, "", row)
-      n = split(row, cells, /[|]/)
-      level = ""
-      description = 0
-      for (i = 1; i <= n; i++) {
-        cell = cells[i]
-        sub(/^[[:space:]]*/, "", cell)
-        sub(/[[:space:]]*$/, "", cell)
-        sub(/^severity[[:space:]]+/, "", cell)
-        if (cell ~ /^p[0-4]$/) level = cell
-        else if (cell ~ /^p[0-4][[:space:]]*[:=-][[:space:]]*[^[:space:]]/) {
-          level = substr(cell, 1, 2)
-          description = 1
-        } else if (cell != "") description = 1
+    # Reduce Markdown to words. A level and its name can occupy any cells.
+    function words(line) {
+      gsub(/<[^>]+>|\]\([^)]*\)|[*`_]/, "", line)
+      gsub(/[^[:alnum:]]+/, " ", line)
+      sub(/^ /, "", line)
+      sub(/ $/, "", line)
+      return tolower(line)
+    }
+    function define(level) {
+      if (!seen[FILENAME, level]++ && ++levels[FILENAME] == 5) print FILENAME
+    }
+    FILENAME == ARGV[1] {
+      # Read names once from the definition table, not the publication matrix.
+      n = split(words($0), tokens, / /)
+      if (tokens[1] ~ /^p[0-4]$/ && n >= 2 && !(tokens[1] in names))
+        names[tokens[1]] = tokens[2]
+      next
+    }
+    # A linked label alone names another policy. It can still introduce
+    # a definition when its own name or consequence follows the link.
+    function reference(text) {
+      return text ~ /^(see|refer to|as defined in|link to|details in|policy|reference)( |$)/
+    }
+    function table(row,    width,i,value,level,labels,description) {
+      sub(/^[[:space:]]*[|]/, "", row)
+      sub(/[|][[:space:]]*$/, "", row)
+      width = split(row, cells, /[|]/)
+      if (width != previous) {
+        for (i in columns) delete columns[i]
+        previous = width
       }
-      if (!description || !level || seen[FILENAME, level]++) next
-      if (++levels[FILENAME] == 5) print FILENAME
-    }' {} +) || fail "severity scale: cannot check $dir"
+      labels = 0
+      for (i = 1; i <= width; i++) {
+        value = words(cells[i])
+        if (value ~ /^(severity )?p[0-4]$/) {
+          sub(/^severity /, "", value)
+          header[i] = value
+          level = value
+          labels++
+        } else if (value != "" && !reference(value)) {
+          description = 1
+          if (i in columns && value !~ /^(name|impact|consequence|severity|level)$/)
+            define(columns[i])
+        }
+      }
+      if (labels > 1) {
+        for (i in columns) delete columns[i]
+        for (i in header) columns[i] = header[i]
+      } else if (labels == 1 && description) define(level)
+      for (i in header) delete header[i]
+    }
+    FNR == 1 { previous = 0 }
+    {
+      row = $0
+      sub(/^[[:space:]]*[0-9]+[.)][[:space:]]+/, "", row)
+      is_table = index(row, "|")
+      if (is_table) table(row)
+      else previous = 0
+      n = split(words(row), tokens, / /)
+      count = 0
+      for (i = 1; i <= n; i++) {
+        level = tokens[i]
+        if (level !~ /^p[0-4]$/) continue
+        count++
+        pos = i
+        if (level in names && (tokens[i-1] == names[level] || tokens[i+1] == names[level]))
+          define(level)
+      }
+      if (is_table || count != 1 || n == pos) next
+      if (pos != 1 && !(pos == 2 && tokens[1] == "severity")) next
+      description = words(row)
+      sub(/^(severity )?p[0-4] /, "", description)
+      if (!reference(description)) define(tokens[pos])
+    }' "$review_policy" {} +) || fail "severity scale: cannot check $dir"
   while IFS= read -r f; do
     [ -z "$f" ] || fail "severity scale: $f must use the scale in $review_policy"
   done <<EOF

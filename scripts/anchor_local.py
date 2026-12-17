@@ -979,6 +979,59 @@ def first_review_record(lines, start):
     return start
 
 
+def review_text(text):
+    """Compare the visible label of a link and equivalent Unicode spellings."""
+    import html
+    import unicodedata
+    text = unicodedata.normalize("NFKC", html.unescape(text))
+    text = re.sub(r"\[([^\]\n]+)\](?:\([^)\n]*\)|\[[^\]\n]*\])", r"\1", text)
+    text = re.sub(r"</?[a-zA-Z][^>\n]*>", "", text)
+    return re.sub(r"(\*{1,2}|~~|`+)([^\n]+?)\1", r"\2", text)
+
+
+def review_fields(line):
+    """Extract private fields before splitting them into individual statements."""
+    from pr_candidate import FINDING, RESOLUTION
+    body = line.removeprefix("- ").strip()
+    for grammar in (FINDING, RESOLUTION):
+        match = grammar.fullmatch("  - " + body)
+        if match:
+            yield review_description(match.groups()[-1])
+            return
+    prefix = re.match(rf"(?:Accepted {HASH} round \d+ I\d+|I\d+\s+accepted\b[^:]*):\s*", body, re.I)
+    if prefix:
+        # Both decision formats can hold a reason alone or an observation and reason.
+        content = body[prefix.end():]
+        yield content
+        yield from re.split(r"(?<![^\W_])Reason[\s_*~`]*:\s*", content, flags=re.I)
+
+
+def review_description(text):
+    return re.sub(r"^(?:Severity P[0-4]|Unconfirmed)\.\s+", "", text, flags=re.I)
+
+
+def review_statements(field):
+    """Split prose at sentence ends, keeping punctuation inside names and numbers."""
+    import unicodedata
+    start = 0
+    for index, char in enumerate(field):
+        if not unicodedata.category(char).startswith("P"):
+            continue
+        name = unicodedata.name(char, "")
+        if char not in ".!?;" and not any(term in name for term in (
+                "FULL STOP", "QUESTION MARK", "EXCLAMATION MARK", "DANDA", "END OF SENTENCE")):
+            continue
+        stop = index + 1
+        while stop < len(field) and (unicodedata.category(field[stop]) in ("Pe", "Pf")
+                                     or field[stop] in "\"'*_~`"):
+            stop += 1
+        if char in ".;" and stop < len(field) and not field[stop].isspace():
+            continue
+        yield field[start:stop]
+        start = stop
+    yield field[start:]
+
+
 def copies_private_record(project, revision, public, numbers, paths, added):
     """Check committed planning and review records independently of feature labels."""
     import pr_candidate as verifier
@@ -988,12 +1041,14 @@ def copies_private_record(project, revision, public, numbers, paths, added):
         return " " + " ".join(re.findall(r"[^\W_]+", text.casefold())) + " "
 
     draft = words(public)
+    visible = words(review_text(public))
 
     def copied(text, *, structured=False, review=False):
         phrase = words(text)
         tokens = phrase.split()
         if review:
-            return bool(tokens) and phrase in draft
+            rendered = words(review_text(text))
+            return (bool(tokens) and phrase in draft) or (bool(rendered.strip()) and rendered in visible)
         return len(tokens) > 1 and (structured or not numbers.isdisjoint(tokens)) and phrase in draft
 
     records = [revision + ":" + path for path in sorted(paths)
@@ -1002,11 +1057,6 @@ def copies_private_record(project, revision, public, numbers, paths, added):
                or re.fullmatch(r"specs/[0-9]{3}-[a-z0-9-]+/(spec|plan|tasks)\.md", path)]
     label = re.compile(r"^(?:#+\s*T\d+|(?:-\s*)?(?:Resolved\s+)?"
                        r"(?P<finding>[IPDN]\d+)\s*\[[^]]+\])\s*:\s*", re.I)
-    marker = re.compile(r"(?:Severity P[0-4]|Unconfirmed)\.\s+")
-    decision = re.compile(rf"^(?:-\s*)?(?:Accepted {HASH} round \d+ I\d+|"
-                          r"I\d+ accepted\b.*?\bReason):\s*", re.I)
-    # Closing quotes, brackets and Markdown marks can precede the space.
-    statements = re.compile(r"(?<=[.!?;])[\"'”’»›)\]}*_`~]*\s+|\n\s*\n")
     metadata = re.compile(r"^(?:#\s+\d{4}\b|-\s+(?:Scope:|Previous:|Evidence\b|Accepted\b|"
                           r"\d{4}-\d\d-\d\d,))", re.I)
 
@@ -1041,18 +1091,24 @@ def copies_private_record(project, revision, public, numbers, paths, added):
             if copied(line, review=in_reviews, structured=bool(match or metadata.match(line))):
                 return True
             if match and match["finding"]:
-                prefix = marker.match(line, match.end())
-                if prefix and copied(line[prefix.end():], review=True):
+                # Preserve the old check for labels outside Reviews and older spellings.
+                detail = line[match.end():]
+                description = review_description(detail)
+                if description != detail and copied(description, review=True):
                     return True
-                prefix = prefix or match
-            else:
-                prefix = decision.match(line) if in_reviews else None
-            # A draft can quote the finding, its check or a decision reason separately.
-            if in_reviews and prefix:
-                prose = line[prefix.end():]
-                if any(copied(part, review=True) for part in statements.split(prose)):
-                    return True
-        if numbers and any(copied(text) for text in statements.split(data)):
+            if in_reviews:
+                fields = set(review_fields(line))
+                fields.update(review_fields(review_text(line)))
+                if match and match["finding"]:
+                    fields.add(description)
+                for field in fields:
+                    if copied(field, review=True):
+                        return True
+                    for form in {field, review_text(field)}:
+                        if any(copied(part, review=True) for part in review_statements(form)):
+                            return True
+        if numbers and any(copied(text) for paragraph in re.split(r"\n\s*\n", data)
+                           for text in review_statements(paragraph)):
             return True
 
     if not numbers:

@@ -857,7 +857,9 @@ def copies_private_record(project, revision, public, numbers, paths, added):
                if path in ("docs/handoff.md", "docs/lessons-learned.md", "docs/next-features.md")
                or re.fullmatch(r"docs/decisions/[0-9]+-[a-z0-9-]+\.md", path)
                or re.fullmatch(r"specs/[0-9]{3}-[a-z0-9-]+/(spec|plan|tasks)\.md", path)]
-    label = re.compile(r"^(?:#+\s*T\d+|(?:-\s*)?(?:Resolved\s+)?[IPDN]\d+\s*\[[^]]+\])\s*:\s*", re.I)
+    label = re.compile(r"^(?:#+\s*T\d+|(?:-\s*)?(?:Resolved\s+)?"
+                       r"(?P<finding>[IPDN]\d+)\s*\[[^]]+\])\s*:\s*", re.I)
+    marker = re.compile(r"(?:Severity P[0-4]|Unconfirmed)\.\s+")
     metadata = re.compile(r"^(?:#\s+\d{4}\b|-\s+(?:Scope:|Previous:|Evidence\b|Accepted\b|"
                           r"\d{4}-\d\d-\d\d,))", re.I)
 
@@ -888,6 +890,10 @@ def copies_private_record(project, revision, public, numbers, paths, added):
             match = label.match(line)
             if match and copied(line[match.end():], structured=True):
                 return True
+            if match and match["finding"]:
+                prefix = marker.match(line, match.end())
+                if prefix and copied(line[prefix.end():], review=True):
+                    return True
             in_reviews = review_start is not None and index >= review_start
             if copied(line, review=in_reviews, structured=bool(match or metadata.match(line))):
                 return True

@@ -860,7 +860,7 @@ def review_fields(line):
         # Both decision formats can hold a reason alone or an observation and reason.
         content = body[prefix.end():]
         yield content
-        yield from re.split(r"\bReason\s*:\s*", content, flags=re.I)
+        yield from re.split(r"(?<![^\W_])Reason[\s_*~`]*:\s*", content, flags=re.I)
 
 
 def review_description(text):

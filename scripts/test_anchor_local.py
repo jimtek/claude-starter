@@ -1524,6 +1524,59 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
             self.assertEqual(path.read_bytes(), pending)
             self.assertEqual(git(project, "rev-parse", "HEAD"), heads[0])
 
+    def test_copied_marked_finding_stops_publication(self):
+        # AC19. Compare the description even when the draft omits the review marker.
+        from itertools import product
+        from unittest.mock import Mock
+        from test_pr_candidate import commit, git
+
+        findings = (
+            ("I1 [AC1]: Unconfirmed.", "Export may lose rows. Compare row counts."),
+            ("D1 [AC1]: Severity P3.", "Diagram omits the export label."),
+            ("N1 [none]: Severity P2.", "help.md omits the retry step."),
+        )
+        descriptions = [text for _, text in findings]
+        texts = descriptions + ["Severity P2"]
+        for args, request, _ in self.existing_requests(advance=True):
+            home, project, team, feature = args
+            path = project / feature / "tasks.md"
+            heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+            review = dict(project=project, code=team, round=3, heads=heads, run_id="demo")
+            counts = "0 unmet, 1 important, 0 pre-existing, 1 diagram, 1 nit"
+            entry = self.reply(review)["entry"].replace("nothing to fix", counts)
+            entry += "".join(f"\n  - {label} {text}" for label, text in findings)
+            store = local.LocalEvidence(home, project, team)
+            key = store.capture(feature, heads, path.read_text(), "Review\n" + entry, entry)
+            store.decide(key, "I1", "Export is disabled for this release")
+            store.save(key, heads)
+            saved = path.read_bytes()
+
+            companion = project != team
+            for pending in (True, False):
+                if not pending:
+                    commit(project)
+                before = git(project, "rev-parse", "HEAD")
+                for existing, field, text in product((None, request), ("title", "body"), texts):
+                    with self.subTest(companion=companion, pending=pending, update=bool(existing),
+                                      field=field, text=text):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = text
+                        private = companion and text in descriptions
+                        lookup = Mock(return_value=existing)
+                        approve = Mock(return_value=False)
+                        with self.assertRaisesRegex(ValueError, "private" if private else "declined"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=lookup, approve=approve, submit=self.fail)
+                        if private:
+                            lookup.assert_not_called()
+                            approve.assert_not_called()
+                        else:
+                            approve.assert_called_once()
+                self.assertEqual(path.read_bytes(), saved)
+                self.assertEqual(git(project, "rev-parse", "HEAD"), before)
+                remote = request["route"]["destination"]
+                self.assertEqual(git(remote, "rev-parse", "topic"), request["revision"])
+
     def test_private_review_records_are_identified_by_section(self):
         # AC5. Protect earlier decisions and alternate wording without matching public prose elsewhere.
         from test_pr_candidate import commit

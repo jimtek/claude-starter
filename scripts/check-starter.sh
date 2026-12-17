@@ -296,27 +296,47 @@ fi
 for dir in .claude/skills .agents/skills; do
   [ -d "$dir" ] || continue
   scales=$(find "$dir" -type f -name '*.md' ! -path "$review_policy" -exec awk '
+    # Reduce Markdown to words. A level and its name can occupy any cells.
+    function words(line) {
+      gsub(/<[^>]+>|\]\([^)]*\)|[*`_]/, "", line)
+      gsub(/[^[:alnum:]]+/, " ", line)
+      sub(/^ /, "", line)
+      sub(/ $/, "", line)
+      return tolower(line)
+    }
+    function define(level) {
+      if (!seen[FILENAME, level]++ && ++levels[FILENAME] == 5) print FILENAME
+    }
+    FILENAME == ARGV[1] {
+      # Read names once from the definition table, not the publication matrix.
+      n = split(words($0), tokens, / /)
+      if (tokens[1] ~ /^p[0-4]$/ && n >= 2 && !(tokens[1] in names))
+        names[tokens[1]] = tokens[2]
+      next
+    }
     {
-      row = tolower($0)
-      gsub(/[*`_]/, "", row)
-      sub(/^[[:space:]]*[-+]?[[:space:]]*/, "", row)
-      n = split(row, cells, /[|]/)
-      level = ""
-      description = 0
+      row = $0
+      sub(/^[[:space:]]*[0-9]+[.)][[:space:]]+/, "", row)
+      n = split(words(row), tokens, / /)
+      count = 0
       for (i = 1; i <= n; i++) {
-        cell = cells[i]
-        sub(/^[[:space:]]*/, "", cell)
-        sub(/[[:space:]]*$/, "", cell)
-        sub(/^severity[[:space:]]+/, "", cell)
-        if (cell ~ /^p[0-4]$/) level = cell
-        else if (cell ~ /^p[0-4][[:space:]]*[:=-][[:space:]]*[^[:space:]]/) {
-          level = substr(cell, 1, 2)
-          description = 1
-        } else if (cell != "") description = 1
+        level = tokens[i]
+        if (level !~ /^p[0-4]$/) continue
+        count++
+        pos = i
+        if (level in names && (tokens[i-1] == names[level] || tokens[i+1] == names[level]))
+          define(level)
       }
-      if (!description || !level || seen[FILENAME, level]++) next
-      if (++levels[FILENAME] == 5) print FILENAME
-    }' {} +) || fail "severity scale: cannot check $dir"
+      # Without a canonical name, require one label and a description.
+      if (count != 1 || n == 1 || (n == 2 && tokens[1] == "severity")) next
+      level = tokens[pos]
+      if (pos == 1 || (pos == 2 && tokens[1] == "severity")) define(level)
+      fields = split(row, cells, /[|]/)
+      for (i = 1; i <= fields; i++) {
+        value = words(cells[i])
+        if (value == level || value == "severity " level) define(level)
+      }
+    }' "$review_policy" {} +) || fail "severity scale: cannot check $dir"
   while IFS= read -r f; do
     [ -z "$f" ] || fail "severity scale: $f must use the scale in $review_policy"
   done <<EOF

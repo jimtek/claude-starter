@@ -42,6 +42,9 @@ then `/anchor build-feature` with that task. For new behavior, revise the spec f
 
 Direct fix requests, planning and linked builds all use the
 [round 3 stop](../.claude/skills/anchor/actions/chart.md#round-3-stop).
+Trace an older link through later final entries to the current open
+occurrence. Preserve both references. Stop on verified closure or
+ambiguous continuity before editing or referring a task.
 From round 3, a fix for an Important finding needs a reassessment and
 agreement on one change of approach before edits or a build referral.
 Reuse that agreement on resume. Test the whole class in one linked task.

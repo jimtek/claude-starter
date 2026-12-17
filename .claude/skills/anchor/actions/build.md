@@ -14,7 +14,9 @@ exit status. An empty selection cannot pass. For an unexplained failure, offer
 ## Start
 Before step 1, match any linked review finding and apply the
 [round 3 stop](chart.md#round-3-stop). Do this on every start and resume,
-even with written or committed tests. If the task omits the agreed change
+even with written or committed tests. Trace the task's original reference
+to its current open occurrence first. Never use a historical round to
+skip the stop. If the task omits the agreed change
 or its required proof, return to planning for that task. Otherwise continue
 here without repeating the decision.
 

@@ -514,6 +514,19 @@ run_case "second severity scale fails" \
   'scale=$(sed -n "/^| Severity | Name |/,/^$/p" .claude/skills/spec-review/SKILL.md) &&
    [ -n "$scale" ] &&
    printf "\n%s\n" "$scale" >> .claude/skills/anchor/actions/feedback.md'
+run_case "labeled severity rows fail" \
+  "severity scale: .claude/skills/anchor/actions/feedback.md" \
+  'for n in 0 1 2 3 4; do
+     printf "| Severity **P%s** | Level %s | Consequence |\n" "$n" "$n"
+   done >> .claude/skills/anchor/actions/feedback.md'
+run_case "severity in a later column fails" \
+  "severity scale: .agents/skills/other/policy.md" \
+  'mkdir -p .agents/skills/other &&
+   for n in 0 1 2 3 4; do
+     printf "| Level %s | P%s | Consequence |\n" "$n" "$n"
+   done > .agents/skills/other/policy.md'
+run_case "individual severity examples and references pass" pass \
+  'printf "\n| Severity P0 | Critical |\n| Major | P1 |\nSee P0, P1, P2, P3 and P4.\n" >> .claude/skills/anchor/actions/feedback.md'
 
 section "Feature approvals"
 run_case "a fully approved feature" pass \

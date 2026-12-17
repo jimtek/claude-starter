@@ -1558,8 +1558,7 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
     def test_public_review_instructions_in_companion_drafts(self):
         # AC5. Published instructions are public only at the start of Reviews.
         from test_pr_candidate import commit
-        template = Path(__file__).resolve().parents[1] / "specs/_template/tasks.md"
-        current = template.read_text().split("## Reviews\n")[1].split("\n## Later")[0].strip()
+        current = CURRENT_REVIEW_INTRODUCTION
         introductions = (
             current,
             "The review action appends its result here. Keep earlier review lines intact.",
@@ -1573,6 +1572,10 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 continue
             project = args[1]
             decision = "Preserve the original export order"
+            custom = "Keep the audit owner on each line."
+            template = project / "specs/_template/tasks.md"
+            template.parent.mkdir()
+            template.write_text(f"## Reviews\n{current}\n{custom}\n\n## Later\n")
 
             def task_file(number, section):
                 path = f"specs/{number:03}-export/tasks.md"
@@ -1580,6 +1583,7 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 (project / path).write_text(f"## Reviews\n{section}\n")
                 return path
 
+            task_file(39, f"{current}\n{custom}\n## Later")
             for number, intro in enumerate(introductions, 40):
                 task_file(number, f"{intro}\n\n{decision}\n## Later")
             commit(project)
@@ -1594,6 +1598,12 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                 local.publish_local(*args, default_branch="main", **draft, existing=existing,
                                                     lookup=lookup if existing else lambda route: None,
                                                     approve=lambda scope: False, submit=self.fail)
+                    with self.subTest(update=bool(existing), private_instruction=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = custom
+                        with self.assertRaisesRegex(ValueError, "private"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=self.fail, approve=self.fail, submit=self.fail)
                     with self.subTest(update=bool(existing), mixed=field):
                         draft = dict(title="Checks", body="Passed")
                         draft[field] = f"{public[0]} {decision}"

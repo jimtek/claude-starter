@@ -1898,6 +1898,77 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                     self.assertEqual(path.read_bytes(), extra)
                 path.write_bytes(saved)
 
+    def capture_optional_review(self, args, path):
+        from test_pr_candidate import git
+        home, project, team, feature = args
+        heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+        request = dict(project=project, code=team, round=1, heads=heads, run_id="demo")
+        counts = "0 unmet, 0 important, 0 pre-existing, 1 diagram, 1 nit"
+        entry = self.reply(request)["entry"].replace("nothing to fix", counts)
+        entry += ("\n  - D1 [AC1]: Severity P3. Diagram omits the export label."
+                  "\n  - N1 [none]: Severity P2. help.md omits the retry step.")
+        store = local.LocalEvidence(home, project, team)
+        key = store.capture(feature, heads, path.read_text(), "Review\n" + entry, entry)
+        return store, key, heads, entry
+
+    def test_changed_optional_line_fails_local_verification(self):
+        # AC19. Check each edit against the same reviewed commit.
+        from test_pr_candidate import commit, git
+        for args, path in self.review_projects():
+            store, key, heads, entry = self.capture_optional_review(args, path)
+            store.save(key, heads)
+            saved = path.read_text()
+            self.assertIn(entry, saved)
+            revision = commit(args[1])
+            verified = local.verify_local(*args, default_branch="main")
+            self.assertEqual(verified["project_commit"], revision)
+            for word in ("export label", "retry step"):
+                with self.subTest(layout=args[2].name, changed=word):
+                    git(args[1], "switch", "-qc", args[2].name + "-" + word.split()[0], heads[0])
+                    path.write_text(saved.replace(word, "button"))
+                    commit(args[1])
+                    with self.assertRaisesRegex(ValueError, "original unavailable"):
+                        local.verify_local(*args, default_branch="main")
+
+    def test_save_with_optional_lines_reports_failures_and_retries_once(self):
+        # AC22. Fail only the tasks file operation. Recovery must reuse the captured reply.
+        from unittest.mock import patch
+        read, replace = Path.read_bytes, local.os.replace
+        for args, path in self.review_projects():
+            def deny_read(target):
+                if target == path:
+                    raise PermissionError("cannot read tasks.md")
+                return read(target)
+
+            def deny_replace(source, target):
+                if target == path:
+                    raise PermissionError("cannot replace tasks.md")
+                return replace(source, target)
+
+            def retry():
+                return local.local_review(*args, default_branch="main", preflight=self.fail, dispatch=self.fail)
+
+            failures = (("read", patch.object(Path, "read_bytes", deny_read)),
+                        ("replace", patch.object(local.os, "replace", deny_replace)))
+            before = path.read_bytes()
+            store, key, heads, entry = self.capture_optional_review(args, path)
+            original = store.original(key)
+            for operation, fault in failures:
+                with self.subTest(layout=args[2].name, operation=operation):
+                    path.write_bytes(before)
+                    with fault, self.assertRaisesRegex(PermissionError, f"cannot {operation} tasks.md"):
+                        local.save_response(store, key, heads)
+                    self.assertEqual(path.read_bytes(), before)
+                    self.assertEqual(store.original(key), original)
+                    result = retry()
+                    self.assertEqual((result["path"], result["round"], result["key"]), (str(path), 1, key))
+                    self.assertEqual(result["response"], original["response"])
+                    saved = path.read_bytes()
+                    self.assertEqual(saved, before.replace(b"## Later", entry.encode() + b"\n\n## Later"))
+                    # A caller that lost the success reply retries on the same heads.
+                    self.assertEqual(retry(), result)
+                    self.assertEqual(path.read_bytes(), saved)
+
     def test_local_save_recovery(self):
         # AC3: either write can fail without replacing a conflicting history.
         from unittest.mock import patch

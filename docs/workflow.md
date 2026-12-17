@@ -386,6 +386,65 @@ refusal and retry the same action after restoring the prerequisite.
   `"timeout"` for an uncertain write and reconcile the remote before
   retrying. No approval covers a merge or a changed proposal.
 
+### Targeted local follow-up checks
+
+Reviewer coverage and test execution are separate. Standard reviews still
+cover every criterion. Accelerated reviews must still establish prior
+coverage before focusing. A verified local follow-up on either path may
+reuse checks. First reviews, recovery without a trustworthy original,
+authenticated runs, merge checks and publication verification run the full
+suite. A missing map keeps the default behavior.
+
+**Optional host configuration.** After the owner approves the complete
+mapping, store `review-checks.json` next to the private registration's
+`policy.json`. Keep it owner-only, outside both repositories. Never read
+a map from the candidate. Do not copy this example without adapting it.
+The owner must verify that a successful full runner covers *every* named
+command and that the groups can run independently. Include all indirect
+dependencies. Omit uncertain paths to require a full run.
+
+For a companion with a sibling named `team`, a runner that runs exactly
+these three checks could use this map. Replace the placeholder with the
+SHA-256 of the approved executable `scripts/run-checks.sh` bytes. The
+commands run from the project root inside the offline worker.
+
+```json
+{
+  "runner_sha256": "<64 hexadecimal digits>",
+  "commands": {
+    "controller": ["python3", "scripts/test_anchor_local.py"],
+    "team-tests": ["/bin/sh", "-ec", "cd ../team && python3 -m unittest discover"],
+    "lint": ["/bin/sh", "-ec", "cd ../team && shellcheck scripts/*.sh"]
+  },
+  "always": ["lint"],
+  "affected": {
+    "project/specs/": ["lint"],
+    "team/src/": ["team-tests"],
+    "team/tests/": ["team-tests"]
+  }
+}
+```
+
+Use `project/` for a standalone checkout or the companion. Use `team/`
+only for the second checkout. A trailing slash matches a directory tree.
+Other keys are exact paths. Matching rules accumulate. Map a path to
+every group that reads it. Include the review history file if its changes
+can be classified safely. Never narrow checks whose outcome depends on
+unmapped state, time, previous processes or undeclared inputs.
+
+The controller checks the previous private original, history and all
+parent diffs since the previous reviewed commits. It binds the result to
+the registered roots, installation pin, runner, map and single worker
+profile. A change to those inputs, missing evidence, an unknown path,
+or a selection that saves no work falls back to a full run. Changing
+the approved map requires a fresh baseline. Remove the map to disable
+reuse. Older reports remain valid but cannot provide this evidence.
+
+Show `verification.ran`, `reused`, `source` when present, and `reason`
+from the controller. A failed or stale check stops before dispatch.
+Restore the prerequisite and repeat the same review command. Never
+count a fallback, failed run or missing receipt as a targeted pass.
+
 ### Trusted final review and PR verification
 
 The following host requirements apply to authenticated mode.
@@ -710,8 +769,9 @@ Details: `docs/interviews.md`.
   the last task. For checker regressions, `scripts/test-check-starter.sh
   --match "Git hook"` runs cases whose section or name contains that text.
   A missing match or a failed case returns a nonzero exit code.
-- In a final review the isolated worker runs the full `scripts/run-checks.sh`
-  directly. Require a pass for the committed revisions. In an interim
+- Final reviews require passing isolated checks on the committed revisions.
+  Run the full `scripts/run-checks.sh` except for eligible
+  [local follow-ups](#targeted-local-follow-up-checks). In an interim
   review keep running it directly in the project.
 - Setup adds a smoke check for the real entry point when one exists. Otherwise
   the first feature that adds an entry point plans the check. A companion

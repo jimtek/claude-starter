@@ -24,7 +24,9 @@ For a local final request use only the independent installation's prepared
 instructions and the disposable roots. Check the supplied isolated results
 against both requested revisions. Require a fresh full review if the request
 says full. Otherwise apply Final review scope below. The local controller
-checks private originals and runs the suite. Do not require authenticated
+checks private originals and runs the required checks. Report the supplied
+verification summary, including any reused checks and their source. A
+targeted run does not change the required review scope. Do not require authenticated
 records or repeat checks on the host. Stop on missing or mismatched proof.
 Label the report local and use `local full review` or `local focused review`
 in place of the corresponding final header in the examples. Include the mode,

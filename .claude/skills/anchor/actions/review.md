@@ -77,7 +77,9 @@ revision and checks. Stop before dispatch and show the next review command.
    below. Give it only the prepared reviewer skill, trusted workflow and
    diagrams, disposable roots, feature, scope, round, heads, checked
    revisions, depth and report size. Do not share the implementation
-   conversation. The controller has run the isolated suite. Require the
+   conversation. Pass the controller's `verification` summary with the
+   isolated results. Show the checks run and reused, their source commits
+   and the reason. Reuse never narrows the requested review scope. Require the
    complete report with the labeled dated entry. Resolve any scope
    questions with the user before returning
    the exact response, entry and this request's run ID to the controller.

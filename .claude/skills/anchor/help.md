@@ -202,6 +202,10 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   consent and clean inputs. After the isolated checks, request
   `/anchor review <spec folder>` for the merged revision. Resolve other
   conflicts yourself, including all conflicts in a companion's team repo.
+- **Targeted checks.** Both brief paths allow verified local follow-ups to
+  reuse unaffected groups under an approved private map. See “Targeted local
+  follow-up checks” in docs/workflow.md. First reviews, uncertain coverage
+  and publication still run the full suite. Reviewer coverage stays unchanged.
 - **Local final reviews** are the default on new unrestricted installations.
   Setup, adoption and upgrade install the independent controller. Check
   its status for the mode and pin. The fresh reviewer sees disposable

@@ -304,17 +304,24 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
         yield active, env
 
 
-def run_checks(home, project, team, operation, *, default_branch):
+def run_checks(home, project, team, operation, *, default_branch, selection=None):
     """Start a new protected session without changing the installed verifier."""
     if operation not in ("readiness", "merge", "review", "verify"):
         raise ValueError("unsupported worker operation")
     with git_session(home, project, team, default_branch=default_branch) as (active, env):
+        if selection is not None:
+            if operation != "review":
+                raise ValueError("selection requires a local review")
+            session = Path(env["ANCHOR_SESSION"])
+            (session / "selection.json").write_text(json.dumps(selection))
         result = subprocess.run([sys.executable, "-IS", active.launcher, "--registered-roots",
                                  project, team, "--host-git", active.git_policy, "isolated-checks",
                                  operation, "--worker", active.worker], cwd=project, env=env,
                                 text=True, capture_output=True)
         if result.returncode:
             raise ValueError(f"restore isolation and retry {operation}: {result.stderr.strip()}")
+        if selection is not None and not (session / "selection-passed").is_file():
+            raise ValueError("missing isolated selection result")
         if active != installation(home, project, team):
             raise ValueError("installation changed, retry checks")
         return json.loads(result.stdout)
@@ -461,7 +468,7 @@ class LocalEvidence:
             raise ValueError("private backup changed during recovery")
         return raw
 
-    def capture(self, feature, heads, base, response, entry, *, recover=None):
+    def capture(self, feature, heads, base, response, entry, *, recover=None, verification=None):
         from pr_candidate import FINAL, SCOPE, next_round, review_entries, review_mode, split_reviews
         lines = entry.splitlines()
         header = FINAL.fullmatch(lines[0]) if lines else None
@@ -480,6 +487,8 @@ class LocalEvidence:
         key = self.key(feature, position, entry)
         record = dict(feature=feature, heads=list(heads), base=base, response=response,
                       entry=entry, position=position, round=int(header["round"]), decisions={})
+        if verification is not None:
+            record["verification"] = verification
         path = self.path(key)
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError("invalid private record, inspect before recovery")
@@ -697,6 +706,125 @@ def recover_pending(evidence, pair, heads, feature, base, recover):
     return True
 
 
+def review_map(home, project, revision):
+    """Only the private host can attest which groups the full runner covers."""
+    from pr_candidate import git
+    path = home / "review-checks.json"
+    if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o022:
+        raise ValueError("no trusted check map")
+    profile = json.loads(path.read_text())
+    commands, always, affected = profile["commands"], profile["always"], profile["affected"]
+    if not isinstance(commands, dict) or not commands or not isinstance(affected, dict):
+        raise ValueError("invalid check map")
+    for name, argv in commands.items():
+        if (not re.fullmatch(r"[a-z][a-z0-9_-]*", name) or not isinstance(argv, list) or not argv
+                or not all(isinstance(arg, str) and arg and "\0" not in arg for arg in argv)):
+            raise ValueError("invalid command")
+    for names in (always, *affected.values()):
+        if not isinstance(names, list) or not names or not set(names) <= commands.keys():
+            raise ValueError("unknown or empty check group")
+    for key in affected:
+        if (not key.startswith(("project/", "team/")) or not key.split("/", 1)[1].strip("/")
+                or any(part in ("", ".", "..") for part in key.rstrip("/").split("/"))):
+            raise ValueError("invalid input path")
+    runner = "scripts/run-checks.sh"
+    if (not git(project, "ls-tree", revision, "--", runner).startswith(b"100755 blob ")
+            or hashlib.sha256(git(project, "show", revision + ":" + runner)).hexdigest() != profile["runner_sha256"]):
+        raise ValueError("runner differs from the approved map")
+    return profile
+
+
+def changed_inputs(repo, before, after):
+    """Include deleted, renamed, reverted and merged inputs, even across a clean endpoint."""
+    from pr_candidate import git
+    if before == after:
+        return
+    git(repo, "merge-base", "--is-ancestor", before, after)
+    history = git(repo, "rev-list", "--parents", before + ".." + after).decode().splitlines()
+    if not history:
+        raise ValueError("missing history")
+    for row in history:
+        commit, *parents = row.split()
+        if not parents:
+            raise ValueError("unrelated history")
+        for parent in parents:
+            paths = git(repo, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", parent, commit, "--")
+            for path in paths.split(b"\0"):
+                if path:
+                    yield path.decode()
+
+
+def review_context(evidence, revision, pin):
+    home, project, _ = evidence.args
+    profile = review_map(home, project, revision)
+    path = home / "runtimes.json"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("no private worker profile")
+    runtimes = json.loads(path.read_text())
+    if (not isinstance(runtimes, list) or len(runtimes) != 1
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", runtimes[0]["image"])):
+        raise ValueError("require a single approved image for reuse")
+    # Include command order: a reordering can change the outcome.
+    context = digest([evidence.binding, pin, runtimes, profile, list(profile["commands"])])
+    return profile, runtimes[0], context
+
+
+def review_checks(evidence, feature, base, heads, pin, force_full):
+    """Select execution independently of Standard or Accelerated reviewer scope."""
+    import pr_candidate as verifier
+    home, project, team = evidence.args
+    result = dict(ran=["scripts/run-checks.sh"], reused=[], reason="no approved map or runtime")
+    try:
+        profile, runtime, result["context"] = review_context(evidence, heads[0], pin)
+        commands = profile["commands"]
+        number = verifier.next_round(base)
+        if force_full or number == 1:
+            result["reason"] = "recovery" if force_full else "first review"
+            return result, None
+
+        result["reason"] = "missing or changed review evidence"
+        prior = LocalEvidence(*evidence.args)
+        verifier.final_review(project, team, feature, base, prior, sources_only=True)
+        key = next(iter(prior.sources))
+        record = prior.original(key)
+        if (digest(record) != prior.sources[key] or record["round"] != number - 1
+                or record.get("verification", {}).get("context") != result["context"]):
+            return result, None
+        previous = record["heads"]
+        old_lines = verifier.split_reviews(record["base"])[1]
+        lines = verifier.split_reviews(base)[1]
+        if lines[:len(old_lines)] != old_lines:
+            return result, None
+        verifier.check_history(project, feature + "/tasks.md", previous[0], heads[0], old_lines, lines)
+        result["reason"] = "unknown input or changed control"
+        selected = set(profile["always"])
+        roots = [(project, "project", previous[0], heads[0])]
+        if project != team:
+            roots.append((team, "team", previous[1], heads[1]))
+        for repo, role, before, after in roots:
+            for path in changed_inputs(repo, before, after):
+                if (path in CONTROLS or path == "scripts/run-checks.sh"
+                        or path.startswith((".anchor/", ".githooks/", ".github/", ".claude/settings"))):
+                    return result, None
+                name = role + "/" + path
+                matches = [names for key, names in profile["affected"].items()
+                           if name == key or (key.endswith("/") and name.startswith(key))]
+                if not matches:
+                    return result, None
+                for names in matches:
+                    selected.update(names)
+        if selected == commands.keys():
+            result["reason"] = "all groups affected"
+            return result, None
+        ran = [name for name in commands if name in selected]
+        reused = [name for name in commands if name not in selected]
+        result.update(ran=ran, reused=reused, source=previous, reason="verified follow-up")
+        return result, dict(heads=heads, runtime=runtime, commands=[commands[name] for name in ran])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, subprocess.CalledProcessError):
+        # Only planning errors can widen the run. Never retry a failed selected check as a pass.
+        return result, None
+
+
 def local_review(home, project, team, feature, *, default_branch, preflight, dispatch, recover=None):
     """Only the independent host supplies the preflight and fresh reviewer adapters."""
     import pr_candidate as verifier
@@ -741,7 +869,8 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         if ready != heads:
             raise ValueError("merge or readiness check missing or changed, retry on current commits")
         checked_heads(pair, heads)
-        checks = run_checks(*args, "review", default_branch=default_branch)
+        verification, selection = review_checks(evidence, feature, base, heads, active.pin, full)
+        checks = run_checks(*args, "review", default_branch=default_branch, selection=selection)
         if checks != dict(project_commit=heads[0], code_commit=heads[1]):
             raise ValueError("isolated review inputs changed")
         data = json.loads(invoke(active, env, *pair, "snapshot", session / "copies" / "candidate"))
@@ -755,8 +884,20 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
                 scope = "focused eligible"
             except ValueError:
                 pass
+        def check_context():
+            if "context" not in verification:
+                return
+            try:
+                _, _, current = review_context(evidence, heads[0], active.pin)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+                raise ValueError("check map or runtime changed, repeat verification") from error
+            if current != verification["context"]:
+                raise ValueError("check map or runtime changed, repeat verification")
+
+        check_context()
         run_id = secrets.token_hex(24)
         reply = dispatch(dict(info, run_id=run_id, scope=scope, checks=heads.copy(),
+                              verification=json.loads(json.dumps(verification)),
                               skill=str(workflow / ".claude/skills/spec-review/SKILL.md"),
                               project=data["project"], code=data["code"]))
         if not isinstance(reply, dict) or reply.get("run_id") != run_id:
@@ -775,7 +916,9 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         if installation(*args) != active:
             raise ValueError("installed controls changed during review")
         checked_heads(pair, heads)
-        key = evidence.capture(feature, heads, base, response, entry, recover=recover)
+        check_context()
+        key = evidence.capture(feature, heads, base, response, entry, recover=recover,
+                               verification=verification)
         checked_heads(pair, heads)
         return save_response(evidence, key, heads)
 
@@ -784,7 +927,7 @@ def save_response(evidence, key, heads):
     record = evidence.original(key)
     number, path = evidence.save(key, heads)
     return dict(mode="local", round=number, path=str(path), heads=heads,
-                response=record["response"], key=key)
+                response=record["response"], key=key, verification=record.get("verification"))
 
 
 def local_coverage(pair, feature, evidence):

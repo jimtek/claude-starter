@@ -1682,6 +1682,21 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 self.assertEqual(git(project, "rev-parse", "HEAD"), before)
                 self.assertEqual(git(request["route"]["destination"], "rev-parse", "topic"), request["revision"])
 
+    def test_decision_label_format_does_not_change_private_fields(self):
+        from itertools import product
+
+        prefixes = [f"- Accepted {'f' * size} round 4 I3: " for size in (40, 64)]
+        prefixes.append("  - I3 accepted as a known limit (user): ")
+        labels = ["Reason:", "**Reason:**", "REASON :", "_Reason_:", "__Reason:__", "[Reason](guide.md):"]
+        observations = ["Export was deferred.", "Export was deferred", "保存できません。"]
+        reasons = ["The pilot closes Friday.", "Compare invoice totals.", "件数を確認してください。"]
+        for prefix, label, observation, reason in product(prefixes, labels, observations, reasons):
+            record = f"{prefix}{observation} {label} {reason}"
+            for text in (observation, reason, "Severity P2", "Review the policy"):
+                with self.subTest(record=record, text=text):
+                    copied = local.copies_private_record(Path.cwd(), "HEAD", text, set(), set(), [record])
+                    self.assertEqual(copied, text in (observation, reason))
+
     def test_decision_fields_stop_publication(self):
         # AC24. Vary the decision prefix independently of its content.
         from itertools import product

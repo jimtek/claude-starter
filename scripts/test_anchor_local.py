@@ -1549,6 +1549,68 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                                 lookup=lookup if existing else lambda route: None,
                                                 approve=lambda scope: False, submit=self.fail)
 
+    def test_public_review_instructions_in_companion_drafts(self):
+        # AC5. Published instructions are public only at the start of Reviews.
+        from test_pr_candidate import commit
+        template = Path(__file__).resolve().parents[1] / "specs/_template/tasks.md"
+        current = template.read_text().split("## Reviews\n")[1].split("\n## Later")[0].strip()
+        introductions = (
+            current,
+            "The review action appends its result here. Keep earlier review lines intact.",
+            "One line per `/anchor review`, copied from its report.",
+            "One line per `/spec-review`, copied from its report.",
+        )
+        public = [line for intro in introductions for line in intro.splitlines()]
+        self.assertEqual(len(set(public)), 6)
+        for args, request, lookup in self.existing_requests():
+            if args[1] == args[2]:
+                continue
+            project = args[1]
+            decision = "Preserve the original export order"
+
+            def task_file(number, section):
+                path = f"specs/{number:03}-export/tasks.md"
+                (project / path).parent.mkdir()
+                (project / path).write_text(f"## Reviews\n{section}\n")
+                return path
+
+            for number, intro in enumerate(introductions, 40):
+                task_file(number, f"{intro}\n\n{decision}\n## Later")
+            commit(project)
+            self.save_fixture_review(args, project / args[3] / "tasks.md")
+            for existing in (None, request):
+                for field in ("title", "body"):
+                    for line in public:
+                        with self.subTest(update=bool(existing), field=field, quotation=line):
+                            draft = dict(title="Checks", body="Passed")
+                            draft[field] = line
+                            with self.assertRaisesRegex(ValueError, "declined"):
+                                local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                    lookup=lookup if existing else lambda route: None,
+                                                    approve=lambda scope: False, submit=self.fail)
+                    with self.subTest(update=bool(existing), mixed=field):
+                        draft = dict(title="Checks", body="Passed")
+                        draft[field] = f"{public[0]} {decision}"
+                        with self.assertRaisesRegex(ValueError, "private"):
+                            local.publish_local(*args, default_branch="main", **draft, existing=existing,
+                                                lookup=self.fail, approve=self.fail, submit=self.fail)
+
+            # Test each source alone so another matching file cannot hide a missed record.
+            cases = (
+                (public[0], public[0]),
+                (current.replace(public[1], decision), public[0]),
+                (f"{decision}\n{current}", public[0]),
+                (f"{current}\n\n{current}", public[0]),
+                (decision, decision),
+            )
+            records = [(task_file(n, section), text) for n, (section, text) in enumerate(cases, 50)]
+            revision = commit(project)
+            for path, text in records:
+                with self.subTest(source=path):
+                    self.assertTrue(local.copies_private_record(project, revision, text, set(), {path}, ()))
+            pending = introductions[1]
+            self.assertTrue(local.copies_private_record(project, revision, pending, set(), set(), [pending]))
+
     def test_local_pr_update_preserves_concurrent_edits(self):
         # AC4. Decline, a stale draft or a concurrent edit must leave the remote alone.
         for args, request, lookup in self.existing_requests():

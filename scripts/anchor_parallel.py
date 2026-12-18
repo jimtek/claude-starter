@@ -702,3 +702,7 @@ def advance(store, record, team, candidate, *, default, approved):
         return pending
     finally:
         os.close(directory)
+
+
+def reconcile(store, record, team, *, continuing=False):
+    raise NotImplementedError("not implemented")

@@ -149,3 +149,15 @@ For an unchanged destination recheck the selection and inputs before a
 fresh attempt. For a landed update finish only missing progress. If the
 checkout disagrees with the ref or index, preserve it and inspect the
 differences with the developer. Never reset, repeat a merge or infer success.
+
+
+## Finish
+
+Only after confirmed writer inactivity and committed progress, call
+complete with fresh discovery inputs for the original pair. Report the
+branch, integrated revisions, checks, progress, pending tasks, retained
+paths and exact valid next commands. Revalidate permissions and prerequisites
+before offering specific integrations. Keep unselected results and never
+start newly eligible tasks automatically. On retry verify the saved history
+before reporting an existing integration. Never force removal or delete a
+branch. Report unrecognized worktrees for inspection.

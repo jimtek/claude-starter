@@ -780,7 +780,8 @@ def save_progress(store, record, project, team):
     workers = dict(state["workers"])
     owners = dict(state["owners"])
     for key, item in selected.items():
-        workers[key] = dict(item, stage="integrated", integrated_revision=revision, progress_commit=head)
+        workers[key] = dict(item, stage="integrated", integrated_revision=revision,
+                            progress_commit=head, combined=pending)
         owners.pop(key, None)
     return _save(store, record, workers=workers, owners=owners, pending=None)
 
@@ -900,5 +901,74 @@ def reconcile(store, record, team, *, continuing=False):
                 remaining=[key for key in state["selected"] if key not in done])
 
 
+def _retire_checkout(root, path, revision, branch):
+    """Remove a registered, unchanged worktree without forcing removal."""
+    path = Path(path)
+    if path.is_symlink() or path == root or path.resolve() != path:
+        return False
+    if not path.exists():
+        return True
+    if not (path / ".git").is_file() or (path / ".git").is_symlink():
+        return False
+    listing = _git(root, "worktree", "list", "--porcelain", "-z").split("\0")
+    if "worktree " + str(path) not in listing:
+        return False
+    try:
+        if (_git(path, "branch", "--show-current") != branch
+                or _git(path, "rev-parse", "HEAD") != revision
+                or _git(path, "status", "--porcelain", "--ignored", "--untracked-files=all",
+                        "--ignore-submodules=none")):
+            return False
+        _git(root, "worktree", "remove", str(path))
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
 def complete(store, record, project, team, analysis):
-    raise NotImplementedError("not implemented")
+    state = record["state"]
+    if (store.read() != record or state.get("pending")
+            or Recovery(store.path.parent, project, team).identities != record["roots"]
+            or _git(team, "branch", "--show-current") != record["binding"]["target"]):
+        raise ValueError("Reconcile outstanding updates and verify the destination first")
+    integrated, retained = {}, []
+    cleaned = set(state.get("cleaned", []))
+    tasks = approved_tasks(project)
+    for task, worker in state.get("workers", {}).items():
+        if worker["stage"] != "integrated":
+            continue
+        revision = worker["integrated_revision"]
+        for root, commit in [(team, revision), (project, worker["progress_commit"])]:
+            if (not tasks[task][0] or subprocess.run(
+                    ["git", "-C", root, "merge-base", "--is-ancestor", commit, "HEAD"]).returncode):
+                raise ValueError(f"Missing integration or progress for {task}")
+        integrated[task] = dict(revision=revision, checks=worker["combined"]["report"]["checks"],
+                                progress=worker["progress_commit"])
+        info = worker["checkout"]
+        for pair, commit, branch in [(info, worker["proof"]["revision"], info["branch"]),
+                                     (worker["combined"], revision, "")]:
+            copies = [(team, pair["code"], commit, branch)]
+            if team != project:
+                copies.append((project, pair["project"], pair["project_commit"], ""))
+            for root, path, tip, name in copies:
+                if path in cleaned or path in retained:
+                    continue
+                if store.read() != record:
+                    raise ValueError("Refresh ownership before cleanup")
+                if _retire_checkout(root, path, tip, name):
+                    cleaned.add(path)
+                else:
+                    retained.append(path)
+    if cleaned != set(state.get("cleaned", [])):
+        record = _save(store, record, cleaned=sorted(cleaned))
+    remaining = [task for task in state["selected"] if task not in integrated]
+    options = discover(project, **dict(analysis, owners={**analysis["owners"], **state["owners"]}))
+    eligible = [task for task, (done, _) in tasks.items() if not done and task not in options["blockers"]]
+    commands = options["commands"]
+    if remaining:
+        ready = choose(record, approved=set(remaining), integrated=integrated,
+                       requires={t: analysis["assessments"].get(t, {}).get("requires", [])
+                                 for t in remaining})["ready"]
+        commands = ["/anchor parallel status"] + ["/anchor parallel integrate " + t for t in ready]
+    return dict(target=record["binding"]["target"], integrated=integrated, remaining=remaining,
+                retained=retained, eligible=eligible, commands=commands)

@@ -21,6 +21,7 @@ for f in \
   docs/workflow.md docs/permissions.md docs/lessons-learned.md \
   docs/decisions/0000-template.md docs/handoff.md docs/interviews.md \
   .githooks/pre-commit tests/README.md .claude/settings.json scripts/run-checks.sh \
+  scripts/anchor_parallel.py scripts/test_parallel.py \
   scripts/anchor_local.py scripts/anchor_worker.py scripts/anchor_git.py scripts/pr_candidate.py scripts/test_anchor_local.py scripts/test_pr_candidate.py scripts/merge_check.py \
   .claude/skills/anchor/SKILL.md .claude/skills/anchor/help.md \
   .claude/skills/anchor/diagrams.md .claude/skills/anchor/adopted-repo.md \
@@ -245,6 +246,8 @@ EOF
 /.claude/settings.json
 /.githooks/**
 /scripts/check-starter.sh
+/scripts/anchor_parallel.py
+/scripts/test_parallel.py
 /scripts/anchor_local.py
 /scripts/anchor_worker.py
 /scripts/anchor_git.py

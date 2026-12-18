@@ -397,7 +397,7 @@ Reviewer coverage and test execution are separate. Standard reviews still
 cover every criterion. Accelerated reviews must still establish prior
 coverage before focusing. A verified local follow-up on either path may
 reuse checks. First reviews, recovery without a trustworthy original,
-authenticated runs, merge checks and publication verification run the full
+authenticated runs, merge checks and direct verification run the full
 suite. A missing map keeps the default behavior.
 
 **Optional host configuration.** After the owner approves the complete
@@ -449,6 +449,20 @@ Show `verification.ran`, `reused`, `source` when present, and `reason`
 from the controller. A failed or stale check stops before dispatch.
 Restore the prerequisite and repeat the same review command. Never
 count a fallback, failed run or missing receipt as a targeted pass.
+
+**Approved local publication.** Require the original review, decisions
+and coverage chain. Missing review authority requires a fresh full review.
+Check every intervening parent. Only approved project bookkeeping may
+differ from the reviewed inputs. Keep the companion's team commit fixed.
+
+For an explicitly approved creation or update, trace targeted selections
+back to a full isolated run. Match the private originals, registered roots,
+feature, revisions, runner, ordered map, installation pin and runtime.
+Reuse every group, including mandatory checks, only with complete proof.
+Otherwise run the full suite in isolation. Stop on a failed check or
+revision mismatch. Before push, recheck the bound evidence, inputs, PR
+and destination after hooks. A change requires fresh approval. Keep this
+proof private. Direct `verify_local` always runs the full suite.
 
 ### Trusted final review and PR verification
 
@@ -676,13 +690,15 @@ location. Run `/anchor open-pr` to verify complete final coverage — a clean
 `full review` (or older `all tasks` entry), or an Accelerated `focused review`
 chain linked back to a full base across every applicable repo — with zero
 open blockers, explicit individual decisions for any non-blocking Important
-findings, and passing `scripts/run-checks.sh` on the exact candidate. Push and
-PR creation require approval; publication consent never waives a finding. You
+findings, and complete check coverage for the candidate. Run the full suite
+unless [verified local reuse](#targeted-local-follow-up-checks) applies.
+Push and PR creation require approval. Publication consent never waives a finding. You
 merge. Run `/anchor retro` after the merge. The initial setup PR uses its own
 process.
 
 A local lesson or unrelated team edit can stay in its original checkout.
-Follow “Trusted final review and PR verification” for both actions.
+Follow “Local final reviews” in local mode and “Trusted final review and
+PR verification” in authenticated mode.
 Run checks in disposable snapshots inside the worker. Any unreviewed change to
 code, requirements, tests, configuration or prior review evidence blocks
 verification and requires another final review (or exact retry steps on a check

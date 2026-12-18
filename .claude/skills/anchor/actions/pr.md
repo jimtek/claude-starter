@@ -54,13 +54,18 @@ The trusted application supplies three callbacks.
   After a refusal inspect the reported state and rerun `/anchor pr` with
   fresh approval. Confirm CI for the returned revision as in step 6 below.
 
-The controller runs `verify_local` after approved
-bookkeeping. It requires the original private response and decisions, the
-same-mode coverage chain and all intervening parent comparisons. It runs
-the full suite in isolation and rechecks the inputs. Match both reported
-revisions. If evidence is unavailable, keep the existing history and run
-a fresh full review. Never switch modes or substitute local diagnostics.
-Verification alone grants no publication approval.
+Require the private original, decisions and same-mode review chain.
+If review authority is missing, preserve the history and request a fresh
+full review. Never switch modes or substitute local diagnostics.
+
+After approved bookkeeping, the controller checks every intervening
+parent and both revisions. For this approved publication only, it can
+reuse all proven checks, including mandatory groups. See “Targeted local
+follow-up checks” in the installed workflow. Uncertain check coverage
+requires a full isolated run. Direct `verify_local` still runs in full.
+Stop on failure or a changed input. The controller rechecks the proof
+and destination after hooks before it permits a push. Verification alone
+grants no publication approval.
 
 ## Authenticated publication
 

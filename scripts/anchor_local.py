@@ -769,7 +769,7 @@ def review_context(evidence, revision, pin):
     return profile, runtimes[0], context
 
 
-def review_checks(evidence, feature, base, heads, pin, force_full):
+def review_checks(evidence, feature, base, heads, pin, force_full, *, sources=None):
     """Select execution independently of Standard or Accelerated reviewer scope."""
     import pr_candidate as verifier
     home, project, team = evidence.args
@@ -818,6 +818,8 @@ def review_checks(evidence, feature, base, heads, pin, force_full):
             return result, None
         ran = [name for name in commands if name in selected]
         reused = [name for name in commands if name not in selected]
+        if sources is not None:
+            sources.update(prior.sources)
         result.update(ran=ran, reused=reused, source=previous, reason="verified follow-up")
         return result, dict(heads=heads, runtime=runtime, commands=[commands[name] for name in ran])
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, subprocess.CalledProcessError):
@@ -939,6 +941,47 @@ def local_coverage(pair, feature, evidence):
         verifier.check_delta(pair[1], reviewed, target=heads[1])
     verifier.check_delta(pair[0], companion or reviewed, feature, additions, target=heads[0])
     return heads
+
+
+def publication_proof(evidence, feature, revision, pin, sources):
+    """Replay targeted selections back to a full run. Only check proof is optional."""
+    import pr_candidate as verifier
+    _, project, _ = evidence.args
+    try:
+        _, _, context = review_context(evidence, revision, pin)
+        # final_review checks the latest original first, even for focused reviews.
+        key = next(iter(sources))
+        chain = sources.copy()
+        while True:
+            record = evidence.original(key)
+            proof = record["verification"]
+            heads = record["heads"]
+            header = verifier.FINAL.fullmatch(record["entry"].splitlines()[0])
+            if (not header or digest(record) != chain[key] or record["feature"] != feature
+                    or heads != [header[4] or header[3], header[3]]
+                    or record["round"] != int(header["round"]) or proof["context"] != context
+                    or record["round"] != verifier.next_round(record["base"])
+                    or record["base"].encode() != verifier.git(project, "show", f"{heads[0]}:{feature}/tasks.md")):
+                return None
+            if (proof["ran"] == ["scripts/run-checks.sh"] and proof["reused"] == []
+                    and "source" not in proof and isinstance(proof["reason"], str) and proof["reason"]):
+                sources.update(chain)
+                return context
+
+            # A full reviewer can still have reused checks from an older review.
+            # Bind those private originals to the same write as the review chain.
+            prior = {}
+            expected, selection = review_checks(evidence, feature, record["base"], heads, pin,
+                                                False, sources=prior)
+            if selection is None or proof != expected:
+                return None
+            if any(chain.get(name, value) != value for name, value in prior.items()):
+                return None
+            key = next(iter(prior))
+            chain.update(prior)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, StopIteration,
+            subprocess.CalledProcessError):
+        return None
 
 
 def verify_local(home, project, team, feature, *, default_branch):
@@ -1259,6 +1302,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             return found["title"] == title and found["body"] == body
 
         publication = dict(branches=names, policy=evidence.binding, sources=evidence.sources.copy())
+        context = publication_proof(evidence, feature, heads[0], active.pin, publication["sources"])
         remote_ref = "refs/heads/" + names[1]
         baseline = remote()
         prior = current()
@@ -1283,6 +1327,13 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             if any(digest(evidence.original(key)) != value for key, value in publication["sources"].items()):
                 raise ValueError("original evidence changed, request fresh approval")
             checked_heads(pair, expected, relative if pending else None)
+            if context is not None:
+                try:
+                    _, _, current_context = review_context(evidence, expected[0], active.pin)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
+                    raise ValueError("check map or runtime changed, request fresh approval") from error
+                if current_context != context:
+                    raise ValueError("check map or runtime changed, request fresh approval")
 
         def write(repo, branch, argv, **extra):
             grant = dict(repository=str(repo), argv=argv, heads=heads, branch=branch,
@@ -1303,6 +1354,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
                             raise ValueError("PR changed, request fresh approval")
                     except (TimeoutError, subprocess.TimeoutExpired) as error:
                         raise ValueError("PR lookup timed out, request fresh approval") from error
+                    recheck(heads, baseline)
                     push.communicate(b"push\n")
                     if push.returncode:
                         raise subprocess.CalledProcessError(push.returncode, cmd)
@@ -1315,8 +1367,12 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
                              path=relative, content=hashlib.sha256(data).hexdigest())
             heads = [revision, revision if project == team else heads[1]]
             pending = False
-        verified = verify_local(*args, feature, default_branch=default_branch)
-        if [verified["project_commit"], verified["code_commit"]] != heads:
+        if context is None:
+            verified = verify_local(*args, feature, default_branch=default_branch)
+            checked = [verified["project_commit"], verified["code_commit"]]
+        else:
+            checked = local_coverage(pair, feature, evidence)
+        if checked != heads:
             raise ValueError("verified revisions changed, request fresh approval")
         revision = heads[1]
         if current() != prior:

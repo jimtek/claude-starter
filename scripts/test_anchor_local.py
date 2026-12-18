@@ -2367,6 +2367,91 @@ if q.get("argv", [None])[0] == "push":
                 self.assertFalse(marker.exists())
                 self.assertFalse(git(remote, "branch", "--list"))
 
+    def test_followup_requires_complete_check_proof(self):
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+
+        for args, tasks, _, heads in self.mapped_reviews():
+            home, project, team, feature = args
+            store = local.LocalEvidence(home, project, team)
+
+            def review(dispatch):
+                return local.local_review(*args, default_branch="main",
+                                          preflight=lambda request: request["heads"], dispatch=dispatch)
+
+            def passed(*params, **options):
+                a, b = heads()
+                return dict(project_commit=a, code_commit=b)
+
+            def advance(text):
+                commit(project)
+                (team / "app").write_text(text)
+                commit(team)
+
+            with patch.object(local, "run_checks", side_effect=passed) as worker:
+                first = review(self.reply)
+                advance("second")
+                second = review(self.reply)
+                self.assertIn("local full review", second["response"])
+                self.assertEqual(second["verification"]["reused"], ["controller"])
+                advance("third")
+                before = tasks.read_bytes()
+                baseline = store.path(first["key"])
+                saved = baseline.read_bytes()
+
+                def expect_full(request):
+                    self.assertIsNone(worker.call_args.kwargs["selection"])
+                    proof = request["verification"]
+                    self.assertEqual(proof["ran"], ["scripts/run-checks.sh"])
+                    self.assertEqual(proof["reused"], [])
+                    self.assertNotIn("source", proof)
+                    self.assertTrue(proof["reason"])
+                    self.assertNotEqual(proof["reason"], "verified follow-up")
+                    raise ValueError("observed full run")
+
+                for report, change in ((first, None), (first, dict(ran=["app"])),
+                                       (second, dict(reused=[])), (second, dict(source=second["heads"]))):
+                    key = report["key"]
+                    path = store.path(key)
+                    original = path.read_bytes()
+                    record = store.original(key)
+                    if change is None:
+                        path.unlink()
+                    else:
+                        record["verification"].update(change)
+                        store.persist(key, record, original)
+                    with self.subTest(companion=project != team, change=change):
+                        with self.assertRaisesRegex(ValueError, "observed full run"):
+                            review(expect_full)
+                    path.write_bytes(original)
+
+                def withdraw(*params, **options):
+                    self.assertIsNotNone(options["selection"])
+                    baseline.unlink()
+                    return passed()
+
+                for effect in (withdraw, ValueError("worker failed"), lambda *a, **kw: {}):
+                    worker.side_effect = effect
+                    with self.subTest(companion=project != team, effect=effect):
+                        with self.assertRaises(ValueError):
+                            review(lambda request: self.fail("dispatch without verified checks"))
+                        self.assertEqual(tasks.read_bytes(), before)
+                    baseline.write_bytes(saved)
+
+                def observe(request):
+                    proof = request["verification"]
+                    self.assertEqual(proof["ran"], ["app", "lint"])
+                    self.assertEqual(proof["reused"], ["controller"])
+                    self.assertEqual(proof["source"], second["heads"])
+                    self.assertEqual(worker.call_args.kwargs["selection"]["commands"],
+                                     [["echo", "app"], ["echo", "lint"]])
+                    return self.reply(request)
+
+                worker.side_effect = passed
+                third = review(observe)
+                self.assertEqual(third["round"], 3)
+                self.assertEqual(store.original(third["key"])["verification"]["source"], second["heads"])
+
     def test_followup_selection_and_recovery(self):
         # A standard review stays full in scope even when its checks are targeted.
         from test_pr_candidate import commit

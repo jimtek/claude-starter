@@ -80,6 +80,7 @@ GROUPS = [
     ],
     [
         "test_public_review_instructions_in_companion_drafts",
+        "test_followup_requires_complete_check_proof",
         "test_companion_numbered_headings_stop_before_pr_lookup",
         "test_formatted_references_and_older_companion_revisions",
         "test_damaged_focused_capture_requires_full_review",

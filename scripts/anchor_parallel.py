@@ -287,3 +287,15 @@ def verify_checkout(checkout, cwd, revision, protected):
             or subprocess.run(["git", "-C", code, "merge-base", "--is-ancestor",
                                checkout["base"], revision]).returncode):
         raise ValueError(detail)
+
+
+def start_batch(store, project, binding, request, ids, capabilities, **analysis):
+    raise NotImplementedError("not implemented")
+
+
+def stage_launch(store, record, task, checkout, protected):
+    raise NotImplementedError("not implemented")
+
+
+def confirm_launch(store, record, task, worker):
+    raise NotImplementedError("not implemented")

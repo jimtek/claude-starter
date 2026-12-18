@@ -51,6 +51,8 @@
       "Edit(/scripts/check-risk.sh)",
       "Edit(/scripts/test_risk.py)",
       "Edit(/scripts/check-starter.sh)",
+      "Edit(/scripts/anchor_parallel.py)",
+      "Edit(/scripts/test_parallel.py)",
       "Edit(/scripts/anchor_local.py)",
       "Edit(/scripts/anchor_worker.py)",
       "Edit(/scripts/anchor_git.py)",

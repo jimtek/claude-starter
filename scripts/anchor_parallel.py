@@ -329,6 +329,10 @@ def confirm_launch(store, record, task, worker):
                  owners={**state["owners"], task: worker})
 
 
+def recover_launch(store, record, request, pending, *, outcome, worker=None, protected=False, available=0):
+    raise NotImplementedError("Launch recovery is not implemented")
+
+
 def _check_results(checks, revision):
     if not checks or any(
             not c.get("command") or c.get("revision") != revision or c.get("status") != 0

@@ -453,5 +453,55 @@ class CheckoutTests(BatchFixture):
         self.assertEqual((actual / "local").read_text(), "keep")
 
 
+class DispatchTests(BatchFixture):
+    def start(self, **capabilities):
+        from anchor_parallel import start_batch
+        required = dict(isolated=True, communication=True, ownership=True, protected=True)
+        return start_batch(self.store, self.repo, self.binding, "start", (),
+                           dict(required, **capabilities), **self.analysis)
+
+    def stage(self, record, task):
+        from anchor_parallel import prepare_checkout, stage_launch
+        info = prepare_checkout(self.store, record, task, self.repo, self.repo, self.root / task)
+        return stage_launch(self.store, record, task, info, True)
+
+    def test_missing_capability_offers_sequential_command_before_reservation(self):
+        for name in ("isolated", "communication", "ownership", "protected"):
+            with self.assertRaisesRegex(ValueError, "/anchor build T8"):
+                self.start(**{name: False})
+            self.assertIsNone(self.store.read())
+
+    def test_three_workers_overlap_and_replayed_start_never_adds_a_worker(self):
+        from anchor_parallel import confirm_launch
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        gate = Barrier(3, timeout=15)
+        record = self.start()
+        futures = []
+        with ThreadPoolExecutor(3) as pool:
+            for task in ("T2", "T3", "T8"):
+                pending = self.stage(record, task)
+                self.assertEqual(self.store.read()["state"]["pending"]["task"], task)
+                futures.append(pool.submit(gate.wait))
+                record = confirm_launch(self.store, pending, task, "host-" + task)
+            self.assertEqual(sorted(f.result() for f in futures), [0, 1, 2])
+        self.assertEqual(self.start(), record)
+        self.assertEqual(set(record["state"]["workers"]), {"T2", "T3", "T8"})
+
+    def test_failed_second_launch_holds_dispatch_and_preserves_first_edits(self):
+        from anchor_parallel import confirm_launch, stage_launch
+        one = confirm_launch(self.store, self.stage(self.start(), "T2"), "T2", "worker")
+        path = Path(one["state"]["workers"]["T2"]["checkout"]["code"]) / "edit"
+        path.write_text("keep")
+        two = self.stage(one, "T3")
+        held = confirm_launch(self.store, two, "T3", None)
+        self.assertTrue(held["state"]["hold"])
+        self.assertEqual(self.start(), held)
+        with self.assertRaises(ValueError):
+            stage_launch(self.store, held, "T8", {}, True)
+        self.assertEqual(path.read_text(), "keep")
+        self.assertEqual(held["state"]["owners"]["T2"], "worker")
+
+
 if __name__ == "__main__":
     unittest.main()

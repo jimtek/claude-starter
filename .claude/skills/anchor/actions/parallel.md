@@ -76,3 +76,19 @@ with owner developer. Without confirmed inactivity keep the transfer pending.
 On named resume confirm the developer has stopped before handing the same
 worktree to a fresh worker. Use a new owner ID. Inspect manual edits and
 repeat affected approvals and checks. Reject stale replies.
+
+
+## Stop and resume
+
+Stop new assignments in scope immediately. Ask the host to stop writing.
+Call stop for one task or the batch. Pass only confirmed inactive task IDs.
+Distinguish stopped workers from workers completing a safe step. Keep
+edits, worktrees, questions, decisions and evidence. Hold integration.
+
+In any conversation inspect the original record, host and Git first.
+Verify ownership, current requirements, binding, proofs and actual paths.
+Resolve pending operations before resuming. Restore the original mode.
+Report differences and recheck stale work before continuing. Pass fresh
+owner IDs to resume only for confirmed inactive workers that need them.
+Keep pending questions paused. For a manual takeover use transfer. Never
+repeat a dispatch on a lost reply. Return to the existing owner if active.

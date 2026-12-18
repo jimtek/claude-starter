@@ -463,8 +463,56 @@ def transfer(store, record, task, owner, *, inactive):
 
 
 def stop(store, record, task=None, *, inactive):
-    raise NotImplementedError("not implemented")
+    state = record["state"]
+    workers = dict(state.get("workers", {}))
+    stopped = set(state.get("paused", ()))
+    for key in state["selected"] if task is None else [task]:
+        if key not in state["selected"]:
+            raise ValueError("Task outside this batch")
+        item = workers.get(key)
+        if item and item["stage"] == "integrated":
+            continue
+        stopped.add(key)
+        if item:
+            workers[key] = dict(item, before_stop=item.get("before_stop", item["stage"]),
+                                stage="stopped" if key in inactive else "stopping")
+    return _save(store, record, workers=workers, paused=sorted(stopped),
+                 stopped=task is None or state.get("stopped", False), hold="Stopped work")
 
 
 def resume(store, record, binding, owners, task=None, *, verified):
-    raise NotImplementedError("not implemented")
+    state = record["state"]
+    if (not verified or binding != record["binding"] or store.read() != record
+            or state.get("pending") or (task and task not in state["selected"])):
+        raise ValueError("Reconcile ownership, pending operations and current inputs first")
+    paused = set(state.get("paused", ()))
+    targets = paused if task is None else paused.intersection([task])
+    if not targets:
+        return record
+    workers = dict(state.get("workers", {}))
+    current = dict(state["owners"])
+    for key in targets:
+        if key not in workers:
+            continue
+        item = dict(workers[key])
+        if item["stage"] != "stopped":
+            raise ValueError(f"Confirm inactivity of {key}")
+        info = item["checkout"]
+        root = Path(info["code"])
+        if not root.is_dir():
+            raise ValueError(f"Missing worktree for {key}: {root}")
+        revision = _git(root, "rev-parse", "HEAD")
+        verify_checkout(info, root, revision, verified)
+        stage = item.pop("before_stop")
+        if stage == "ready" and (item["proof"]["revision"] != revision
+                                 or _git(root, "status", "--porcelain")):
+            raise ValueError(f"Stale proof for {key}. Recheck the worker result.")
+        if stage in ("running", "waiting"):
+            if not owners.get(key) or owners[key] in current.values():
+                raise ValueError(f"Confirm a fresh owner for {key}")
+            current[key] = owners[key]
+        workers[key] = dict(item, stage=stage)
+    remaining = paused - targets
+    return _save(store, record, workers=workers, owners=current, paused=sorted(remaining),
+                 stopped=bool(remaining and state.get("stopped")),
+                 hold="Stopped work" if remaining else None)

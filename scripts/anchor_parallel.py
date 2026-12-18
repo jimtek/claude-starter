@@ -1,5 +1,6 @@
 """Coordinate approved tasks, their private records and local integration."""
 
+from contextlib import contextmanager, nullcontext
 from itertools import combinations
 from pathlib import Path
 import re
@@ -130,9 +131,10 @@ class Recovery:
 
     def __init__(self, home, project, team):
         home = Path(home)
+        self.project = Path(project).resolve(strict=True)
+        self.team = Path(team).resolve(strict=True)
         self.identities = []
-        for root in (project, team):
-            root = Path(root).resolve(strict=True)
+        for root in (self.project, self.team):
             def locate(flag):
                 result = subprocess.check_output(
                     ["git", "-C", root, "rev-parse", "--path-format=absolute", flag], text=True)
@@ -622,7 +624,8 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
         raise ValueError("Combined inputs changed or wrong project revision")
     return dict(base=base, revision=revision, project_commit=project_commit,
                 selected=selected, report=report, code=str(code), project=str(pair),
-                target=binding["target"], source=record["checksum"])
+                target=binding["target"], source=record["checksum"],
+                live_roots=[str(project.resolve()), str(team.resolve())])
 
 
 def _progress_files(original, current, selected, feature):
@@ -852,20 +855,83 @@ def _guard_target(team, target, base, revision):
             raise ValueError(f"Local directory blocks integration: {path}")
 
 
-def _fast_forward(team, target, base, revision):
-    """Have Git lock the expected ref before touching the checked-out tree."""
-    with subprocess.Popen(["git", "-C", team, "update-ref", "--stdin"],
+@contextmanager
+def _prepared_ref(root, command, refusal):
+    """Keep Git's ref lock until the caller commits or leaves the block."""
+    with subprocess.Popen(["git", "-C", root, "update-ref", "--stdin"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as txn:
-        txn.stdin.write(f"start\nupdate refs/heads/{target} {revision} {base}\nprepare\n")
+        txn.stdin.write(f"start\n{command}\nprepare\n")
         txn.stdin.flush()
         if txn.stdout.readline() != "start: ok\n" or txn.stdout.readline() != "prepare: ok\n":
-            raise ValueError("Git refused the expected branch update")
+            raise ValueError(refusal)
         try:
-            _guard_target(team, target, base, revision)
-            _git(team, "read-tree", "-m", "-u", base, revision)
-        except Exception:
-            txn.communicate("abort\n")
-            raise
+            yield txn
+        finally:
+            if txn.poll() is None:
+                txn.communicate("abort\n")
+
+
+def _approval_scope(name, text, selected):
+    """Exclude independent progress and task sequences from the approval check."""
+    header = text.partition("\n## ")[0]
+    approvals = re.findall(r"^Approval: (.*)$", header, re.M)
+    if approvals and (len(approvals) != 1 or not re.fullmatch(r"user|rule .+", approvals[0])):
+        raise ValueError(f"Recheck approval in {name}")
+    if name == "plan.md":
+        return text.partition("\n## Task sequences")[0].rstrip()
+    if name == "tasks.md":
+        sections = text.split("\n## ")[1:]
+        return [header] + [section.rstrip() for section in sections if section.partition(":")[0] in selected]
+    return text
+
+
+def _check_companion(store, record, candidate):
+    """Verify the live inputs after Git has prepared the team update."""
+    from pr_candidate import team_repo
+
+    project = store.project
+    tested = candidate["project_commit"]
+    if (_git(project, "branch", "--show-current") != "main"
+            or _git(project, "rev-parse", "HEAD") != tested or team_repo(project) != store.team
+            or Recovery(store.path.parent, project, store.team).identities != record["roots"]):
+        raise ValueError("Live companion branch, revision or repository pair changed")
+
+    feature = record["binding"]["feature"]
+    current = (project / "CLAUDE.md").read_text().partition("## Current work\n")[2].partition("\n## ")[0]
+    if f"- Spec: {feature}" not in current.splitlines():
+        raise ValueError("Active companion feature changed")
+    tasks = approved_tasks(project)
+    selected = candidate["selected"]
+    if not selected or any(task not in tasks or tasks[task][0] for task in selected):
+        raise ValueError("Recheck the current task selection")
+
+    # Compare actual files even when Git flags hide edits. Allow independent
+    # progress in other task sections and in the sequence history.
+    for name in ("spec.md", "plan.md", "tasks.md"):
+        path = feature + "/" + name
+        expected = _git(project, "show", tested + ":" + path)
+        actual = (project / path).read_text().strip()
+        if _approval_scope(name, actual, selected) != _approval_scope(name, expected, selected):
+            raise ValueError(f"Companion requirements or approvals changed in {path}")
+    if _git(project, "diff", "--cached", "--name-only", tested, "--", feature, "CLAUDE.md"):
+        raise ValueError("Recheck staged companion inputs before integration")
+    ready = choose(record, approved=set(selected))["ready"]
+    if not set(selected).issubset(ready):
+        raise ValueError("Selected worker inputs changed. Repeat the affected checks")
+    for task in selected:
+        checkout = record["state"]["workers"][task]["checkout"]
+        if _git(checkout["project"], "--no-optional-locks", "status", "--porcelain",
+                "--ignore-submodules=none"):
+            raise ValueError(f"Companion inputs changed for {task}")
+
+
+def _fast_forward(team, target, base, revision, recheck):
+    """Have Git lock the expected ref before touching the checked-out tree."""
+    command = f"update refs/heads/{target} {revision} {base}"
+    with _prepared_ref(team, command, "Git refused the expected branch update") as txn:
+        _guard_target(team, target, base, revision)
+        recheck()
+        _git(team, "read-tree", "-m", "-u", base, revision)
         result, _ = txn.communicate("commit\n")
         if txn.returncode or result != "commit: ok\n":
             raise ValueError("Check the actual branch, index and files before retrying")
@@ -873,12 +939,18 @@ def _fast_forward(team, target, base, revision):
 
 def advance(store, record, team, candidate, *, default, approved):
     import fcntl
+    team = Path(team).resolve(strict=True)
+    if team != store.team or candidate.get("live_roots") != [str(store.project), str(team)]:
+        raise ValueError("Recombine and check the candidate in the original live roots")
     target = candidate["target"]
     base, revision = candidate["base"], candidate["revision"]
     if (approved is not True or not default or target == default or target != record["binding"]["target"]
             or record["state"].get("pending") or candidate["source"] != record["checksum"]
-            or not all(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", x) for x in (base, revision))):
+            or not all(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", x)
+                       for x in (base, revision, candidate["project_commit"]))):
         raise ValueError("Verify destination, authorization and current selection")
+    if candidate["report"].get("project_commit") != candidate["project_commit"]:
+        raise ValueError("Combined proof belongs to a different project revision")
     _check_results(candidate["report"]["checks"], revision)
     common = Path(_git(team, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
     if ([common.st_dev, common.st_ino] != record["roots"][1]
@@ -894,8 +966,22 @@ def advance(store, record, team, candidate, *, default, approved):
         if store.read() != pending:
             raise ValueError("Stop or record change before integration")
         _guard_target(team, target, base, revision)
-        if base != revision:
-            _fast_forward(team, target, base, revision)
+        guard = nullcontext()
+        if store.project != team:
+            guard = _prepared_ref(store.project, "verify refs/heads/main " + candidate["project_commit"],
+                                  "Cannot hold companion main at the tested revision. Recheck approvals")
+
+        def recheck():
+            if store.project != team:
+                _check_companion(store, record, candidate)
+            if store.read() != pending:
+                raise ValueError("Refresh ownership before integration")
+
+        with guard:
+            if base == revision:
+                recheck()
+            else:
+                _fast_forward(team, target, base, revision, recheck)
         if (_git(team, "rev-parse", "HEAD") != revision or
                 _git(team, "write-tree") != _git(team, "rev-parse", revision + "^{tree}")):
             raise ValueError("Reconcile the branch and index before retrying")

@@ -190,6 +190,14 @@ selected worker tips, approvals and original target. Check the real default
 branch. Never use a supplied replacement revision. Pass approved only after
 all required checks and confirmations. Keep the Git protections enabled.
 
+For automatic and explicit integration, use the recovery store opened on
+the original live roots. Recombine older candidates that lack those roots.
+Advance holds companion main at the tested revision through the team
+update. It rechecks live approvals, requirements and selected workers
+before synchronizing the team checkout. On refusal, report the changed
+input and preserve the results. Reconcile any pending update before
+rechecking approvals and running fresh combined checks.
+
 After a stop or lost reply, call reconcile with the latest saved record.
 Show the actual revision, landed tasks and remaining work. During a stop
 make no further changes. On authorized continuation use continuing=True.

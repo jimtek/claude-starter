@@ -898,3 +898,7 @@ def reconcile(store, record, team, *, continuing=False):
             or landed and key in pending["selected"]]
     return dict(record=record, revision=actual, landed=done,
                 remaining=[key for key in state["selected"] if key not in done])
+
+
+def complete(store, record, project, team, analysis):
+    raise NotImplementedError("not implemented")

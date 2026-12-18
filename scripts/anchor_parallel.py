@@ -460,3 +460,11 @@ def transfer(store, record, task, owner, *, inactive):
         updated["previous_proof"] = updated.pop("proof")
     return _save(store, record, workers={**state["workers"], task: updated},
                  owners={**state["owners"], task: owner})
+
+
+def stop(store, record, task=None, *, inactive):
+    raise NotImplementedError("not implemented")
+
+
+def resume(store, record, binding, owners, task=None, *, verified):
+    raise NotImplementedError("not implemented")

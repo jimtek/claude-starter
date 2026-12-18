@@ -289,13 +289,39 @@ def verify_checkout(checkout, cwd, revision, protected):
         raise ValueError(detail)
 
 
+def _save(store, record, **changes):
+    return store.save(record, record["binding"], dict(record["state"], **changes))
+
+
 def start_batch(store, project, binding, request, ids, capabilities, **analysis):
-    raise NotImplementedError("not implemented")
+    required = ("isolated", "communication", "ownership", "protected")
+    missing = [key for key in required if capabilities.get(key) is not True]
+    if missing:
+        fallback = discover(project, **dict(analysis, available=0))
+        raise ValueError(f"Missing {missing}. Sequential options: {fallback['commands']}")
+    return reserve(store, project, binding, request, ids, **analysis)
 
 
 def stage_launch(store, record, task, checkout, protected):
-    raise NotImplementedError("not implemented")
+    state = record["state"]
+    if (state.get("hold") or state.get("pending") or task not in state["owners"]
+            or task in state.get("workers", {}) or state["intent"]["direct"]):
+        raise ValueError("Inspect current ownership and pending operations")
+    expected = record["binding"]["code_commit"]
+    if checkout["roots"] != record["roots"] or checkout["base"] != expected:
+        raise ValueError("Wrong worker base or repository")
+    verify_checkout(checkout, checkout["code"], expected, protected)
+    return _save(store, record, pending=dict(operation="launch", task=task, checkout=checkout))
 
 
 def confirm_launch(store, record, task, worker):
-    raise NotImplementedError("not implemented")
+    state = record["state"]
+    pending = state.get("pending") or {}
+    if pending.get("operation") != "launch" or pending["task"] != task:
+        raise ValueError("No matching pending launch")
+    if not worker or worker in state["owners"].values():
+        return _save(store, record, hold=f"Verify host ownership of {task}")
+    workers = dict(state.get("workers", {}))
+    workers[task] = dict(checkout=pending["checkout"], stage="running")
+    return _save(store, record, workers=workers, pending=None, hold=None,
+                 owners={**state["owners"], task: worker})

@@ -559,8 +559,8 @@ class LaunchRecoveryTests(RunningFixture):
             if task == "T2":
                 worker = self.assign(record["state"]["pending"])
                 record = confirm_launch(self.store, record, task, worker)
-                self.edit = Path(checkout["code"]) / "T2.txt"
-                self.edit.write_text("T2")
+                self.edit = Path(checkout["code"]) / "test_T2"
+                self.edit.write_text("test")
         self.pending = record["state"]["pending"]
         self.second = Path(checkout["code"])
         self.branches = git(self.team, "branch", "--list")
@@ -585,7 +585,7 @@ class LaunchRecoveryTests(RunningFixture):
         self.assertIsNone(record["state"]["pending"])
         self.assertFalse(record["state"].get("hold"))
         self.assertEqual(record["state"]["workers"]["T3"]["checkout"], self.pending["checkout"])
-        self.assertEqual(self.edit.read_text(), "T2")
+        self.assertEqual(self.edit.read_text(), "test")
         proof = self.proof(record, "T2", "T2.txt")
         done = collect(self.store, record, "T2", "host-T2", proof, approved=True)
         self.assertEqual(done["state"]["workers"]["T2"]["stage"], "ready")
@@ -643,11 +643,11 @@ class LaunchRecoveryTests(RunningFixture):
 
     def test_ac5_refuse_changed_checkout_and_preserve_unrelated_hold(self):
         self.failed_second_launch(True)
-        git(self.second, "switch", "-qc", "other")
+        git(self.second, "switch", "-q", "--detach", "HEAD")
         with self.assertRaises(ValueError):
             self.recover("absent", available=1, protected=True)
         self.assertEqual(self.store.read(), self.held)
-        self.assertEqual(self.edit.read_text(), "T2")
+        self.assertEqual(self.edit.read_text(), "test")
         self.assertEqual(self.assignments, ["T2"])
         git(self.second, "switch", "-q", self.pending["checkout"]["branch"])
         held = self.store.save(self.held, self.binding, dict(self.held["state"], hold="Review scope"))

@@ -726,5 +726,58 @@ class IntegrationSelectionTests(ReadyFixture):
         self.assertEqual(choose(record, ["T8"], approved={"T8"}, requires={"T8":["T3"]})["selected"], ["T8"])
 
 
+class CandidateFixture(ReadyFixture):
+    def combine(self, r, ids=("T3","T8"), folder="combined", check=None):
+        from anchor_parallel import combine
+        return combine(r, self.repo, self.repo, self.root / folder, ids,
+                       check or self.passing_checks, approved=set(ids), requires={}, integrated=())
+
+    def passing_checks(self, project, code, revision, tasks):
+        self.assertEqual(git(code, "rev-parse", "HEAD"), revision)
+        self.assertEqual(project, code)
+        for task in tasks:
+            self.assertTrue((Path(code) / (task + ".txt")).exists())
+        return dict(project_commit=revision, checks=[
+            dict(command="check callers", revision=revision, count=2, status=0)])
+
+
+class CombinedRevisionTests(CandidateFixture):
+    def test_failed_or_mismatched_combined_checks_hold_the_destination_and_allow_retry(self):
+        record = self.ready()
+        base = git(self.repo, "rev-parse", "HEAD")
+        for field in ("status","revision","project_commit"):
+            def fail(project, code, revision, tasks):
+                report = self.passing_checks(project, code, revision, tasks)
+                if field == "project_commit":
+                    report[field] = base
+                else:
+                    report["checks"][0][field] = 1 if field == "status" else base
+                return report
+            with self.assertRaises(ValueError):
+                self.combine(record, folder=field, check=fail)
+            self.assertEqual(git(self.repo,"rev-parse","HEAD"), base)
+            self.assertEqual(self.store.read(), record)
+        candidate = self.combine(record)
+        for worker in record["state"]["workers"].values():
+            git(self.repo, "merge-base", "--is-ancestor", worker["proof"]["test"], candidate["revision"])
+
+    def test_conflict_keeps_worker_results_and_target(self):
+        record = self.ready(changes={"T3":"same","T8":"same"})
+        with self.assertRaisesRegex(ValueError, "T8"):
+            self.combine(record)
+        self.assertEqual(git(self.repo,"rev-parse","HEAD"), self.binding["code_commit"])
+        self.assertEqual(git(self.repo,"status","--porcelain"), "")
+        self.assertEqual(self.store.read(), record)
+
+    def test_later_selection_includes_an_earlier_manual_update(self):
+        record = self.ready()
+        first = self.combine(record, ["T3"])
+        git(self.repo, "merge", "--ff-only", first["revision"])
+        later = self.combine(record, ["T8"], "later")
+        self.assertEqual(later["base"], first["revision"])
+        git(self.repo, "merge-base", "--is-ancestor", first["revision"], later["revision"])
+        self.assertEqual(git(self.repo,"show",later["revision"]+":T8.txt"),"T8")
+
+
 if __name__ == "__main__":
     unittest.main()

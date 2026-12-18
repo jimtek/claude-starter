@@ -1019,6 +1019,109 @@ class EvidenceStatusTests(WorkflowFixture):
         self.exercise(True)
 
 
+class IntegrationFixture(WorkflowFixture):
+    def candidate(self, record, ids, folder, wrong_project=False):
+        from anchor_parallel import combine
+        from pr_candidate import team_repo
+
+        def check(project, code, revision, selected):
+            self.assertEqual(team_repo(project), code)
+            self.assertNotEqual(project, self.repo)
+            self.assertNotEqual(code, self.team)
+            self.assertEqual(git(code, "rev-parse", "HEAD"), revision)
+            self.assertEqual(project == code, self.repo == self.team)
+            for task in selected:
+                self.assertEqual((code / (task + ".txt")).read_text(), task)
+            return dict(project_commit="0" * 40 if wrong_project else git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="read combined files", revision=revision,
+                                     count=len(selected), status=0)])
+
+        return combine(record, self.repo, self.team, self.root / folder, ids, check,
+                       approved=set(ids), requires={}, integrated=())
+
+    def save_landed(self, candidate):
+        from anchor_parallel import reconcile, save_progress
+        latest = self.store.read()
+        actual = reconcile(self.store, latest, self.team)
+        self.assertEqual(actual["revision"], candidate["revision"])
+        self.assertCountEqual(actual["landed"], candidate["selected"])
+        self.assertEqual(self.store.read(), latest)
+        progress = reconcile(self.store, latest, self.team, continuing=True)["record"]
+        self.assertEqual(progress["state"]["pending"]["operation"], "progress")
+        saved = save_progress(self.store, progress, self.repo, self.team)
+        self.assertEqual(saved, save_progress(self.store, saved, self.repo, self.team))
+        parent = candidate["revision"] if self.repo == self.team else candidate["project_commit"]
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD^"), parent)
+        if self.repo != self.team:
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
+        for task in candidate["selected"]:
+            self.assertEqual(saved["state"]["workers"][task]["stage"], "integrated")
+            self.assertEqual(git(self.team, "log", "--format=%s", "--", task + ".txt"), "Implement")
+        return saved
+
+
+class ProgressTransitionTests(IntegrationFixture):
+    def follow_action(self, companion, mode, interrupted=False):
+        from anchor_parallel import advance, choose, reconcile, resume, save_progress, stop
+        action = ProtectionTests.root / ".claude/skills/anchor/actions/parallel.md"
+        normal = action.read_text().split("## Advance and recover", 1)[1].split("After a stop or lost reply", 1)[0]
+        self.assertRegex(" ".join(normal.split()),
+                         r"After a successful advance.*?reconcile.*?continuing=True.*?returned.*?save_progress")
+        self.binding["mode"] = mode
+        record = self.ready_tasks(companion, ["T3", "T8"])
+        ids = ["T3"] if mode == "manual" else choose(
+            record, automatic=True, approved={"T3", "T8"})["selected"]
+        candidate = self.candidate(record, ids, "first")
+        if interrupted:
+            pending = dict(candidate, operation="advance")
+            record = self.store.save(record, self.binding, dict(record["state"], pending=pending))
+            stop(self.store, record, inactive={"T3", "T8"})
+            stopped = self.restart()
+            self.assertEqual(reconcile(self.store, stopped, self.team)["landed"], [])
+            with self.assertRaises(ValueError):
+                save_progress(self.store, stopped, self.repo, self.team)
+            self.assertEqual(self.store.read(), stopped)
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["base"])
+            cleared = reconcile(self.store, stopped, self.team, continuing=True)["record"]
+            record = resume(self.store, cleared, self.binding, {}, verified=True)
+            candidate = self.candidate(record, ids, "retry")
+        pending = advance(self.store, record, self.team, candidate, default="main", approved=True)
+        if interrupted:
+            stop(self.store, self.restart(), inactive={"T3", "T8"})
+            stopped = self.restart()
+            with self.assertRaises(ValueError):
+                save_progress(self.store, stopped, self.repo, self.team)
+            self.assertEqual(self.store.read(), stopped)
+        else:
+            self.assertEqual(self.store.read(), pending)
+        self.save_landed(candidate)
+        self.assertEqual((self.repo / self.feature / "tasks.md").read_text().count("- Done: yes"), len(ids))
+
+    def test_ac6_auto_standalone_normal(self):
+        self.follow_action(False, "auto")
+
+    def test_ac6_auto_standalone_restart(self):
+        self.follow_action(False, "auto", interrupted=True)
+
+    def test_ac6_auto_companion_normal(self):
+        self.follow_action(True, "auto")
+
+    def test_ac6_auto_companion_restart(self):
+        self.follow_action(True, "auto", interrupted=True)
+
+    def test_ac7_manual_standalone_normal(self):
+        self.follow_action(False, "manual")
+
+    def test_ac7_manual_standalone_restart(self):
+        self.follow_action(False, "manual", interrupted=True)
+
+    def test_ac7_manual_companion_normal(self):
+        self.follow_action(True, "manual")
+
+    def test_ac7_manual_companion_restart(self):
+        self.follow_action(True, "manual", interrupted=True)
+
+
 class DecisionTests(RunningFixture):
     def test_two_decisions_apply_once_while_an_independent_task_runs(self):
         from anchor_parallel import ask, answer, status

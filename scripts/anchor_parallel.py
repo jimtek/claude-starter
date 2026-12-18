@@ -625,6 +625,10 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
                 target=binding["target"], source=record["checksum"])
 
 
+def save_progress(store, record, project, team):
+    raise NotImplementedError("not implemented")
+
+
 def _guard_target(team, target, base, revision):
     if (_git(team, "symbolic-ref", "-q", "HEAD") != "refs/heads/" + target
             or _git(team, "rev-parse", "HEAD") != base):

@@ -30,6 +30,14 @@ here without repeating the decision.
    approval order and that every criterion has a task. If it fails, stop and
    say why.
    Preserve earlier review entries, including finding details and decisions.
+   Before editing or resuming, check task ownership with the parallel helper.
+   Use the same private recovery directory and repository identities on
+   every worktree. For a direct build, call `reserve` with `direct=True`,
+   the one task ID, current approvals and assessment, and a unique request
+   ID. Reuse that ID only for the same confirmed writer and request. Hold
+   on uncertain ownership. A worker with a verified reservation keeps it.
+   Call `release` only after confirming the current writer stopped. Keep
+   these checks on both resume shortcuts.
 2. On either brief path, if the approved task only runs existing checks
    on unchanged code and adds no tests, follow "Verification only" below.
    Before either resume shortcut, read the actual tests, including any

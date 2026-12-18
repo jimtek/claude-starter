@@ -194,8 +194,42 @@ class Recovery:
 
 
 def reserve(store, project, binding, request, ids, *, direct=False, **analysis):
-    raise NotImplementedError("not implemented")
+    """Claim a complete selection. Replays must identify the original request."""
+    prior = store.read()
+    intent = dict(request=request, ids=list(ids), direct=direct)
+    if not request or len(set(ids)) != len(ids) or (direct and len(ids) != 1):
+        raise ValueError("Invalid task selection")
+    if prior:
+        state = prior["state"]
+        if state.get("intent", {}).get("request") == request:
+            if state["intent"] != intent or prior["binding"] != binding:
+                raise ValueError("Request changed")
+            return prior
+        if state.get("owners") or state.get("pending"):
+            raise ValueError("Inspect existing task ownership before starting another batch")
+    result = discover(project, **analysis)
+    selected = list(ids) or result["recommended"]
+    tasks = approved_tasks(project)
+    active = (Path(project) / "CLAUDE.md").read_text().partition("## Current work\n")[2]
+    if f"- Spec: {binding['feature']}" not in active.partition("\n## ")[0].splitlines():
+        raise ValueError("Feature changed")
+    valid = all(t in tasks and not tasks[t][0] and t not in result["blockers"]
+                for t in selected)
+    if not direct:
+        slots = min(analysis["available"], analysis.get("limit", 3))
+        valid = valid and 2 <= len(selected) <= slots and all(
+            f"{a} {b}" in result["reasons"] or f"{b} {a}" in result["reasons"]
+            for a, b in combinations(selected, 2))
+    if not valid:
+        raise ValueError(f"Unavailable selection: {result['blockers']}. "
+                         + " ".join(result["commands"]))
+    return store.save(prior, binding, dict(intent=intent, selected=selected,
+                                          owners={t: request for t in selected}))
 
 
 def release(store, prior, task, *, inactive):
-    raise NotImplementedError("not implemented")
+    if inactive is not True or task not in prior["state"]["owners"]:
+        raise ValueError("Verify that the current writer has stopped")
+    owners = dict(prior["state"]["owners"])
+    del owners[task]
+    return store.save(prior, prior["binding"], dict(prior["state"], owners=owners))

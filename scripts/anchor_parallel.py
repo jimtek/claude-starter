@@ -519,4 +519,58 @@ def resume(store, record, binding, owners, task=None, *, verified):
 
 
 def choose(record, ids=(), *, automatic=False, approved, requires=None, integrated=()):
-    raise NotImplementedError("not implemented")
+    """Read-only eligibility. The coordinator supplies current scope decisions."""
+    state, binding = record["state"], record["binding"]
+    ready, blockers = [], {}
+    done = set(integrated)
+    for task in state["selected"]:
+        worker = state.get("workers", {}).get(task, {})
+        stage = worker.get("stage", "reserved")
+        if stage == "integrated":
+            done.add(task)
+            continue
+        if stage != "ready" or task not in approved:
+            blockers[task] = stage if stage != "ready" else "approval required"
+            continue
+        try:
+            proof = worker["proof"]
+            verify_checkout(worker["checkout"], proof["cwd"], proof["revision"], True)
+            _check_results(proof["checks"], proof["revision"])
+            if _git(proof["cwd"], "--no-optional-locks", "status", "--porcelain",
+                    "--ignore-submodules=none"):
+                raise ValueError("Worker changed after checks")
+        except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+            blockers[task] = str(error)
+        else:
+            ready.append(task)
+
+    def ordered(tasks):
+        result = []
+        remaining = list(tasks)
+        while remaining:
+            current = [t for t in remaining if t in ready
+                       and set((requires or {}).get(t, ())) <= done.union(result)]
+            if not current:
+                break
+            result.extend(current)
+            remaining = [t for t in remaining if t not in current]
+        return result
+
+    eligible = ordered(ready)
+    for task in ready:
+        if task not in eligible:
+            blockers[task] = "unmet prerequisites"
+    selected = []
+    if automatic:
+        if binding["mode"] == "auto" and not blockers and not state.get("hold") and not state.get("pending"):
+            selected = eligible
+    elif ids:
+        if len(set(ids)) != len(ids) or any(t not in state["selected"] for t in ids):
+            raise ValueError("Choose distinct tasks from this batch")
+        wanted = [t for t in ids if t not in done]
+        selected = ordered(wanted)
+        if len(selected) != len(wanted):
+            subset = selected or eligible
+            option = "/anchor parallel integrate " + " ".join(subset) if subset else "/anchor parallel status"
+            raise ValueError(f"Check prerequisites and blockers {blockers}. Try {option}")
+    return dict(target=binding["target"], ready=eligible, selected=selected, blockers=blockers)

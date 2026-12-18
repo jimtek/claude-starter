@@ -92,3 +92,15 @@ Report differences and recheck stale work before continuing. Pass fresh
 owner IDs to resume only for confirmed inactive workers that need them.
 Keep pending questions paused. For a manual takeover use transfer. Never
 repeat a dispatch on a lost reply. Return to the existing owner if active.
+
+
+## Select results
+
+Use choose with the currently approved tasks, actual prerequisites and
+verified integrated history. On automatic completion use automatic=True.
+Wait for all checks and decisions. Never start another batch automatically.
+In manual mode hold all results. With integrate alone show the read-only
+picker, target, blockers and ready IDs. Wait for the user's choice.
+Pass the selected IDs together. An explicit selection may include ready
+independent tasks during a hold. Never run an alternative without a choice.
+Preserve mode, ownership and remaining work. Report existing results on retry.

@@ -191,3 +191,11 @@ class Recovery:
         data = encode(record)
         atomic_save(self.path, data, None if prior is None else encode(prior))
         return json.loads(data)
+
+
+def reserve(store, project, binding, request, ids, *, direct=False, **analysis):
+    raise NotImplementedError("not implemented")
+
+
+def release(store, prior, task, *, inactive):
+    raise NotImplementedError("not implemented")

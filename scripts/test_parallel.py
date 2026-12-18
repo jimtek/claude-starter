@@ -531,6 +531,132 @@ class RunningFixture(BatchFixture):
                     kind="build" if change else "verification")
 
 
+class LaunchRecoveryTests(RunningFixture):
+    def failed_second_launch(self, companion):
+        from anchor_parallel import (Recovery, confirm_launch, prepare_checkout, stage_launch,
+                                     start_batch)
+
+        self.team = self.repo
+        if companion:
+            self.team = self.root / "team"
+            git(self.repo, "clone", "-q", str(self.repo), str(self.team))
+            git(self.team, "config", "user.name", "Test")
+            git(self.team, "config", "user.email", "test@example.invalid")
+            (self.repo / "docs").mkdir()
+            (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            git(self.repo, "add", "docs")
+            git(self.repo, "commit", "-qm", "Adopt team")
+            self.binding["project_commit"] = git(self.repo, "rev-parse", "HEAD")
+            self.store = Recovery(self.home, self.repo, self.team)
+        self.ids = ["T2", "T3", "T8"] if companion else []
+        self.capabilities = dict(isolated=True, communication=True, ownership=True, protected=True)
+        record = start_batch(self.store, self.repo, self.binding, "batch", self.ids,
+                             self.capabilities, **self.analysis)
+        self.assignments = []
+        for task in ("T2", "T3"):
+            checkout = prepare_checkout(self.store, record, task, self.repo, self.team, self.root / task)
+            record = stage_launch(self.store, record, task, checkout, True)
+            if task == "T2":
+                worker = self.assign(record["state"]["pending"])
+                record = confirm_launch(self.store, record, task, worker)
+                self.edit = Path(checkout["code"]) / "T2.txt"
+                self.edit.write_text("T2")
+        self.pending = record["state"]["pending"]
+        self.second = Path(checkout["code"])
+        self.branches = git(self.team, "branch", "--list")
+        confirm_launch(self.store, record, "T3", None)
+        self.store = Recovery(self.home, self.repo, self.team)
+        self.held = self.store.read()
+
+    def assign(self, pending):
+        self.assignments.append(pending["task"])
+        return "host-" + pending["task"]
+
+    def recover(self, outcome, **options):
+        from anchor_parallel import recover_launch
+        return recover_launch(self.store, self.store.read(), "batch", self.pending,
+                              outcome=outcome, **options)
+
+    def check_finished(self, record):
+        from anchor_parallel import collect, start_batch
+        self.assertEqual(self.assignments, ["T2", "T3"])
+        self.assertEqual(self.branches, git(self.team, "branch", "--list"))
+        self.assertEqual(record["state"]["owners"], {"T2": "host-T2", "T3": "host-T3", "T8": "batch"})
+        self.assertIsNone(record["state"]["pending"])
+        self.assertFalse(record["state"].get("hold"))
+        self.assertEqual(record["state"]["workers"]["T3"]["checkout"], self.pending["checkout"])
+        self.assertEqual(self.edit.read_text(), "T2")
+        proof = self.proof(record, "T2", "T2.txt")
+        done = collect(self.store, record, "T2", "host-T2", proof, approved=True)
+        self.assertEqual(done["state"]["workers"]["T2"]["stage"], "ready")
+        self.assertEqual(start_batch(self.store, self.repo, self.binding, "batch", self.ids,
+                                     self.capabilities, **self.analysis), done)
+        with self.assertRaises(ValueError):
+            self.recover("absent", available=1, protected=True)
+        self.assertEqual(self.store.read(), done)
+
+    def test_ac1_attach_existing_worker_after_uncertain_reply(self):
+        self.attach_existing_worker_after_uncertain_reply(False)
+
+    def test_ac1_companion_attach_existing_worker_after_uncertain_reply(self):
+        self.attach_existing_worker_after_uncertain_reply(True)
+
+    def attach_existing_worker_after_uncertain_reply(self, companion):
+        self.failed_second_launch(companion)
+        worker = self.assign(self.pending)
+        (self.second / "local").write_text("preserve")
+        held = self.recover("unknown")
+        self.assertTrue(held["state"]["hold"])
+        self.assertEqual(held["state"]["pending"], self.pending)
+        self.assertEqual(self.recover("existing", worker="host-T2", protected=True), held)
+        recovered = self.recover("existing", worker=worker, protected=True)
+        self.assertEqual((self.second / "local").read_text(), "preserve")
+        self.check_finished(recovered)
+
+    def test_ac2_retry_only_the_confirmed_missing_worker(self):
+        self.retry_only_the_confirmed_missing_worker(False)
+
+    def test_ac2_companion_retry_only_the_confirmed_missing_worker(self):
+        self.retry_only_the_confirmed_missing_worker(True)
+
+    def retry_only_the_confirmed_missing_worker(self, companion):
+        from anchor_parallel import recover_launch
+        self.failed_second_launch(companion)
+        for request, pending in (("old", self.pending), ("batch", dict(self.pending, task="T8")),
+                                 ("batch", dict(self.pending, checkout={}))):
+            with self.assertRaises(ValueError):
+                recover_launch(self.store, self.held, request, pending, outcome="absent",
+                               available=1, protected=True)
+        for available, protected in ((0, True), (1, False)):
+            with self.assertRaises(ValueError):
+                self.recover("absent", available=available, protected=protected)
+        self.assertEqual(self.store.read(), self.held)
+        retry = self.recover("absent", available=1, protected=True)
+        fresh = retry["state"]["pending"]
+        self.assertNotEqual(fresh, self.pending)
+        self.assertEqual(fresh["checkout"], self.pending["checkout"])
+        with self.assertRaises(ValueError):
+            self.recover("existing", worker="old", protected=True)
+        self.assertEqual(self.store.read(), retry)
+        self.pending = fresh
+        self.check_finished(self.recover("existing", worker=self.assign(fresh), protected=True))
+
+    def test_ac5_refuse_changed_checkout_and_preserve_unrelated_hold(self):
+        self.failed_second_launch(True)
+        git(self.second, "switch", "-qc", "other")
+        with self.assertRaises(ValueError):
+            self.recover("absent", available=1, protected=True)
+        self.assertEqual(self.store.read(), self.held)
+        self.assertEqual(self.edit.read_text(), "T2")
+        self.assertEqual(self.assignments, ["T2"])
+        git(self.second, "switch", "-q", self.pending["checkout"]["branch"])
+        held = self.store.save(self.held, self.binding, dict(self.held["state"], hold="Review scope"))
+        with self.assertRaises(ValueError):
+            self.recover("absent", available=1, protected=True)
+        self.assertEqual(self.store.read(), held)
+        self.assertEqual(self.branches, git(self.team, "branch", "--list"))
+
+
 class WorkerResultTests(RunningFixture):
     def test_ready_does_not_integrate_or_change_shared_progress(self):
         from anchor_parallel import collect

@@ -1122,6 +1122,202 @@ class ProgressTransitionTests(IntegrationFixture):
         self.follow_action(True, "manual", interrupted=True)
 
 
+class PairedWorkflowTests(IntegrationFixture):
+    def exercise(self, companion, arguments):
+        from anchor_parallel import (advance, answer, ask, choose, collect, complete, confirm_launch,
+                                     focus, parse_request, reconcile, recover_launch, resume, save_progress,
+                                     start_batch, stop, transfer)
+        self.layout(companion)
+        operation, ids, manual = parse_request("parallel start" + arguments)
+        self.assertEqual(operation, "start")
+        self.binding["mode"] = "manual" if manual else "auto"
+        capabilities = dict(isolated=True, communication=True, ownership=True, protected=True)
+        record = start_batch(self.store, self.repo, self.binding, "batch", ids, capabilities, **self.analysis)
+        selected = record["state"]["selected"]
+        self.assertCountEqual(selected, ids or ["T2", "T3", "T8"])
+        for index, task in enumerate(selected):
+            staged = self.stage(record, task)
+            pending = staged["state"]["pending"]
+            if index == 1:
+                held = confirm_launch(self.store, staged, task, None)
+                self.assertEqual(self.restart(), held)
+                staged = recover_launch(self.store, held, "batch", pending, outcome="absent",
+                                        protected=True, available=1)
+                self.assertEqual(staged["state"]["pending"]["checkout"], pending["checkout"])
+            record = confirm_launch(self.store, staged, task, "host-" + task,
+                                    attempt=staged["state"]["pending"].get("attempt"))
+        workers = record["state"]["workers"]
+        self.assertEqual(len(set(record["state"]["owners"].values())), len(selected))
+        self.assertEqual(len({item["checkout"]["branch"] for item in workers.values()}), len(selected))
+        self.assertTrue(all(item["stage"] == "running" for item in workers.values()))
+
+        record = ask(self.store, record, ["T8"], "Which input?", "input")
+        if "T2" in selected:
+            record = ask(self.store, record, ["T2"], "Approve?", "tests")
+        for task in selected:
+            if task != "T3":
+                self.assertTrue(focus(self.store, "T3")["tasks"][task]["question"])
+        third = self.proof(record, "T3", "T3.txt")
+        record = collect(self.store, record, "T3", "host-T3", third, approved=True)
+        with self.assertRaises(ValueError):
+            choose(record, ["T3", "T2" if "T2" in selected else "T8"], approved=set(selected))
+        self.assertEqual(self.restart(), record)
+        stop(self.store, record, "T8", inactive={"T8"})
+        record = resume(self.store, self.restart(), self.binding, {"T8": "back"}, "T8", verified=True)
+        choices = {"T8": ("input", "A")}
+        if "T2" in selected:
+            choices["T2"] = ("tests", "approve")
+        record = answer(self.store, record, choices)
+        if "T2" in selected:
+            proof = self.proof(record, "T2", "T2.txt")
+            record = collect(self.store, record, "T2", "host-T2", proof, approved=True)
+
+        old = self.proof(record, "T8", "T8.txt")
+        record = collect(self.store, record, "T8", "back", old, approved=True)
+        manual_work = transfer(self.store, record, "T8", "developer", inactive=True)
+        root = Path(old["cwd"])
+        (root / "manual").write_text("checked")
+        git(root, "add", "manual")
+        git(root, "commit", "-qm", "Manual change")
+        record = transfer(self.store, self.restart(), "T8", "returned", inactive=True)
+        self.assertEqual(manual_work["state"]["owners"]["T8"], "developer")
+        with self.assertRaises(ValueError):
+            collect(self.store, record, "T8", "returned", old, approved=True)
+        tip = git(root, "rev-parse", "HEAD")
+        with self.assertRaises(ValueError):
+            collect(self.store, record, "T8", "returned", dict(old, revision=tip), approved=True)
+        self.assertEqual((root / "manual").read_text(), "checked")
+        self.assertEqual((root / "T8.txt").read_text(), "T8")
+        proof = dict(old, revision=tip, checks=[
+            dict(command="read manual and T8.txt", count=2, revision=tip, status=0)])
+        record = collect(self.store, record, "T8", "returned", proof, approved=True)
+        self.assertEqual(record["state"]["workers"]["T8"]["proof"]["checks"], proof["checks"])
+
+        automatic = choose(record, automatic=True, approved=set(selected))["selected"]
+        self.assertCountEqual(automatic, [] if manual else selected)
+        if manual:
+            picker = choose(record, approved=set(selected))
+            self.assertCountEqual(picker["ready"], selected)
+            self.assertEqual(picker["selected"], [])
+            self.assertEqual(self.restart(), record)
+        groups = [["T3"], [t for t in selected if t != "T3"]] if manual else [automatic]
+        before = git(self.team, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(ValueError, "wrong project revision"):
+            self.candidate(record, groups[0], "wrong", wrong_project=True)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), before)
+        self.assertEqual(self.restart(), record)
+        for number, group in enumerate(groups):
+            candidate = self.candidate(record, group, "pass-" + str(number))
+            self.assertEqual(candidate["base"], before)
+            if number:
+                self.assertEqual((Path(candidate["code"]) / "T3.txt").read_text(), "T3")
+            advance(self.store, record, self.team, candidate, default="main", approved=True)
+            if number == 0:
+                record = self.save_landed(candidate)
+            else:
+                # The landed list includes the first selection on a later manual pass.
+                result = reconcile(self.store, self.restart(), self.team, continuing=True)
+                self.assertCountEqual(result["landed"], selected)
+                self.assertEqual(result["revision"], candidate["revision"])
+                record = save_progress(self.store, result["record"], self.repo, self.team)
+                self.assertEqual(record, save_progress(self.store, record, self.repo, self.team))
+                parent = candidate["revision"] if self.repo == self.team else candidate["project_commit"]
+                self.assertEqual(git(self.repo, "rev-parse", "HEAD^"), parent)
+            self.assertEqual(choose(record, group, approved=set())["selected"], [])
+            before = git(self.team, "rev-parse", "HEAD")
+        report = complete(self.store, self.restart(), self.repo, self.team, self.analysis)
+        self.assertCountEqual(report["integrated"], selected)
+        self.assertEqual(report["retained"], [])
+        self.assertEqual(self.store.read()["state"]["owners"], {})
+        self.assertEqual((self.team / "manual").read_text(), "checked")
+        history = (self.repo / self.feature / "tasks.md").read_text()
+        self.assertEqual(history.count("- Done: yes"), len(selected))
+        for item in self.store.read()["state"]["workers"].values():
+            self.assertEqual(history.count(item["proof"]["test"]), 1)
+            for pair in (item["checkout"], item["combined"]):
+                for key in ("code", "project"):
+                    self.assertFalse(Path(pair[key]).exists())
+
+    def test_ac6_standalone_automatic_recommended(self):
+        self.exercise(False, "")
+
+    def test_ac6_standalone_automatic_named(self):
+        self.exercise(False, " T8 T3")
+
+    def test_ac7_standalone_manual_recommended(self):
+        self.exercise(False, " --manual-integration")
+
+    def test_ac7_standalone_manual_named(self):
+        self.exercise(False, " T8 T3 --manual-integration")
+
+    def test_ac6_companion_automatic_recommended(self):
+        self.exercise(True, "")
+
+    def test_ac6_companion_automatic_named(self):
+        self.exercise(True, " T8 T3")
+
+    def test_ac7_companion_manual_recommended(self):
+        self.exercise(True, " --manual-integration")
+
+    def test_ac7_companion_manual_named(self):
+        self.exercise(True, " T8 T3 --manual-integration")
+
+
+class TakeoverRaceTests(WorkflowFixture):
+    def exercise(self, companion):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Event
+        from unittest.mock import patch
+        from anchor_parallel import collect, confirm_launch, transfer
+
+        self.layout(companion)
+        record = self.reserve(["T8", "T3"])
+        for task in ("T8", "T3"):
+            record = confirm_launch(self.store, self.stage(record, task), task, "host-" + task)
+        both_running = Barrier(2, timeout=20)
+        at_save, release = Event(), Event()
+        save = self.store.save
+
+        def check(task):
+            both_running.wait()
+            return self.proof(record, task, task + ".txt")
+
+        def delayed_save(prior, binding, state):
+            if state["workers"]["T8"]["stage"] == "ready":
+                at_save.set()
+                self.assertTrue(release.wait(20))
+            return save(prior, binding, state)
+
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(check, "T8")
+            second = pool.submit(check, "T3")
+            proof = first.result()
+            other = second.result()
+            with patch.object(self.store, "save", side_effect=delayed_save):
+                reply = pool.submit(collect, self.store, record, "T8", "host-T8", proof, approved=True)
+                self.assertTrue(at_save.wait(20))
+                try:
+                    held = transfer(self.store, record, "T8", "developer", inactive=True)
+                    edit = Path(proof["cwd"]) / "manual"
+                    edit.write_text("keep")
+                finally:
+                    release.set()
+                with self.assertRaises(ValueError):
+                    reply.result()
+        self.assertEqual(self.restart(), held)
+        self.assertEqual(held["state"]["owners"], {"T8": "developer", "T3": "host-T3"})
+        self.assertNotIn("proof", held["state"]["workers"]["T8"])
+        self.assertEqual(edit.read_text(), "keep")
+        updated = collect(self.store, held, "T3", "host-T3", other, approved=True)
+        self.assertEqual(updated["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_ac4_standalone_late_reply_during_takeover(self):
+        self.exercise(False)
+
+    def test_ac4_companion_late_reply_during_takeover(self):
+        self.exercise(True)
+
+
 class DecisionTests(RunningFixture):
     def test_two_decisions_apply_once_while_an_independent_task_runs(self):
         from anchor_parallel import ask, answer, status

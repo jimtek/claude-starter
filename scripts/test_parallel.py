@@ -889,5 +889,24 @@ class BranchRecoveryTests(CandidateFixture):
         self.assertEqual(self.store.read(), saved)
 
 
+class ProgressRestartTests(CandidateFixture):
+    def test_continue_landed_selection_allows_progress_but_keeps_the_other_worker_paused(self):
+        from anchor_parallel import advance, reconcile, stop
+        self.binding["mode"] = "manual"
+        r = self.ready()
+        candidate = self.combine(r, ["T3"])
+        pending = advance(self.store, r, self.repo, candidate, default="main", approved=True)
+        for phase in ("advance", "progress"):
+            stopped = stop(self.store, pending, inactive={"T3", "T8"})
+            self.assertTrue(stopped["state"]["stopped"])
+            self.assertEqual(stopped["state"]["pending"]["operation"], phase)
+            pending = reconcile(self.store, stopped, self.repo, continuing=True)["record"]
+            self.assertFalse(pending["state"]["stopped"])
+            self.assertEqual(pending["state"]["paused"], ["T8"])
+            self.assertEqual(pending["state"]["workers"]["T8"]["stage"], "stopped")
+            self.assertEqual(pending["state"]["pending"]["operation"], "progress")
+            self.assertEqual(git(self.repo, "rev-parse", "HEAD"), candidate["revision"])
+
+
 if __name__ == "__main__":
     unittest.main()

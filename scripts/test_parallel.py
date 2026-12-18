@@ -680,5 +680,51 @@ class ResumeTests(RunningFixture):
         self.assertTrue(r["state"]["hold"])
 
 
+class ReadyFixture(RunningFixture):
+    def ready(self, tasks=("T3","T8"), changes=None):
+        from anchor_parallel import collect
+        r = self.launch(tasks)
+        for task in r["state"]["workers"]:
+            proof = self.proof(r, task, (changes or {}).get(task, task + ".txt"))
+            r = collect(self.store, r, task, "host-" + task, proof, approved=True)
+        return r
+
+
+class IntegrationSelectionTests(ReadyFixture):
+    def test_manual_and_automatic_share_checked_eligibility(self):
+        from anchor_parallel import choose
+        record = self.ready()
+        approved = {"T3","T8"}
+        for mode in ("auto","manual"):
+            for ids in ([], ["T3","T8"]):
+                state = record["state"]
+                saved = dict(record, binding=dict(record["binding"], mode=mode),
+                             state=dict(state, intent=dict(state["intent"], ids=ids)))
+                result = choose(saved, automatic=True, approved=approved)
+                self.assertEqual(result["selected"], ["T3","T8"] if mode == "auto" else [])
+                picker = choose(saved, approved=approved)
+                self.assertEqual(picker["selected"], [])
+                self.assertEqual(picker["ready"], ["T3","T8"])
+                self.assertEqual(picker["target"], "feat/sample")
+                self.assertEqual(choose(saved, ["T8","T3"], approved=approved,
+                                        requires={"T8":["T3"]})["selected"], ["T3","T8"])
+        self.assertEqual(self.store.read(), record)
+
+    def test_unsafe_selection_refuses_everything_and_offers_safe_subset(self):
+        from anchor_parallel import choose
+        record = self.ready(("T2","T3","T8"))
+        for stage in ("failed","waiting","blocked","stopped"):
+            record["state"]["workers"]["T2"]["stage"] = stage
+            self.assertEqual(choose(record, automatic=True, approved={"T3","T8"})["selected"], [])
+            with self.assertRaisesRegex(ValueError, "/anchor parallel integrate T3"):
+                choose(record, ["T3","T2"], approved={"T3","T8"})
+        with self.assertRaises(ValueError):
+            choose(record, ["T8"], approved={"T8"}, requires={"T8":["T3"]})
+        self.assertEqual(choose(record, ["T3"], approved={"T3"})["selected"], ["T3"])
+        record["state"]["workers"]["T3"]["stage"] = "integrated"
+        self.assertEqual(choose(record, ["T3"], approved=set())["selected"], [])
+        self.assertEqual(choose(record, ["T8"], approved={"T8"}, requires={"T8":["T3"]})["selected"], ["T8"])
+
+
 if __name__ == "__main__":
     unittest.main()

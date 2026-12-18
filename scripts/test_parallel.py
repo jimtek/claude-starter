@@ -1039,6 +1039,236 @@ class ProgressRaceTests(CandidateFixture):
         self.race_staging(False, "manual", True)
 
 
+class CompanionAdvanceTests(RunningFixture):
+    def setUp(self):
+        super().setUp()
+        from anchor_parallel import Recovery
+
+        self.team = self.root / "team"
+        git(self.repo, "clone", "-q", str(self.repo), str(self.team))
+        git(self.team, "config", "user.name", "Test")
+        git(self.team, "config", "user.email", "test@example.invalid")
+        git(self.repo, "switch", "-qc", "main")
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        git(self.repo, "add", "docs")
+        git(self.repo, "commit", "-qm", "Adopt team")
+        self.binding["project_commit"] = git(self.repo, "rev-parse", "HEAD")
+        self.store = Recovery(self.home, self.repo, self.team)
+        self.spec = self.repo / self.feature / "spec.md"
+        self.before = self.destination()
+
+    def destination(self):
+        return (git(self.team, "rev-parse", "HEAD"), git(self.team, "ls-files", "--stage"),
+                git(self.team, "status", "--porcelain"), git(self.team, "diff", "HEAD"))
+
+    def prepare(self, mode):
+        from anchor_parallel import choose, collect, confirm_launch, prepare_checkout, stage_launch
+
+        self.binding["mode"] = mode
+        tasks = ["T3", "T8"]
+        record = self.reserve(tasks)
+        for task in tasks:
+            info = prepare_checkout(self.store, record, task, self.repo, self.team, self.root / task)
+            staged = stage_launch(self.store, record, task, info, True)
+            owner = "host-" + task
+            record = confirm_launch(self.store, staged, task, owner)
+            proof = self.proof(record, task, task + ".txt")
+            record = collect(self.store, record, task, owner, proof, approved=True)
+        self.ids = choose(record, automatic=True, approved=set(tasks))["selected"] if mode == "auto" else ["T3"]
+        self.assertEqual(self.ids, tasks if mode == "auto" else ["T3"])
+        self.combine("candidate")
+
+    def combine(self, folder):
+        from anchor_parallel import combine
+
+        def check(project, code, revision, tasks):
+            self.assertNotEqual(project, self.repo)
+            self.assertEqual(git(code, "rev-parse", "HEAD"), revision)
+            for task in tasks:
+                self.assertEqual((code / (task + ".txt")).read_text(), task)
+            return dict(project_commit=git(project, "rev-parse", "HEAD"), checks=[
+                dict(command="check files", count=len(tasks), status=0, revision=revision)])
+
+        self.record = self.store.read()
+        self.candidate = combine(self.record, self.repo, self.team, self.root / folder,
+                                 self.ids, check, approved=set(self.ids), requires={}, integrated=())
+
+    def advance(self):
+        from anchor_parallel import advance
+        return advance(self.store, self.record, self.team, self.candidate, default="main", approved=True)
+
+    def verify_refusal(self):
+        from anchor_parallel import reconcile
+        self.assertEqual(self.destination(), self.before)
+        self.assertFalse((self.team / "T3.txt").exists())
+        saved = self.store.read()
+        self.assertEqual(saved["state"]["workers"], self.record["state"]["workers"])
+        if saved["state"].get("pending"):
+            result = reconcile(self.store, saved, self.team, continuing=True)
+            self.assertEqual(result["landed"], [])
+            self.assertIsNone(result["record"]["state"]["pending"])
+
+    def finish(self):
+        from anchor_parallel import reconcile, save_progress
+        actual = git(self.team, "rev-parse", "HEAD")
+        self.assertEqual(actual, self.candidate["revision"])
+        landed = reconcile(self.store, self.store.read(), self.team, continuing=True)["record"]
+        saved = save_progress(self.store, landed, self.repo, self.team)
+        self.assertEqual(save_progress(self.store, saved, self.repo, self.team), saved)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD^"), self.candidate["project_commit"])
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), actual)
+        tasks = (self.repo / self.feature / "tasks.md").read_text()
+        self.assertEqual(tasks.count("- Done: yes"), len(self.ids))
+        for task in self.ids:
+            self.assertEqual(saved["state"]["workers"][task]["stage"], "integrated")
+            self.assertEqual(git(self.team, "log", "--format=%s", "--", task + ".txt"), "Implement")
+
+    def writer_first(self, mode):
+        from unittest.mock import patch
+        self.prepare(mode)
+        original = self.spec.read_text()
+        save = self.store.save
+
+        def withdraw(*args, **kwargs):
+            pending = save(*args, **kwargs)
+            self.spec.write_text(original.replace("approved", "draft"))
+            git(self.repo, "commit", "-qam", "Withdraw approval")
+            return pending
+
+        with patch.object(self.store, "save", side_effect=withdraw), self.assertRaises(ValueError):
+            self.advance()
+        self.verify_refusal()
+        self.assertIn("draft", self.spec.read_text())
+        self.assertEqual(git(self.candidate["project"], "rev-parse", "HEAD"),
+                         self.candidate["project_commit"])
+        self.spec.write_text(original)
+        git(self.repo, "commit", "-qam", "Approve reviewed inputs again")
+        self.combine("retry")
+        self.advance()
+        self.finish()
+
+    def anchor_first(self, mode):
+        import anchor_parallel
+        from unittest.mock import patch
+        self.prepare(mode)
+        old = self.candidate["project_commit"]
+        other = git(self.repo, "commit-tree", "HEAD^{tree}", "-p", old, "-m", "Concurrent")
+        update = ["git", "-C", self.repo, "update-ref", "refs/heads/main", other, old]
+        call = anchor_parallel._git
+        attempts = []
+
+        def compete(root, *args):
+            if args[0] == "read-tree":
+                attempts.append(subprocess.run(update, capture_output=True))
+            return call(root, *args)
+
+        note = self.repo / "docs/handoff.md"
+        note.write_text("Keep local progress")
+        with patch.object(anchor_parallel, "_git", side_effect=compete):
+            self.advance()
+        self.assertEqual(len(attempts), 1)
+        self.assertNotEqual(attempts[0].returncode, 0)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), old)
+        self.finish()
+        self.assertEqual(note.read_text(), "Keep local progress")
+        self.assert_unlocked()
+
+    def assert_unlocked(self):
+        for root in (self.repo, self.team):
+            tip = git(root, "rev-parse", "HEAD")
+            git(root, "update-ref", "HEAD", tip, tip)
+
+    def test_ac6_automatic_writer_first(self):
+        self.writer_first("auto")
+
+    def test_ac7_manual_writer_first(self):
+        self.writer_first("manual")
+
+    def test_ac6_automatic_guard_first(self):
+        self.anchor_first("auto")
+
+    def test_ac7_manual_guard_first(self):
+        self.anchor_first("manual")
+
+    def test_ac7_reject_stale_inputs_and_unbound_candidate(self):
+        from anchor_parallel import Recovery
+        self.prepare("manual")
+        original = self.candidate
+        legacy = ("base", "revision", "project_commit", "selected", "report", "code",
+                  "project", "target", "source")
+        self.candidate = {key: original[key] for key in legacy}
+        with self.assertRaises(ValueError):
+            self.advance()
+        self.verify_refusal()
+        self.combine("wrong-root")
+        other = self.root / "second"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(other), "HEAD")
+        store = self.store
+        self.store = Recovery(self.home, other, self.team)
+        with self.assertRaises(ValueError):
+            self.advance()
+        self.store = store
+        self.verify_refusal()
+        self.combine("branch")
+        git(self.repo, "switch", "-qc", "other")
+        with self.assertRaises(ValueError):
+            self.advance()
+        self.verify_refusal()
+        git(self.repo, "switch", "-q", "main")
+        for name in ("spec.md", "plan.md", "tasks.md", "CLAUDE.md"):
+            self.combine("changed-" + name)
+            path = self.repo / name if name == "CLAUDE.md" else self.repo / self.feature / name
+            prior = path.read_text()
+            path.write_text(prior.replace("Approval: user", "Approval: pending").replace(
+                self.feature, "specs/002-other"))
+            with self.assertRaises(ValueError):
+                self.advance()
+            self.verify_refusal()
+            path.write_text(prior)
+        self.combine("worker")
+        worker = Path(self.record["state"]["workers"]["T3"]["proof"]["cwd"])
+        (worker / "T3.txt").write_text("changed")
+        with self.assertRaises(ValueError):
+            self.advance()
+        self.verify_refusal()
+        self.assertEqual((worker / "T3.txt").read_text(), "changed")
+
+    def test_ac6_release_guards_after_hook_refusal_and_interruption(self):
+        import anchor_parallel
+        from unittest.mock import patch
+        self.prepare("auto")
+        hook = self.team / ".git/hooks/reference-transaction"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        with self.assertRaises(ValueError):
+            self.advance()
+        hook.unlink()
+        self.verify_refusal()
+        self.assert_unlocked()
+        self.combine("interrupt")
+        call = anchor_parallel._git
+        blocked = []
+
+        def interrupt(root, *args):
+            if args[0] == "read-tree":
+                tip = self.candidate["project_commit"]
+                result = subprocess.run(["git", "-C", self.repo, "update-ref", "HEAD", tip, tip],
+                                        capture_output=True)
+                blocked.append(result.returncode != 0)
+                raise OSError("interruption")
+            return call(root, *args)
+
+        with patch.object(anchor_parallel, "_git", side_effect=interrupt), self.assertRaises(OSError):
+            self.advance()
+        self.assertEqual(blocked, [True])
+        self.verify_refusal()
+        self.assert_unlocked()
+        self.combine("resume")
+        self.advance()
+        self.finish()
+
+
 class BranchUpdateTests(CandidateFixture):
     def test_update_keeps_files_and_index_at_the_exact_verified_revision(self):
         from anchor_parallel import advance

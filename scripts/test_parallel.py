@@ -834,6 +834,129 @@ class WorkerResultTests(RunningFixture):
         self.assertEqual(self.store.read(), record)
 
 
+class WorkflowFixture(RunningFixture):
+    def layout(self, companion):
+        from anchor_parallel import Recovery
+        self.team = self.repo
+        if companion:
+            self.team = self.root / "team"
+            git(self.repo, "clone", "-q", str(self.repo), str(self.team))
+            git(self.team, "config", "user.name", "Test")
+            git(self.team, "config", "user.email", "test@example.invalid")
+            git(self.repo, "switch", "-qc", "main")
+            (self.repo / "docs").mkdir()
+            (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            git(self.repo, "add", "docs")
+            git(self.repo, "commit", "-qm", "Adopt team")
+            self.binding["project_commit"] = git(self.repo, "rev-parse", "HEAD")
+            self.store = Recovery(self.home, self.repo, self.team)
+
+    def restart(self):
+        from anchor_parallel import Recovery
+        self.store = Recovery(self.home, self.repo, self.team)
+        return self.store.read()
+
+    def stage(self, record, task):
+        from anchor_parallel import prepare_checkout, stage_launch
+        checkout = prepare_checkout(self.store, record, task, self.repo, self.team, self.root / task)
+        return stage_launch(self.store, record, task, checkout, True)
+
+    def ready_tasks(self, companion, tasks):
+        from anchor_parallel import confirm_launch, collect
+        self.layout(companion)
+        record = self.reserve(tasks)
+        for task in tasks:
+            owner = "host-" + task
+            record = confirm_launch(self.store, self.stage(record, task), task, owner)
+            proof = self.proof(record, task, task + ".txt")
+            record = collect(self.store, record, task, owner, proof, approved=True)
+        return record
+
+
+class ReassessmentTests(WorkflowFixture):
+    def exercise(self, companion):
+        from anchor_parallel import answer, ask, choose, collect, reassess, resume, stop, transfer
+        record = self.ready_tasks(companion, ["T2", "T3", "T8"])
+        independent = record["state"]["workers"]["T3"]
+        affected = ["T2", "T8"]
+        record = ask(self.store, record, affected, "Change shared plan?", "old")
+        record = answer(self.store, record, {"T2": ("old", "decline"), "T8": ("old", "revise")})
+        record = self.store.save(record, record["binding"], dict(record["state"], hold="Other decision"))
+        plan = self.repo / self.feature / "plan.md"
+        plan.write_text(plan.read_text() + "Approved change\n")
+        git(self.repo, "commit", "-qam", "Revise shared plan")
+        revision = git(self.repo, "rev-parse", "HEAD")
+        record = self.restart()
+        def reopen(tasks, approved=True, commit=revision):
+            return reassess(self.store, record, tasks, "old", "Approve new inputs?", "new",
+                            project_commit=commit, approved=approved)
+
+        with self.assertRaises(ValueError):
+            reopen(affected, False)
+        with self.assertRaises(ValueError):
+            reopen(affected, commit=self.binding["project_commit"])
+        with self.assertRaises(ValueError):
+            reopen(affected)
+        for task in affected:
+            root = Path(record["state"]["workers"][task]["checkout"]["project"])
+            if companion:
+                git(root, "switch", "--quiet", "--detach", revision)
+            else:
+                git(root, "merge", "-q", "--no-edit", revision)
+        with self.assertRaises(ValueError):
+            reopen(["T8"])
+        self.assertEqual(self.store.read(), record)
+        waiting = reopen(affected)
+        self.assertEqual(waiting["binding"]["project_commit"], revision)
+        self.assertEqual(waiting["state"]["workers"]["T3"], independent)
+        self.assertEqual(waiting["state"]["hold"], "Other decision")
+        with self.assertRaises(ValueError):
+            answer(self.store, self.restart(), {"T8": ("old", "approve")})
+        choices = {key: ("new", "approve") for key in affected}
+        active = answer(self.store, self.restart(), choices)
+        self.assertEqual(answer(self.store, self.restart(), choices), active)
+        self.assertEqual(choose(active, approved=set(affected + ["T3"]))["ready"], ["T3"])
+        for task in affected:
+            worker = active["state"]["workers"][task]
+            self.assertNotIn("proof", worker)
+            self.assertIn("old", worker["answers"])
+            self.assertEqual(worker["answers"]["new"], "approve")
+            previous = record["state"]["workers"][task]["proof"]
+            with self.assertRaises(ValueError):
+                collect(self.store, active, task, "host-" + task, previous, approved=True)
+
+        stopped = stop(self.store, active, "T2", inactive={"T2"})
+        active = resume(self.store, self.restart(), stopped["binding"], {"T2": "fresh"}, "T2", verified=True)
+        active = transfer(self.store, active, "T8", "developer", inactive=True)
+        active = transfer(self.store, active, "T8", "returned", inactive=True)
+        for task, owner in (("T2", "fresh"), ("T8", "returned")):
+            proof = record["state"]["workers"][task]["proof"]
+            tip = git(proof["cwd"], "rev-parse", "HEAD")
+            self.assertEqual((Path(proof["cwd"]) / (task + ".txt")).read_text(), task)
+            checks = [dict(command="read task file", revision=tip, count=1, status=0)]
+            updated = dict(proof, revision=tip, checks=checks, scope="new", project_commit=revision)
+            active = collect(self.store, active, task, owner, updated, approved=True)
+        self.assertEqual(active["state"]["workers"]["T3"], independent)
+        self.assertEqual(set(choose(active, approved={"T2","T3","T8"})["ready"]), {"T2","T3","T8"})
+        self.assertEqual(active["state"]["hold"], "Other decision")
+
+    def test_ac3_ac4_ac5_shared_revision(self):
+        self.exercise(False)
+
+    def test_ac3_ac4_ac5_shared_companion_revision(self):
+        self.exercise(True)
+
+    def test_ac3_replace_a_declined_question_without_changing_the_revision(self):
+        from anchor_parallel import ask, answer, reassess
+        record = ask(self.store, self.launch(), ["T3"], "Proceed?", "first")
+        record = answer(self.store, record, {"T3": ("first", "decline")})
+        record = reassess(self.store, record, ["T3"], "first", "Proceed now?", "second",
+                          project_commit=self.binding["project_commit"], approved=True)
+        result = answer(self.store, self.store.read(), {"T3": ("second", "approve")})
+        self.assertEqual(result["state"]["workers"]["T3"]["stage"], "running")
+        self.assertEqual(result["state"]["owners"], record["state"]["owners"])
+
+
 class DecisionTests(RunningFixture):
     def test_two_decisions_apply_once_while_an_independent_task_runs(self):
         from anchor_parallel import ask, answer, status

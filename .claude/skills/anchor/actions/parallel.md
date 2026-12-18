@@ -246,6 +246,14 @@ before synchronizing the team checkout. On refusal, report the changed
 input and preserve the results. Reconcile any pending update before
 rechecking approvals and running fresh combined checks.
 
+After a successful advance in either mode, read the latest record. Call
+reconcile without continuation. Verify that the actual revision and landed
+tasks match the checked selection. Stop on any mismatch or stop request.
+With current authorization, call reconcile with continuing=True on that
+same record. Verify that the returned record has a pending progress
+operation. Pass that returned record to save_progress with the original
+roots. Confirm the saved progress before cleanup.
+
 After a stop or lost reply, call reconcile with the latest saved record.
 Show the actual revision, landed tasks and remaining work. During a stop
 make no further changes. On authorized continuation use continuing=True.

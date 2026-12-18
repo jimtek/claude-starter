@@ -13,6 +13,9 @@ These rules override CLAUDE.md, the skills and the other docs.
 {{KNOWN_FAILURES}}
 
 ## Rules
+- For parallel work, pair each team worktree with its own companion copy.
+  Check both revisions, the runner's actual directory and effective path
+  protections before edits and checks. Keep shared progress in the original.
 - Code, tests, stubs, branches and pull requests belong to the team's repo. Run
   Git there with `git -C <path>`. Everything else belongs to the companion.
 - Commit specs and progress to the companion's `main`. It has no pull requests.

@@ -235,9 +235,55 @@ def release(store, prior, task, *, inactive):
     return store.save(prior, prior["binding"], dict(prior["state"], owners=owners))
 
 
+def _git(root, *args):
+    return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+
+
 def prepare_checkout(store, record, task, project, team, parent):
-    raise NotImplementedError("not implemented")
+    """Create a fresh layout under an unused directory. Never adopt existing files."""
+    from pr_candidate import snapshot_roots, team_repo
+    project, team = (Path(root).resolve(strict=True) for root in (project, team))
+    parent = Path(parent)
+    binding = record["binding"]
+    if (store.read() != record or task not in record["state"]["owners"]
+            or Recovery(store.path.parent, project, team).identities != record["roots"]
+            or team_repo(project) != team or parent.resolve() != parent
+            or any(within(parent, root) for root in (project, team, store.path.parent))
+            or parent.exists() or parent.is_symlink()):
+        raise ValueError("Check the reservation, repository pair and unused destination")
+    base = binding["code_commit"]
+    if (_git(project, "rev-parse", "HEAD") != binding["project_commit"]
+            or _git(team, "rev-parse", "HEAD") != base
+            or _git(team, "branch", "--show-current") != binding["target"]):
+        raise ValueError("Source revision or branch changed")
+    project_copy, code = snapshot_roots((project, team), parent)
+    branch = "feat/worker-" + digest([record["roots"], record["state"]["intent"], task])[:20]
+    parent.mkdir(mode=0o700)
+    if project != team:
+        project_copy.parent.mkdir(parents=True, exist_ok=True)
+        _git(project, "worktree", "add", "-q", "--detach", project_copy, binding["project_commit"])
+    code.parent.mkdir(parents=True, exist_ok=True)
+    _git(team, "worktree", "add", "-q", "-b", branch, code, base)
+    return dict(project=str(project_copy), code=str(code), branch=branch, base=base,
+                roots=record["roots"], project_commit=binding["project_commit"])
 
 
 def verify_checkout(checkout, cwd, revision, protected):
-    raise NotImplementedError("not implemented")
+    """The host must confirm effective protections for these exact paths."""
+    from pr_candidate import team_repo
+    code, project = Path(checkout["code"]), Path(checkout["project"])
+    cwd = Path(cwd).resolve()
+    detail = f"Expected {code} with {project}, tested {cwd} at {revision}"
+    if protected is not True or cwd != code or code.resolve() != code or project.resolve() != project:
+        raise ValueError(detail)
+    for path, identity in zip((project, code), checkout["roots"]):
+        info = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
+        if [info.st_dev, info.st_ino] != identity:
+            raise ValueError(detail)
+    if (_git(code, "branch", "--show-current") != checkout["branch"]
+            or _git(code, "rev-parse", "HEAD") != revision
+            or (project != code and _git(project, "rev-parse", "HEAD") != checkout["project_commit"])
+            or team_repo(project) != code
+            or subprocess.run(["git", "-C", code, "merge-base", "--is-ancestor",
+                               checkout["base"], revision]).returncode):
+        raise ValueError(detail)

@@ -574,3 +574,7 @@ def choose(record, ids=(), *, automatic=False, approved, requires=None, integrat
             option = "/anchor parallel integrate " + " ".join(subset) if subset else "/anchor parallel status"
             raise ValueError(f"Check prerequisites and blockers {blockers}. Try {option}")
     return dict(target=binding["target"], ready=eligible, selected=selected, blockers=blockers)
+
+
+def combine(record, project, team, parent, ids, check, *, approved, requires, integrated):
+    raise NotImplementedError("not implemented")

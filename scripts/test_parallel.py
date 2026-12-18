@@ -1000,5 +1000,56 @@ class ProgressRestartTests(CandidateFixture):
             self.assertEqual(git(self.repo, "rev-parse", "HEAD"), candidate["revision"])
 
 
+class CompletionTests(CandidateFixture):
+    def integrated(self):
+        from anchor_parallel import advance, reconcile, save_progress
+        r = self.ready()
+        candidate = self.combine(r, ["T8"])
+        pending = advance(self.store, r, self.repo, candidate, default="main", approved=True)
+        landed = reconcile(self.store, pending, self.repo, continuing=True)["record"]
+        return save_progress(self.store, landed, self.repo, self.repo)
+
+    def test_repeat_after_interrupted_cleanup_preserves_pending_work(self):
+        from anchor_parallel import complete, choose
+        from unittest.mock import patch
+        saved = self.integrated()
+        workers = saved["state"]["workers"]
+        code = Path(workers["T8"]["checkout"]["code"])
+        other = Path(workers["T3"]["checkout"]["code"])
+        head = git(self.repo, "rev-parse", "HEAD")
+        analysis = dict(self.analysis)
+        analysis["pairs"] = {("T2","T9"): (True, "independent")}
+        with patch.object(self.store, "save", side_effect=OSError("lost reply")):
+            with self.assertRaises(OSError):
+                complete(self.store, saved, self.repo, self.repo, analysis)
+        report = complete(self.store, self.store.read(), self.repo, self.repo, analysis)
+        self.assertFalse(code.exists())
+        self.assertTrue(other.exists())
+        self.assertEqual(report["remaining"], ["T3"])
+        self.assertEqual(report["integrated"]["T8"]["revision"], workers["T8"]["integrated_revision"])
+        self.assertTrue(report["integrated"]["T8"]["checks"])
+        self.assertIn("T9", report["eligible"])
+        self.assertEqual(report["target"], "feat/sample")
+        self.assertIn("/anchor parallel integrate T3", report["commands"])
+        self.assertEqual(choose(self.store.read(), ["T8"], approved=set())["selected"], [])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
+        self.assertNotIn("T9", self.store.read()["state"]["owners"])
+
+    def test_keep_dirty_ignored_and_unrelated_entries(self):
+        from anchor_parallel import complete
+        saved = self.integrated()
+        path = Path(saved["state"]["workers"]["T8"]["checkout"]["code"])
+        (self.repo / ".git/info/exclude").write_text("ignored\n")
+        for name in ("ignored","untracked","T8.txt"):
+            local = path / name
+            local.write_text("keep")
+            report = complete(self.store, self.store.read(), self.repo, self.repo, self.analysis)
+            self.assertIn(str(path), report["retained"])
+            self.assertEqual(local.read_text(), "keep")
+            if name != "T8.txt":
+                local.unlink()
+        self.assertTrue((self.repo / "T8.txt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

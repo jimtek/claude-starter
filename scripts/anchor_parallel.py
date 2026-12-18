@@ -429,3 +429,11 @@ def status(store, eligible=()):
                            }.get(stage, "inspect worker"))
     return dict(tasks=tasks, eligible=list(eligible), mode=binding["mode"],
                 target=binding["target"], hold=state.get("hold"), pending=state.get("pending"))
+
+
+def focus(store, task=None):
+    raise NotImplementedError("not implemented")
+
+
+def transfer(store, record, task, owner, *, inactive):
+    raise NotImplementedError("not implemented")

@@ -1,6 +1,9 @@
 """Exercise task coordination with disposable project and companion roots."""
 
 import itertools
+import json
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +14,69 @@ from anchor_parallel import discover
 
 def git(root, *args):
     return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+
+
+class ProtectionTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    scripts = ("scripts/anchor_parallel.py", "scripts/test_parallel.py")
+
+    def copy_starter(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        copy = Path(temp.name)
+        for name in ("README.md", "CLAUDE.md", "SPEC.md", "REVIEW.md", ".gitignore",
+                     ".claude/settings.json", ".claude/skills", ".githooks", "tests/README.md",
+                     "specs/_template", "docs", ".anchor/risk-policy.json", "scripts"):
+            src = self.root / name
+            dest = copy / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                shutil.copytree(src, dest, symlinks=True)
+            else:
+                shutil.copy2(src, dest)
+        return copy
+
+    def check(self, copy, failure=None):
+        result = subprocess.run(["scripts/check-starter.sh"], cwd=copy, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(result.returncode, int(bool(failure)), result.stdout)
+        if failure:
+            self.assertIn(failure, result.stdout)
+
+    def test_checker_requires_parallel_scripts(self):
+        copy = self.copy_starter()
+        for name in self.scripts:
+            with self.subTest(name=name):
+                path = copy / name
+                saved = path.rename(path.with_suffix(".saved"))
+                try:
+                    self.check(copy, "missing file: " + name)
+                finally:
+                    saved.rename(path)
+                self.check(copy)
+
+    def test_checker_requires_parallel_script_edit_protections(self):
+        copy = self.copy_starter()
+        path = copy / ".claude/settings.json"
+        original = path.read_text()
+        for name in self.scripts:
+            with self.subTest(name=name):
+                rule = f"Edit(/{name})"
+                settings = json.loads(original)
+                ask = settings["permissions"]["ask"]
+                self.assertIn(rule, ask)
+                ask.remove(rule)
+                path.write_text(json.dumps(settings))
+                try:
+                    self.check(copy, f"protected path: {rule} has no ask or deny rule")
+                finally:
+                    path.write_text(original)
+                self.check(copy)
+
+    def test_verification_runs_parallel_suite(self):
+        workflow = (self.root / ".github/workflows/starter-checks.yml").read_text()
+        jobs = dict(re.findall(r"^  (\w+):\n(.*?)(?=^  \w+:|\Z)", workflow, re.M | re.S))
+        self.assertIn("        run: python3 scripts/test_parallel.py", jobs["verification"].splitlines())
 
 
 class SelectionTests(unittest.TestCase):

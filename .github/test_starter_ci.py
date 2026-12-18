@@ -1,0 +1,88 @@
+"""Check the starter workflow without contacting GitHub."""
+from collections import Counter
+from pathlib import Path
+import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
+import unittest
+
+HERE = Path(__file__).resolve().parent
+WORKFLOW = (HERE / "workflows/starter-checks.yml").read_text()
+JOBS = dict(re.findall(r"^  (\w+):\n(.*?)(?=^  \w+:|\Z)", WORKFLOW.split("jobs:\n")[1], re.M | re.S))
+CONTROLLERS = [f"controller_{i}" for i in range(1, 7)]
+REQUIRED = ["starter", "verification", "lint", *CONTROLLERS]
+GUARD = "github.repository == 'jimtek/claude-starter'"
+
+
+class StarterCI(unittest.TestCase):
+    def test_controller_partition(self):
+        self.assertTrue((HERE / "controller_groups.py").is_file(), "missing controller groups")
+        import controller_groups as ci
+        import test_anchor_local
+        suite = unittest.defaultTestLoader.loadTestsFromModule(test_anchor_local)
+        expected = [test.id() for case in suite for test in case]
+        self.assertEqual(len(ci.GROUPS), len(CONTROLLERS))
+        actual = []
+        for index, job in enumerate(CONTROLLERS, 1):
+            self.assertIn(f"run: python3 .github/controller_groups.py {index}\n", JOBS[job])
+            selected = list(ci.select(index, ci.GROUPS))
+            self.assertTrue(selected)
+            actual.extend(test.id() for test in selected)
+        self.assertEqual(Counter(actual), Counter(expected))
+        self.assertEqual(len(set(actual)), len(actual))
+        first, *rest = ci.GROUPS
+        for bad in (rest, [[], *rest], [first[1:], *rest], [first + first[:1], *rest]):
+            with self.subTest(size=len(bad)), self.assertRaises(ValueError):
+                ci.select(1, bad)
+
+    def test_suite_inventory_and_protections(self):
+        self.assertEqual(set(JOBS), {*REQUIRED, "checks"})
+        self.assertIn("on: pull_request\n", WORKFLOW)
+        self.assertIn("permissions:\n  contents: read\n\n", WORKFLOW)
+        for job in REQUIRED:
+            steps = JOBS[job]
+            self.assertIn(f"    if: {GUARD}\n", steps)
+            self.assertNotIn("needs:", steps)
+            self.assertIn("uses: actions/checkout@v7\n        with:\n          persist-credentials: false", steps)
+        for job, commands in {
+            "starter": ["git config core.hooksPath .githooks", "scripts/check-starter.sh",
+                        "scripts/test-check-starter.sh", "python3 .github/test_starter_ci.py"],
+            "verification": ["python3 scripts/test_pr_candidate.py", "python3 scripts/test_risk.py",
+                             "python3 scripts/test_merge_check.py", "CURRENT_REVIEW_INTRODUCTION",
+                             "Keep the audit owner", "LocalTests.test_public_review_instructions_in_companion_drafts"],
+            "lint": ["shellcheck scripts/*.sh .githooks/*", "VERSION: 1.7.12",
+                     "SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8",
+                     "sha256sum -c -", '"$RUNNER_TEMP/actionlint"'],
+        }.items():
+            for command in commands:
+                self.assertIn(command, JOBS[job])
+
+    def test_required_result(self):
+        job = JOBS["checks"]
+        self.assertIn(f"    if: always() && {GUARD}\n", job)
+        needs = re.search(r"^    needs: \[(.+)\]$", job, re.M)
+        self.assertIsNotNone(needs)
+        self.assertCountEqual(needs[1].split(", "), REQUIRED)
+        self.assertIn("RESULTS: ${{ toJSON(needs) }}", job)
+        script = textwrap.dedent(job.split("run: |\n")[1])
+        def passes(results):
+            return subprocess.run(["bash", "-ec", script], env=dict(os.environ, RESULTS=json.dumps(results)),
+                                  capture_output=True).returncode == 0
+
+        complete = {key: {"result": "success"} for key in REQUIRED}
+        self.assertTrue(passes(complete))
+        self.assertFalse(passes({}))
+        for key in REQUIRED:
+            partial = complete.copy()
+            del partial[key]
+            self.assertFalse(passes(partial))
+            for result in ("failure", "skipped", "cancelled", ""):
+                with self.subTest(job=key, result=result):
+                    self.assertFalse(passes({**partial, key: {"result": result}}))
+
+
+if __name__ == "__main__":
+    unittest.main()

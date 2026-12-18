@@ -391,6 +391,79 @@ refusal and retry the same action after restoring the prerequisite.
   `"timeout"` for an uncertain write and reconcile the remote before
   retrying. No approval covers a merge or a changed proposal.
 
+### Targeted local follow-up checks
+
+Reviewer coverage and test execution are separate. Standard reviews still
+cover every criterion. Accelerated reviews must still establish prior
+coverage before focusing. A verified local follow-up on either path may
+reuse checks. First reviews, recovery without a trustworthy original,
+authenticated runs, merge checks and direct verification run the full
+suite. A missing map keeps the default behavior.
+
+**Optional host configuration.** After the owner approves the complete
+mapping, store `review-checks.json` next to the private registration's
+`policy.json`. Keep it owner-only, outside both repositories. Never read
+a map from the candidate. Do not copy this example without adapting it.
+The owner must verify that a successful full runner covers *every* named
+command and that the groups can run independently. Include all indirect
+dependencies. Omit uncertain paths to require a full run.
+
+For a companion with a sibling named `team`, a runner that runs exactly
+these three checks could use this map. Replace the placeholder with the
+SHA-256 of the approved executable `scripts/run-checks.sh` bytes. The
+commands run from the project root inside the offline worker.
+
+```json
+{
+  "runner_sha256": "<64 hexadecimal digits>",
+  "commands": {
+    "controller": ["python3", "scripts/test_anchor_local.py"],
+    "team-tests": ["/bin/sh", "-ec", "cd ../team && python3 -m unittest discover"],
+    "lint": ["/bin/sh", "-ec", "cd ../team && shellcheck scripts/*.sh"]
+  },
+  "always": ["lint"],
+  "affected": {
+    "project/specs/": ["lint"],
+    "team/src/": ["team-tests"],
+    "team/tests/": ["team-tests"]
+  }
+}
+```
+
+Use `project/` for a standalone checkout or the companion. Use `team/`
+only for the second checkout. A trailing slash matches a directory tree.
+Other keys are exact paths. Matching rules accumulate. Map a path to
+every group that reads it. Include the review history file if its changes
+can be classified safely. Never narrow checks whose outcome depends on
+unmapped state, time, previous processes or undeclared inputs.
+
+The controller checks the previous private original, history and all
+parent diffs since the previous reviewed commits. It binds the result to
+the registered roots, installation pin, runner, map and single worker
+profile. A change to those inputs, missing evidence, an unknown path,
+or a selection that saves no work falls back to a full run. Changing
+the approved map requires a fresh baseline. Remove the map to disable
+reuse. Older reports remain valid but cannot provide this evidence.
+
+Show `verification.ran`, `reused`, `source` when present, and `reason`
+from the controller. A failed or stale check stops before dispatch.
+Restore the prerequisite and repeat the same review command. Never
+count a fallback, failed run or missing receipt as a targeted pass.
+
+**Approved local publication.** Require the original review, decisions
+and coverage chain. Missing review authority requires a fresh full review.
+Check every intervening parent. Only approved project bookkeeping may
+differ from the reviewed inputs. Keep the companion's team commit fixed.
+
+For an explicitly approved creation or update, trace targeted selections
+back to a full isolated run. Match the private originals, registered roots,
+feature, revisions, runner, ordered map, installation pin and runtime.
+Reuse every group, including mandatory checks, only with complete proof.
+Otherwise run the full suite in isolation. Stop on a failed check or
+revision mismatch. Before push, recheck the bound evidence, inputs, PR
+and destination after hooks. A change requires fresh approval. Keep this
+proof private. Direct `verify_local` always runs the full suite.
+
 ### Trusted final review and PR verification
 
 The following host requirements apply to authenticated mode.
@@ -617,13 +690,15 @@ location. Run `/anchor open-pr` to verify complete final coverage — a clean
 `full review` (or older `all tasks` entry), or an Accelerated `focused review`
 chain linked back to a full base across every applicable repo — with zero
 open blockers, explicit individual decisions for any non-blocking Important
-findings, and passing `scripts/run-checks.sh` on the exact candidate. Push and
-PR creation require approval; publication consent never waives a finding. You
+findings, and complete check coverage for the candidate. Run the full suite
+unless [verified local reuse](#targeted-local-follow-up-checks) applies.
+Push and PR creation require approval. Publication consent never waives a finding. You
 merge. Run `/anchor retro` after the merge. The initial setup PR uses its own
 process.
 
 A local lesson or unrelated team edit can stay in its original checkout.
-Follow “Trusted final review and PR verification” for both actions.
+Follow “Local final reviews” in local mode and “Trusted final review and
+PR verification” in authenticated mode.
 Run checks in disposable snapshots inside the worker. Any unreviewed change to
 code, requirements, tests, configuration or prior review evidence blocks
 verification and requires another final review (or exact retry steps on a check
@@ -715,8 +790,9 @@ Details: `docs/interviews.md`.
   the last task. For checker regressions, `scripts/test-check-starter.sh
   --match "Git hook"` runs cases whose section or name contains that text.
   A missing match or a failed case returns a nonzero exit code.
-- In a final review the isolated worker runs the full `scripts/run-checks.sh`
-  directly. Require a pass for the committed revisions. In an interim
+- Final reviews require passing isolated checks on the committed revisions.
+  Run the full `scripts/run-checks.sh` except for eligible
+  [local follow-ups](#targeted-local-follow-up-checks). In an interim
   review keep running it directly in the project.
 - Setup adds a smoke check for the real entry point when one exists. Otherwise
   the first feature that adds an entry point plans the check. A companion

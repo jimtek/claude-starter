@@ -196,8 +196,8 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   Scope covers affected criteria for **evidence only** (unchanged spec and
   code), the finding, fix, callers, dependencies and tests for a
   **contained fix**, or every affected area for a **shared change**; missing,
-  stale or uncertain coverage falls back to a `full review`. Every final review
-  runs `scripts/run-checks.sh` in an isolated worker on the committed inputs.
+  stale or uncertain coverage falls back to a `full review`. Final reviews
+  run checks in an isolated worker on the committed inputs.
   The host supplies the trusted workflow and full pin. If either the pin or
   worker is unavailable, restore it and retry `/anchor review <spec folder>`.
   No clean review is saved. Interim reviews cannot authorize publication.
@@ -206,6 +206,10 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   consent and clean inputs. After the isolated checks, request
   `/anchor review <spec folder>` for the merged revision. Resolve other
   conflicts yourself, including all conflicts in a companion's team repo.
+- **Targeted checks.** Both brief paths allow verified local follow-ups to
+  reuse unaffected groups under an approved private map. See “Targeted local
+  follow-up checks” in docs/workflow.md. First reviews and uncertain check
+  coverage require the full suite. Reviewer coverage stays unchanged.
 - **Local final reviews** are the default on new unrestricted installations.
   Setup, adoption and upgrade install the independent controller. Check
   its status for the mode and pin. The fresh reviewer sees disposable
@@ -363,7 +367,10 @@ Example:
 ## open-pr / pr
 Check review coverage and each finding's outcome. Show the proposed PR
 and any pending bookkeeping diff. After approval, commit the approved
-records and verify the candidate in a clean snapshot before publishing.
+records and verify the candidate before publishing. Local publication can
+reuse all verified groups, including mandatory checks, when only approved
+bookkeeping differs. Uncertain check proof requires a full isolated run.
+Missing review authority blocks publication.
 Run the action again to update the same PR or check its current CI status.
 
     /anchor open-pr [spec folder]
@@ -393,8 +400,9 @@ the team receives only its own PR.
 Verification checks the latest clean `full review`, older `all tasks` entry, or
 Accelerated `focused review` chain back to a full base across every applicable
 repo, checks each finding's outcome as described under review, rejects
-unreviewed changes or altered review history, and runs
-`scripts/run-checks.sh` before any push or PR creation. If the chain relies
+unreviewed changes or altered review history, and requires complete check
+coverage. Authenticated publication always runs `scripts/run-checks.sh`.
+If the chain relies
 on an older `all tasks` entry with unmet criteria, stop and request a fresh
 full review with `/anchor review <spec folder>`. Blockers (`Blockers:`
 on `Scope:`, or unmet criteria, regressions, security issues, data-loss risks

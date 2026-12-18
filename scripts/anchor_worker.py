@@ -115,14 +115,26 @@ def suite(q, session, runtime):
 
     verify()
     checks = list(runtime.get("setup", []))
+    selection = session / "selection.json"
+    targeted = operation == "review" and selection.is_file()
     if operation == "readiness":
         if not runtime.get("readiness"):
             raise ValueError("restore approved readiness checks")
         checks.extend(runtime["readiness"])
+    elif targeted:
+        # This session is private to the installed controller and worker.
+        plan = json.loads(selection.read_text())
+        profile = {k: v for k, v in runtime.items() if k != "client"}
+        if (plan["heads"] != [q["project_commit"], q["code_commit"]]
+                or plan["runtime"] != profile or not plan["commands"]):
+            raise ValueError("review selection changed, repeat verification")
+        checks.extend(plan["commands"])
     else:
         checks.append(["./scripts/run-checks.sh"])
     run_container(runtime, tree, str(copies[0].relative_to(tree)), checks)
     verify()
+    if targeted:
+        (session / "selection-passed").touch(exist_ok=False)
     return {key: q[key] for key in ("run_id", "operation", "project_commit", "code_commit")}
 
 

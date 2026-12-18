@@ -106,6 +106,21 @@ independent tasks during a hold. Never run an alternative without a choice.
 Preserve mode, ownership and remaining work. Report existing results on retry.
 
 
+## Save integrated progress
+
+After verifying the landed revision, use save_progress with the latest
+record and the original project and code paths. Only the main agent
+writes progress. Confirm the selected tasks, sequence, test hashes,
+changes, decisions and check evidence. Keep secrets and private host
+paths out of permanent proof. Commit only the selected progress in the
+project or companion. Leave other edits, reviews and handoff notes alone.
+
+After an interrupted save, reread the record, branch, index and files.
+Retry this step only for verified missing progress. Never merge again.
+If inputs conflict, preserve the files and explain what changed. Verify
+the saved progress commit and corrected pointers before cleanup.
+
+
 ## Combine verified results
 
 For a nonempty selection, call combine on the actual project and code

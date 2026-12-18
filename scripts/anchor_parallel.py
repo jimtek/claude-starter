@@ -725,9 +725,15 @@ def reconcile(store, record, team, *, continuing=False):
         raise ValueError(f"Unexpected destination {actual}. Inspect before retrying.")
     if operation == "advance":
         _guard_target(team, pending["target"], actual, pending["revision"])
-        if continuing:
-            next_op = dict(pending, operation="progress") if landed else None
-            record = _save(store, record, pending=next_op)
+    if continuing and (operation == "advance" or state.get("stopped") or state.get("paused")):
+        next_op = dict(pending, operation="progress") if landed else None
+        changes = {}
+        if landed:
+            remaining = sorted(set(state.get("paused", [])) - set(pending["selected"]))
+            changes.update(paused=remaining, stopped=False)
+            if not remaining and state.get("hold") == "Stopped work":
+                changes["hold"] = None
+        record = _save(store, record, pending=next_op, **changes)
     done = [key for key in state["selected"] if state["workers"].get(key, {}).get("stage") == "integrated"
             or landed and key in pending["selected"]]
     return dict(record=record, revision=actual, landed=done,

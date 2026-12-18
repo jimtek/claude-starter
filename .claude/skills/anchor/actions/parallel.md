@@ -247,8 +247,10 @@ input and preserve the results. Reconcile any pending update before
 rechecking approvals and running fresh combined checks.
 
 After a successful advance in either mode, read the latest record. Call
-reconcile without continuation. Verify that the actual revision and landed
-tasks match the checked selection. Stop on any mismatch or stop request.
+reconcile without continuation. Match the actual revision to the checked
+commit. The landed list includes earlier integrations. Verify it contains
+exactly the previously integrated tasks and this selection. Stop on any
+mismatch or stop request.
 With current authorization, call reconcile with continuing=True on that
 same record. Verify that the returned record has a pending progress
 operation. Pass that returned record to save_progress with the original

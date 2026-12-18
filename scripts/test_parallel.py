@@ -871,6 +871,174 @@ class ProgressTests(CandidateFixture):
         self.assertEqual(self.store.read(), record)
 
 
+class ProgressRaceTests(CandidateFixture):
+    prepared = ProgressTests.prepared
+
+    def setup_progress(self, companion, mode):
+        self.binding["mode"] = mode
+        self.record = self.prepared(companion)
+        self.parent = git(self.project, "rev-parse", "HEAD")
+        self.index = self.project / ".git/index"
+        self.lock = self.index.with_name("index.lock")
+        self.note = self.project / "handoff"
+        self.note.write_text("staged")
+        git(self.project, "add", "handoff")
+        self.note.write_text("working")
+
+    def save(self):
+        from anchor_parallel import save_progress
+        return save_progress(self.store, self.record, self.project, self.repo)
+
+    def check_recovery(self):
+        saved = self.save()
+        self.assertIsNone(saved["state"]["pending"])
+        self.assertEqual(git(self.project, "rev-list", "--count", self.parent + "..HEAD"), "1")
+        self.assertEqual(self.tasks.read_text().count("- Done: yes"), 1)
+        self.assertEqual(self.plan.read_text().count("### T3: Work"), 1)
+        self.assertEqual(git(self.project, "show", ":handoff"), "staged")
+        self.assertEqual(self.note.read_text(), "working")
+        self.assertEqual(git(self.project, "diff", "--cached", "--name-only"), "handoff")
+        if self.repo != self.project:
+            self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.record["state"]["pending"]["revision"])
+
+    def at_branch_write(self, callback, *, after=False):
+        # Synchronize an independent Git command with the exact write, without sleeps.
+        from unittest.mock import patch
+        call = subprocess.check_output
+
+        def barrier(args, **kwargs):
+            if len(args) < 4 or args[3] not in ("commit", "update-ref"):
+                return call(args, **kwargs)
+            if not after:
+                callback()
+            result = call(args, **kwargs)
+            if after:
+                callback()
+            return result
+
+        return patch("subprocess.check_output", side_effect=barrier)
+
+    def competing_commit(self, companion, mode):
+        self.setup_progress(companion, mode)
+        tree = git(self.project, "write-tree")
+        other = git(self.project, "commit-tree", tree, "-p", self.parent, "-m", "Other writer")
+
+        # Use an independent process outside the intercepted progress command.
+        def compete():
+            subprocess.run(["git", "-C", self.project, "update-ref", "HEAD", other, self.parent],
+                           check=True)
+
+        with self.at_branch_write(compete), self.assertRaises(ValueError):
+            self.save()
+        self.assertEqual(git(self.project, "rev-parse", "HEAD"), other)
+        self.assertEqual(git(self.project, "show", "HEAD:handoff"), "staged")
+        self.assertEqual(self.store.read(), self.record)
+        self.assertEqual(self.note.read_text(), "working")
+        git(self.project, "branch", "other-work", other)
+        git(self.project, "update-ref", "HEAD", self.parent, other)
+        self.check_recovery()
+        self.assertEqual(git(self.project, "show", "other-work:handoff"), "staged")
+
+    def test_ac7_locked_index_and_rejected_hook_prevent_commit(self):
+        self.setup_progress(True, "manual")
+        hook = self.project / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+            self.save()
+        self.assertEqual(git(self.project, "rev-parse", "HEAD"), self.parent)
+        hook.unlink()
+        self.lock.write_bytes(b"other writer")
+        before = self.index.read_bytes()
+        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+            self.save()
+        self.assertEqual(git(self.project, "rev-parse", "HEAD"), self.parent)
+        self.assertEqual(self.index.read_bytes(), before)
+        self.assertEqual(self.lock.read_bytes(), b"other writer")
+        self.assertEqual(self.store.read(), self.record)
+        self.lock.unlink()
+        self.check_recovery()
+
+    def interrupt_after_commit(self):
+        def interrupt():
+            raise OSError("lost reply")
+
+        with self.at_branch_write(interrupt, after=True), self.assertRaisesRegex(OSError, "lost reply"):
+            self.save()
+        self.assertEqual(self.store.read(), self.record)
+        self.assertFalse(self.lock.exists())
+        self.assertEqual(git(self.project, "rev-parse", "HEAD^"), self.parent)
+
+    def test_ac5_retry_validates_all_entries_before_repair(self):
+        self.setup_progress(False, "manual")
+        self.interrupt_after_commit()
+        git(self.project, "update-index", "--chmod=+x", "CLAUDE.md")
+        before = git(self.project, "ls-files", "--stage")
+        with self.assertRaises(ValueError):
+            self.save()
+        self.assertEqual(git(self.project, "ls-files", "--stage"), before)
+        self.assertEqual(self.store.read(), self.record)
+        git(self.project, "update-index", "--chmod=-x", "CLAUDE.md")
+        self.check_recovery()
+
+    def race_staging(self, companion, mode, retry):
+        import os
+        from unittest.mock import patch
+
+        self.setup_progress(companion, mode)
+        if retry:
+            self.interrupt_after_commit()
+        blob = git(self.project, "hash-object", "-w", "handoff")
+        results = []
+        replace = os.replace
+        call = subprocess.check_output
+
+        def stage():
+            result = subprocess.run(["git", "-C", self.project, "update-index", "--cacheinfo",
+                                     "100755", blob, "CLAUDE.md"], capture_output=True)
+            results.append(result)
+
+        def index_command(args, **kwargs):
+            if args[3:4] and args[3] == "update-index" and "CLAUDE.md" in args and not kwargs.get("env"):
+                stage()
+            return call(args, **kwargs)
+
+        def index_replace(source, destination):
+            if Path(destination) == self.index:
+                stage()
+            return replace(source, destination)
+
+        with patch("subprocess.check_output", side_effect=index_command), patch("os.replace", index_replace):
+            self.save()
+        self.assertEqual(len(results), 1)
+        if results[0].returncode == 0:
+            self.assertEqual(git(self.project, "show", ":CLAUDE.md"), "working")
+            self.assertTrue(git(self.project, "ls-files", "-s", "CLAUDE.md").startswith("100755 "))
+        else:
+            self.assertIn(b"index.lock", results[0].stderr)
+        self.assertEqual(git(self.project, "show", ":handoff"), "staged")
+        self.assertIsNone(self.store.read()["state"]["pending"])
+        self.assertEqual(git(self.project, "rev-list", "--count", self.parent + "..HEAD"), "1")
+
+    def test_ac6_competing_commit_keeps_its_tree(self):
+        self.competing_commit(False, "auto")
+
+    def test_ac7_companion_competing_commit_keeps_its_tree(self):
+        self.competing_commit(True, "manual")
+
+    def test_ac7_staging_during_first_save(self):
+        self.race_staging(True, "manual", False)
+
+    def test_ac6_staging_during_first_save(self):
+        self.race_staging(False, "auto", False)
+
+    def test_ac5_staging_during_companion_repair(self):
+        self.race_staging(True, "auto", True)
+
+    def test_ac5_staging_during_standalone_repair(self):
+        self.race_staging(False, "manual", True)
+
+
 class BranchUpdateTests(CandidateFixture):
     def test_update_keeps_files_and_index_at_the_exact_verified_revision(self):
         from anchor_parallel import advance

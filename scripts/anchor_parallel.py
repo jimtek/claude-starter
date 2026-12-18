@@ -625,5 +625,80 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
                 target=binding["target"], source=record["checksum"])
 
 
+def _guard_target(team, target, base, revision):
+    if (_git(team, "symbolic-ref", "-q", "HEAD") != "refs/heads/" + target
+            or _git(team, "rev-parse", "HEAD") != base):
+        raise ValueError("The destination moved")
+    gitdir = Path(_git(team, "rev-parse", "--absolute-git-dir"))
+    if any((gitdir / marker).exists() for marker in (
+            "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge",
+            "rebase-apply", "sequencer", "index.lock")):
+        raise ValueError("Finish the current Git operation first")
+    if _git(team, "--no-optional-locks", "status", "--porcelain",
+            "--untracked-files=no", "--ignore-submodules=none"):
+        raise ValueError("Protect staged and unstaged work before integration")
+    # Check every new path, including ignored entries and dangling symlinks.
+    paths = subprocess.check_output(["git", "-C", team, "diff", "-z", "--name-only",
+                                     "--no-renames", "--diff-filter=A", base, revision, "--"])
+    for name in paths.split(b"\0"):
+        if not name:
+            continue
+        path = Path(team)
+        for part in Path(os.fsdecode(name)).parts:
+            path /= part
+            if path.is_symlink() or path.exists() and not path.is_dir():
+                raise ValueError(f"Local path blocks integration: {path}")
+        if path.exists():
+            raise ValueError(f"Local directory blocks integration: {path}")
+
+
+def _fast_forward(team, target, base, revision):
+    """Have Git lock the expected ref before touching the checked-out tree."""
+    with subprocess.Popen(["git", "-C", team, "update-ref", "--stdin"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as txn:
+        txn.stdin.write(f"start\nupdate refs/heads/{target} {revision} {base}\nprepare\n")
+        txn.stdin.flush()
+        if txn.stdout.readline() != "start: ok\n" or txn.stdout.readline() != "prepare: ok\n":
+            raise ValueError("Git refused the expected branch update")
+        try:
+            _guard_target(team, target, base, revision)
+            _git(team, "read-tree", "-m", "-u", base, revision)
+        except Exception:
+            txn.communicate("abort\n")
+            raise
+        result, _ = txn.communicate("commit\n")
+        if txn.returncode or result != "commit: ok\n":
+            raise ValueError("Check the actual branch, index and files before retrying")
+
+
 def advance(store, record, team, candidate, *, default, approved):
-    raise NotImplementedError("not implemented")
+    import fcntl
+    target = candidate["target"]
+    base, revision = candidate["base"], candidate["revision"]
+    if (approved is not True or not default or target == default or target != record["binding"]["target"]
+            or record["state"].get("pending") or candidate["source"] != record["checksum"]
+            or not all(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", x) for x in (base, revision))):
+        raise ValueError("Verify destination, authorization and current selection")
+    _check_results(candidate["report"]["checks"], revision)
+    common = Path(_git(team, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
+    if ([common.st_dev, common.st_ino] != record["roots"][1]
+            or _git(candidate["code"], "rev-parse", "HEAD") != revision
+            or _git(candidate["project"], "rev-parse", "HEAD") != candidate["project_commit"]
+            or subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor", base, revision]).returncode):
+        raise ValueError("Recheck the combined candidate")
+    _guard_target(team, target, base, revision)
+    pending = _save(store, record, pending=dict(candidate, operation="advance"))
+    directory = os.open(store.path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if store.read() != pending:
+            raise ValueError("Stop or record change before integration")
+        _guard_target(team, target, base, revision)
+        if base != revision:
+            _fast_forward(team, target, base, revision)
+        if (_git(team, "rev-parse", "HEAD") != revision or
+                _git(team, "write-tree") != _git(team, "rev-parse", revision + "^{tree}")):
+            raise ValueError("Reconcile the branch and index before retrying")
+        return pending
+    finally:
+        os.close(directory)

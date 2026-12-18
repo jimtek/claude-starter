@@ -657,6 +657,149 @@ class LaunchRecoveryTests(RunningFixture):
         self.assertEqual(self.branches, git(self.team, "branch", "--list"))
 
 
+class LaunchStopTests(RunningFixture):
+    failed_second_launch = LaunchRecoveryTests.failed_second_launch
+    assign = LaunchRecoveryTests.assign
+    recover = LaunchRecoveryTests.recover
+
+    def check_order(self, companion, task, stop_first):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from anchor_parallel import (Recovery, choose, confirm_launch, resume, status,
+                                     stop, transfer)
+
+        self.failed_second_launch(companion)
+        worker = self.assign(self.pending)
+        edit = self.second / "unfinished"
+        edit.write_text("preserve")
+        # Both operations see the same record. Delay one reply across the other write.
+        waiting, release = Event(), Event()
+
+        def delayed():
+            waiting.set()
+            self.assertTrue(release.wait(10))
+            if stop_first:
+                return confirm_launch(self.store, self.held, "T3", worker)
+            return stop(self.store, self.held, task, inactive=set())
+
+        with ThreadPoolExecutor(1) as pool:
+            reply = pool.submit(delayed)
+            self.assertTrue(waiting.wait(10))
+            if stop_first:
+                stop(self.store, self.held, task, inactive=set())
+            else:
+                confirm_launch(self.store, self.held, "T3", worker)
+            release.set()
+            with self.assertRaises(ValueError):
+                reply.result()
+
+        self.store = Recovery(self.home, self.repo, self.team)
+        latest = self.store.read()
+        if stop_first:
+            self.recover("unknown")
+            with self.assertRaises(ValueError):
+                resume(self.store, self.store.read(), self.binding, {}, task, verified=True)
+            if companion:
+                record = self.recover("existing", worker=worker, protected=True)
+            else:
+                record = confirm_launch(self.store, self.store.read(), "T3", worker)
+        else:
+            record = stop(self.store, latest, task, inactive=set())
+
+        self.assertEqual(status(self.store)["tasks"]["T3"]["stage"], "stopping")
+        self.assertEqual(record["state"]["owners"]["T3"], worker)
+        self.assertEqual(record["state"]["workers"]["T2"]["stage"], "running" if task else "stopping")
+        self.assertTrue(record["state"]["hold"])
+        self.assertEqual(self.assignments, ["T2", "T3"])
+        with self.assertRaises(ValueError):
+            confirm_launch(self.store, record, "T3", worker)
+        with self.assertRaises(ValueError):
+            resume(self.store, record, self.binding, {"T3": "fresh"}, "T3", verified=True)
+        with self.assertRaises(ValueError):
+            transfer(self.store, record, "T3", "developer", inactive=True)
+        stopped = stop(self.store, record, "T3", inactive={"T3"})
+        self.assertEqual(status(self.store)["tasks"]["T3"]["stage"], "stopped")
+        self.assertEqual(choose(stopped, automatic=True, approved={"T2","T3","T8"})["selected"], [])
+        resumed = resume(self.store, stopped, self.binding, {"T3": "fresh"}, "T3", verified=True)
+        self.assertEqual(resumed["state"]["owners"], {"T2": "host-T2", "T3": "fresh", "T8": "batch"})
+        self.assertEqual(resumed["state"]["workers"]["T3"]["stage"], "running")
+        self.assertEqual(set(resumed["state"]["paused"]), set() if task else {"T2", "T8"})
+        self.assertEqual(resume(self.store, resumed, self.binding, {}, "T3", verified=True), resumed)
+        self.assertEqual(edit.read_text(), "preserve")
+        self.assertEqual(self.edit.read_text(), "test")
+        self.assertEqual(git(self.team, "branch", "--list"), self.branches)
+
+    def test_ac5_named_stop_first(self):
+        self.check_order(False, "T3", True)
+
+    def test_ac5_batch_stop_first(self):
+        self.check_order(False, None, True)
+
+    def test_ac5_named_confirmation_first(self):
+        self.check_order(False, "T3", False)
+
+    def test_ac5_batch_confirmation_first(self):
+        self.check_order(False, None, False)
+
+    def test_ac5_companion_named_stop_first(self):
+        self.check_order(True, "T3", True)
+
+    def test_ac5_companion_batch_stop_first(self):
+        self.check_order(True, None, True)
+
+    def test_ac5_companion_named_confirmation_first(self):
+        self.check_order(True, "T3", False)
+
+    def test_ac5_companion_batch_confirmation_first(self):
+        self.check_order(True, None, False)
+
+    def check_absence(self, companion, task):
+        from anchor_parallel import Recovery, confirm_launch, resume, stage_launch, status, stop
+
+        self.failed_second_launch(companion)
+        stop(self.store, self.held, task, inactive=set())
+        self.recover("absent", protected=True)
+        self.store = Recovery(self.home, self.repo, self.team)
+        paused = self.store.read()
+        self.assertIsNone(paused["state"]["pending"])
+        self.assertEqual(status(self.store)["tasks"]["T3"]["stage"], "stopped")
+        self.assertEqual(self.assignments, ["T2"])
+        checkout = self.pending["checkout"]
+        with self.assertRaises(ValueError):
+            stage_launch(self.store, paused, "T3", checkout, True)
+        with self.assertRaises(ValueError):
+            confirm_launch(self.store, paused, "T3", "late")
+        resumed = resume(self.store, paused, self.binding, {}, "T3", verified=True)
+        with self.assertRaises(ValueError):
+            stage_launch(self.store, resumed, "T3", checkout, True, available=0)
+        retry = stage_launch(self.store, resumed, "T3", checkout, True, available=1)
+        attempt = retry["state"]["pending"]
+        self.assertNotEqual(attempt, self.pending)
+        with self.assertRaises(ValueError):
+            confirm_launch(self.store, retry, "T3", "late")
+        confirmed = confirm_launch(self.store, retry, "T3", self.assign(attempt), attempt=attempt["attempt"])
+        self.assertEqual(self.assignments, ["T2", "T3"])
+        self.assertEqual(confirmed["state"]["owners"]["T3"], "host-T3")
+        self.assertEqual(bool(confirmed["state"]["hold"]), task is None)
+        self.assertEqual(self.edit.read_text(), "test")
+
+    def test_ac3_named_stop_with_no_worker(self):
+        self.check_absence(False, "T3")
+
+    def test_ac3_batch_stop_with_no_worker(self):
+        self.check_absence(True, None)
+
+    def test_ac6_preserve_an_independent_hold_through_stop_and_resume(self):
+        from anchor_parallel import choose, resume, stop
+        record = ReadyFixture.ready(self)
+        held = self.store.save(record, self.binding, dict(record["state"], hold="Recheck scope"))
+        stopped = stop(self.store, held, "T3", inactive={"T3"})
+        self.assertEqual(choose(stopped, automatic=True, approved={"T3","T8"})["selected"], [])
+        resumed = resume(self.store, stopped, self.binding, {}, "T3", verified=True)
+        self.assertEqual(resumed["state"]["hold"], "Recheck scope")
+        self.assertEqual(choose(resumed, automatic=True, approved={"T3","T8"})["selected"], [])
+
+
 class WorkerResultTests(RunningFixture):
     def test_ready_does_not_integrate_or_change_shared_progress(self):
         from anchor_parallel import collect

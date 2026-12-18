@@ -779,6 +779,98 @@ class CombinedRevisionTests(CandidateFixture):
         self.assertEqual(git(self.repo,"show",later["revision"]+":T8.txt"),"T8")
 
 
+class ProgressTests(CandidateFixture):
+    def prepared(self, companion=False):
+        from anchor_parallel import Recovery
+        self.project = self.repo
+        if companion:
+            self.project = self.root / "companion"
+            git(self.repo, "clone", "-q", str(self.repo), str(self.project))
+            git(self.project, "config", "user.name", "Test")
+            git(self.project, "config", "user.email", "test@example.invalid")
+            git(self.project, "switch", "-q", "-c", "main")
+            (self.project / "docs").mkdir()
+            (self.project / "docs/adopted-repo.md").write_text("- Code repo: ../project\n")
+        self.pointer = self.project / "CLAUDE.md"
+        self.plan = self.project / self.feature / "plan.md"
+        self.tasks = self.project / self.feature / "tasks.md"
+        self.pointer.write_text(self.pointer.read_text() + "- Task: T3\n- Next: /anchor build T3\n")
+        self.plan.write_text(self.plan.read_text() + "## Task sequences\n")
+        self.tasks.write_text(self.tasks.read_text().replace("- Done: no",
+            "- Test commit: none\n- Test fixes: none\n- Done: no") + "## Reviews\nold\n## Later\nkeep\n")
+        git(self.project, "add", ".")
+        git(self.project, "commit", "-qm", "Progress fixture")
+        project_commit = git(self.project, "rev-parse", "HEAD")
+        self.binding["project_commit"] = self.binding["code_commit"] = git(self.repo, "rev-parse", "HEAD")
+        r = self.ready()
+        pending = dict(self.combine(r, ["T3"]), operation="progress")
+        git(self.repo, "merge", "--ff-only", pending["revision"])
+        if companion:
+            self.binding["project_commit"] = project_commit
+            self.store = Recovery(self.home, self.project, self.repo)
+            pending["project_commit"] = self.binding["project_commit"]
+            return self.store.save(None, self.binding, dict(r["state"], pending=pending))
+        return self.store.save(r, self.binding, dict(r["state"], pending=pending))
+
+    def test_interrupted_writes_and_lost_reply_repair_only_missing_progress(self):
+        from anchor_parallel import save_progress, atomic_save
+        from unittest.mock import patch
+        record = self.prepared()
+        first = record["state"]["pending"]["revision"]
+        for path in (self.tasks, self.plan, self.pointer, self.store.path):
+            def interrupt(target, *args, **kwargs):
+                if target == path:
+                    raise OSError("interrupted")
+                atomic_save(target, *args, **kwargs)
+            with patch("anchor_parallel.atomic_save", side_effect=interrupt):
+                with self.assertRaises(OSError):
+                    save_progress(self.store, record, self.project, self.repo)
+        saved = save_progress(self.store, record, self.project, self.repo)
+        self.assertEqual(save_progress(self.store, saved, self.project, self.repo), saved)
+        self.assertEqual(git(self.project, "rev-list", "--count", first + "..HEAD"), "1")
+        self.assertEqual(self.tasks.read_text().count("- Done: yes"), 1)
+        self.assertEqual(self.plan.read_text().count("### T3: Work"), 1)
+        self.assertIn("- Task: T2", self.pointer.read_text())
+        self.assertIn("- Next: /anchor build T2", self.pointer.read_text())
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        self.assertIsNone(saved["state"]["pending"])
+        self.assertEqual(saved["state"]["workers"]["T3"]["integrated_revision"], first)
+        self.assertNotIn("T3", saved["state"]["owners"])
+        self.assertEqual(saved["state"]["workers"]["T8"]["stage"], "ready")
+
+    def test_companion_preserves_other_edits_and_records_proof_in_its_own_history(self):
+        from anchor_parallel import save_progress
+        record = self.prepared(companion=True)
+        tip = git(self.repo, "rev-parse", "HEAD")
+        self.plan.write_text(self.plan.read_text() + "### T2: Other\nKeep this\n")
+        self.pointer.write_text(self.pointer.read_text().replace("T3", "T8"))
+        note = self.project / "docs/handoff.md"
+        note.write_text("Important")
+        save_progress(self.store, record, self.project, self.repo)
+        self.assertEqual(tip, git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual(note.read_text(), "Important")
+        self.assertIn("Keep this", self.plan.read_text())
+        self.assertNotIn("Keep this", git(self.project, "show", "HEAD:" + self.feature + "/plan.md"))
+        self.assertIn("- Task: T8", self.pointer.read_text())
+        self.assertIn("## Reviews\nold\n## Later\nkeep", self.tasks.read_text())
+        test = record["state"]["workers"]["T3"]["proof"]["test"]
+        self.assertIn(test, self.tasks.read_text())
+        git(self.repo, "merge-base", "--is-ancestor", test, tip)
+        message = git(self.project, "log", "-1", "--format=%B")
+        for proof in (tip, "approved", "run tests", "check callers", "T3.txt"):
+            self.assertIn(proof, message)
+
+    def test_conflicting_progress_stops_before_any_write(self):
+        from anchor_parallel import save_progress
+        record = self.prepared()
+        self.tasks.write_text(self.tasks.read_text().replace("## T3: Work", "## T3: Replaced"))
+        before = git(self.repo, "diff")
+        with self.assertRaises(ValueError):
+            save_progress(self.store, record, self.project, self.repo)
+        self.assertEqual(git(self.repo, "diff"), before)
+        self.assertEqual(self.store.read(), record)
+
+
 class BranchUpdateTests(CandidateFixture):
     def test_update_keeps_files_and_index_at_the_exact_verified_revision(self):
         from anchor_parallel import advance

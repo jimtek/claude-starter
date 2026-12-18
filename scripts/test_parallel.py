@@ -1219,6 +1219,154 @@ class CompletionTests(CandidateFixture):
         self.assertTrue((self.repo / "T8.txt").exists())
 
 
+class CleanupFlagTests(RunningFixture):
+    filename = "tracked\nS ordinary name"
+
+    def integrated(self, companion, mode):
+        from anchor_parallel import (Recovery, advance, choose, collect, combine, confirm_launch,
+                                     prepare_checkout, reconcile, save_progress, stage_launch)
+
+        (self.repo / self.filename).write_bytes(b"base")
+        git(self.repo, "add", self.filename)
+        git(self.repo, "commit", "-qm", "Track a multiline name")
+        self.team = self.repo
+        if companion:
+            self.team = self.root / "team"
+            git(self.repo, "clone", "-q", str(self.repo), str(self.team))
+            git(self.team, "config", "user.name", "Test")
+            git(self.team, "config", "user.email", "test@example.invalid")
+            git(self.repo, "switch", "-qc", "main")
+            (self.repo / "docs").mkdir()
+            (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            git(self.repo, "add", "docs")
+            git(self.repo, "commit", "-qm", "Adopt team")
+            self.store = Recovery(self.home, self.repo, self.team)
+        self.binding.update(mode=mode, project_commit=git(self.repo, "rev-parse", "HEAD"),
+                            code_commit=git(self.team, "rev-parse", "HEAD"))
+        tasks = ("T8", "T3")
+        record = self.reserve(tasks)
+        for task in tasks:
+            info = prepare_checkout(self.store, record, task, self.repo, self.team, self.root / task)
+            staged = stage_launch(self.store, record, task, info, True)
+            owner = "host-" + task
+            record = confirm_launch(self.store, staged, task, owner)
+            proof = self.proof(record, task, task + ".txt")
+            record = collect(self.store, record, task, owner, proof, approved=True)
+
+        def checks(project, code, revision, selected):
+            for task in selected:
+                self.assertEqual((code / (task + ".txt")).read_text(), task)
+            return dict(project_commit=git(project, "rev-parse", "HEAD"), checks=[
+                dict(command="check files", revision=revision, count=len(selected), status=0)])
+
+        ids = ["T8"] if mode == "manual" else choose(
+            record, automatic=True, approved=set(tasks))["selected"]
+        candidate = combine(record, self.repo, self.team, self.root / "combined", ids, checks,
+                            approved=set(tasks), requires={}, integrated=())
+        pending = advance(self.store, record, self.team, candidate, default="main", approved=True)
+        landed = reconcile(self.store, pending, self.team, continuing=True)["record"]
+        saved = save_progress(self.store, landed, self.repo, self.team)
+        return saved["state"]["workers"]
+
+    def finish(self):
+        from anchor_parallel import complete
+        return complete(self.store, self.store.read(), self.repo, self.team, self.analysis)
+
+    def check_flags(self, companion, mode):
+        from unittest.mock import patch
+        import anchor_parallel
+
+        workers = self.integrated(companion, mode)
+        roots = [self.repo, self.team]
+        heads = [git(root, "rev-parse", "HEAD") for root in roots]
+        worker = workers["T8"]
+        copies = [(self.team, Path(worker["checkout"]["code"]), ["assume-unchanged"]),
+                  (self.team, Path(worker["combined"]["code"]), ["skip-worktree"])]
+        if companion:
+            copies.extend([(self.repo, Path(worker["checkout"]["project"]), ["skip-worktree"]),
+                           (self.repo, Path(worker["combined"]["project"]), ["assume-unchanged"])])
+        for _, path, flags in copies:
+            git(path, "update-index", "--" + flags[0], self.filename)
+            (path / self.filename).write_bytes(b"keep\x00edit")
+            self.assertEqual(git(path, "status", "--porcelain"), "")
+
+        def verify_retained():
+            with patch.object(anchor_parallel, "_git", wraps=anchor_parallel._git) as calls:
+                report = self.finish()
+            self.assertCountEqual(report["retained"], [str(path) for _, path, _ in copies])
+            for root, path, flags in copies:
+                self.assertNotIn(str(path), self.store.read()["state"].get("cleaned", []))
+                self.assertIn("worktree " + str(path), git(root, "worktree", "list", "--porcelain").splitlines())
+                self.assertFalse(any(c.args[1:] == ("worktree", "remove", str(path))
+                                     for c in calls.call_args_list))
+                self.assertEqual((path / self.filename).read_bytes(), b"keep\x00edit")
+                tag = "s" if len(flags) == 2 else ("S" if flags[0] == "skip-worktree" else "h")
+                self.assertEqual(git(path, "ls-files", "-v", "-z", "--", self.filename),
+                                 tag + " " + self.filename + "\0")
+
+        if mode == "auto":
+            # The other integrated worker is clean. Interrupt after its removal.
+            with patch.object(self.store, "save", side_effect=OSError("lost reply")):
+                with self.assertRaisesRegex(OSError, "lost reply"):
+                    self.finish()
+            self.assertFalse(Path(workers["T3"]["checkout"]["code"]).exists())
+        verify_retained()
+        for _, path, flags in copies:
+            flags.append("skip-worktree" if flags[0] == "assume-unchanged" else "assume-unchanged")
+            git(path, "update-index", "--" + flags[-1], self.filename)
+            self.assertEqual(git(path, "status", "--porcelain"), "")
+        verify_retained()
+        for _, path, flags in copies:
+            for flag in flags:
+                git(path, "update-index", "--no-" + flag, self.filename)
+        self.assertCountEqual(self.finish()["retained"], [str(path) for _, path, _ in copies])
+        for _, path, _ in copies:
+            self.assertEqual((path / self.filename).read_bytes(), b"keep\x00edit")
+            git(path, "restore", "--", self.filename)
+        self.assertEqual(self.finish()["retained"], [])
+        cleaned = self.store.read()
+        self.finish()
+        self.assertEqual(self.store.read(), cleaned)
+        for _, path, _ in copies:
+            self.assertFalse(path.exists())
+            self.assertIn(str(path), cleaned["state"]["cleaned"])
+        self.assertEqual([git(root, "rev-parse", "HEAD") for root in roots], heads)
+        if mode == "manual":
+            self.assertTrue(Path(workers["T3"]["checkout"]["code"]).exists())
+            self.assertEqual(cleaned["state"]["workers"]["T3"], workers["T3"])
+
+    def test_ac6_automatic_cleanup_keeps_hidden_edits(self):
+        self.check_flags(False, "auto")
+
+    def test_ac6_automatic_companion_cleanup_keeps_hidden_edits(self):
+        self.check_flags(True, "auto")
+
+    def test_ac7_manual_cleanup_keeps_hidden_edits(self):
+        self.check_flags(False, "manual")
+
+    def test_ac7_manual_companion_cleanup_keeps_hidden_edits(self):
+        self.check_flags(True, "manual")
+
+    def test_ac7_keep_unchanged_flagged_files_and_unreadable_indexes(self):
+        from unittest.mock import patch
+        workers = self.integrated(False, "manual")
+        code = workers["T8"]["checkout"]["code"]
+        combined = workers["T8"]["combined"]["code"]
+        git(code, "update-index", "--assume-unchanged", self.filename)
+        output = subprocess.check_output
+
+        def fail_inspection(args, **kwargs):
+            if "ls-files" in args and str(args[2]) == combined:
+                raise subprocess.CalledProcessError(1, args)
+            return output(args, **kwargs)
+
+        with patch("subprocess.check_output", side_effect=fail_inspection):
+            self.assertCountEqual(self.finish()["retained"], [code, combined])
+        self.assertEqual(self.finish()["retained"], [code])
+        git(code, "update-index", "--no-assume-unchanged", self.filename)
+        self.assertEqual(self.finish()["retained"], [])
+
+
 class RoutingTests(CandidateFixture):
     def test_all_command_forms_and_both_action_names(self):
         from anchor_parallel import parse_request

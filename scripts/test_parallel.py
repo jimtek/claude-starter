@@ -239,5 +239,99 @@ class RecoveryRecordTests(unittest.TestCase):
         self.assertEqual(target.read_text(), "keep")
 
 
+class BatchFixture(unittest.TestCase):
+    def setUp(self):
+        from anchor_parallel import Recovery
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.repo = self.root / "project"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "feat/sample")
+        git(self.repo, "config", "user.name", "Test")
+        git(self.repo, "config", "user.email", "test@example.invalid")
+        self.feature = "specs/001-example"
+        (self.repo / "CLAUDE.md").write_text("## Current work\n- Spec: " + self.feature + "\n")
+        folder = self.repo / self.feature
+        folder.mkdir(parents=True)
+        for name in ("spec.md", "plan.md", "tasks.md"):
+            (folder / name).write_text("Status: approved\nApproval: user\n")
+        with (folder / "tasks.md").open("a") as f:
+            for key in ("T2", "T3", "T8", "T9"):
+                f.write(f"## {key}: Work\n- Done: no\n")
+                if key == "T9":
+                    f.write("- Requires: T8\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Fixture")
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.home = self.root / "private"
+        self.store = Recovery(self.home, self.repo, self.repo)
+        self.binding = dict(feature=self.feature, target="feat/sample", mode="auto",
+                            policy=head, project_commit=head, code_commit=head)
+        self.analysis = dict(available=3, owners={}, assessments={t: {} for t in ("T2","T3","T8","T9")},
+                             pairs={pair: (True, "different callers") for pair in
+                                    itertools.combinations(("T2", "T3", "T8"), 2)})
+
+    def reserve(self, ids=("T8", "T3"), request="first", **options):
+        from anchor_parallel import reserve
+        return reserve(self.store, self.repo, self.binding, request, ids,
+                       **{**self.analysis, **options})
+
+
+class ReservationTests(BatchFixture):
+    def test_named_start_is_all_or_none_and_retries_do_not_reassign(self):
+        refs = git(self.repo, "for-each-ref")
+        with self.assertRaisesRegex(ValueError, "/anchor parallel start T3 T8"):
+            self.reserve(("T8", "T9"))
+        with self.assertRaises(ValueError):
+            self.reserve(available=1)
+        self.assertIsNone(self.store.read())
+        self.assertEqual(refs, git(self.repo, "for-each-ref"))
+        record = self.reserve()
+        self.assertEqual(set(record["state"]["owners"]), {"T8","T3"})
+        self.assertEqual(self.reserve(), record)
+        with self.assertRaises(ValueError):
+            self.reserve(("T2","T8"))
+        self.assertEqual(record, self.store.read())
+
+    def test_recheck_approval_and_owner_before_automatic_start(self):
+        path = self.repo / self.feature / "plan.md"
+        text = path.read_text()
+        path.write_text("Status: draft\n")
+        with self.assertRaises(ValueError):
+            self.reserve(())
+        path.write_text(text)
+        record = self.reserve((), owners={"T2": "external"})
+        self.assertEqual(set(record["state"]["owners"]), {"T3","T8"})
+
+    def test_direct_build_and_parallel_starts_race_across_linked_checkouts(self):
+        from anchor_parallel import Recovery, reserve, release
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        linked = self.root / "linked"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(linked))
+        barrier = Barrier(3)
+        other = Recovery(self.home, linked, linked)
+
+        def compete(i):
+            barrier.wait()
+            try:
+                return reserve(other if i else self.store, linked if i else self.repo,
+                               self.binding, str(i), ("T8",) if not i else ("T3","T8"),
+                               direct=not i, **self.analysis)
+            except ValueError:
+                return None
+
+        with ThreadPoolExecutor(3) as pool:
+            results = list(pool.map(compete, range(3)))
+        self.assertEqual(results.count(None), 2)
+        saved = other.read()
+        self.assertIn(saved, results)
+        with self.assertRaises(ValueError):
+            release(self.store, saved, "T8", inactive=False)
+        release(self.store, saved, "T8", inactive=True)
+        self.assertNotIn("T8", other.read()["state"]["owners"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -516,3 +516,7 @@ def resume(store, record, binding, owners, task=None, *, verified):
     return _save(store, record, workers=workers, owners=current, paused=sorted(remaining),
                  stopped=bool(remaining and state.get("stopped")),
                  hold="Stopped work" if remaining else None)
+
+
+def choose(record, ids=(), *, automatic=False, approved, requires=None, integrated=()):
+    raise NotImplementedError("not implemented")

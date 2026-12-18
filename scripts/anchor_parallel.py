@@ -463,6 +463,10 @@ def ask(store, record, tasks, question, scope):
     return _save(store, record, workers=workers)
 
 
+def reassess(store, record, tasks, previous, question, scope, *, project_commit, approved):
+    raise NotImplementedError("Reassessment is not implemented")
+
+
 def answer(store, record, choices):
     if not isinstance(choices, dict) or not choices or store.read() != record:
         raise ValueError("Clarify which pending questions the reply addresses")

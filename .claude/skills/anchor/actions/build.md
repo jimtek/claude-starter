@@ -11,6 +11,14 @@ lint for the changed files. Run each command directly and report the cases and
 exit status. An empty selection cannot pass. For an unexplained failure, offer
 `/anchor diagnose <failed check and symptom>` with the observed result.
 
+## Parallel worker
+
+For a reserved parallel task follow the same build checks and approval
+stops. Return decisions, diagrams and proof to the main agent instead of
+editing shared progress, pointers or the handoff. Commit only authorized
+task files. Leave verification-only code unchanged. Do not start a review,
+publish or integrate. See [Collect results](parallel.md#collect-results).
+
 ## Start
 Before step 1, match any linked review finding and apply the
 [round 3 stop](chart.md#round-3-stop). Do this on every start and resume,

@@ -327,5 +327,45 @@ def confirm_launch(store, record, task, worker):
                  owners={**state["owners"], task: worker})
 
 
+def _check_results(checks, revision):
+    if not checks or any(
+            not c.get("command") or c.get("revision") != revision or c.get("status") != 0
+            or type(c.get("count")) is not int or c["count"] < 1 for c in checks):
+        raise ValueError("Require passing, nonempty checks for the tested revision")
+
+
+def _update_worker(store, record, task, **fields):
+    workers = dict(record["state"]["workers"])
+    workers[task] = dict(workers[task], **fields)
+    return _save(store, record, workers=workers)
+
+
 def collect(store, record, task, owner, proof, *, approved):
-    raise NotImplementedError("not implemented")
+    """The main agent confirms the scope and effective controls before collection."""
+    state = record["state"]
+    worker = state["workers"][task]
+    if (approved is not True or state["owners"].get(task) != owner
+            or worker["stage"] != "running" or proof.get("task") != task
+            or not proof.get("decisions")):
+        raise ValueError("Confirm the current worker, task and approvals")
+    checkout = worker["checkout"]
+    revision = proof["revision"]
+    verify_checkout(checkout, proof["cwd"], revision, approved)
+    _check_results(proof.get("checks"), revision)
+    code = checkout["code"]
+    base = checkout["base"]
+    if _git(code, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
+        raise ValueError("Worker has uncommitted changes")
+    commits = _git(code, "rev-list", base + ".." + revision).splitlines()
+    kind = proof.get("kind")
+    if kind == "verification":
+        if commits or proof.get("test"):
+            raise ValueError("Verification must leave code unchanged")
+    elif kind == "build":
+        if not proof.get("sequence") or proof.get("test") not in commits[1:]:
+            raise ValueError("Require the sequence and separate test and implementation commits")
+    elif kind not in ("documentation", "setup", "tests-only"):
+        raise ValueError("Unknown task kind")
+    changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
+    return _update_worker(store, record, task, stage="ready", proof=proof,
+                          changes=list(filter(None, changes)), commits=commits)

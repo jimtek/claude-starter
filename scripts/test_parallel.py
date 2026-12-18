@@ -600,5 +600,37 @@ class DecisionTests(RunningFixture):
         self.assertEqual(self.store.read(), record)
 
 
+class ControlTests(RunningFixture):
+    def test_focus_and_switch_keep_ownership_and_questions(self):
+        from anchor_parallel import focus, ask
+        record = ask(self.store, self.launch(), ["T3"], "Approve?", "approval")
+        for target in ("T8", "T3", None):
+            view = focus(self.store, target)
+            self.assertEqual(view["focus"], target)
+            self.assertEqual(view["tasks"]["T3"]["question"], "Approve?")
+            if target:
+                self.assertEqual(view["detail"]["checkout"], record["state"]["workers"][target]["checkout"])
+            self.assertEqual(self.store.read(), record)
+
+    def test_takeover_waits_for_inactivity_then_invalidates_prior_results(self):
+        from anchor_parallel import transfer, collect
+        record = self.launch()
+        proof = self.proof(record, "T8")
+        record = collect(self.store, record, "T8", "host-T8", proof, approved=True)
+        pending = transfer(self.store, record, "T8", "developer", inactive=False)
+        self.assertEqual(pending["state"]["owners"]["T8"], "host-T8")
+        self.assertEqual(pending["state"]["workers"]["T8"]["stage"], "transferring")
+        held = transfer(self.store, pending, "T8", "developer", inactive=True)
+        (Path(proof["cwd"]) / "manual").write_text("edit")
+        returned = transfer(self.store, held, "T8", "new-worker", inactive=True)
+        worker = returned["state"]["workers"]["T8"]
+        self.assertNotIn("proof", worker)
+        self.assertTrue(worker["recheck"])
+        self.assertEqual(returned["state"]["owners"]["T3"], "host-T3")
+        with self.assertRaises(ValueError):
+            collect(self.store, returned, "T8", "host-T8", proof, approved=True)
+        self.assertEqual((Path(proof["cwd"]) / "manual").read_text(), "edit")
+
+
 if __name__ == "__main__":
     unittest.main()

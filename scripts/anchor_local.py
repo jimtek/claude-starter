@@ -748,7 +748,8 @@ def changed_inputs(repo, before, after):
         if not parents:
             raise ValueError("unrelated history")
         for parent in parents:
-            paths = git(repo, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", parent, commit, "--")
+            paths = git(repo, "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
+                        "--name-only", "-z", parent, commit, "--")
             for path in paths.split(b"\0"):
                 if path:
                     yield path.decode()

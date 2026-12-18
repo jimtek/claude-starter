@@ -503,5 +503,67 @@ class DispatchTests(BatchFixture):
         self.assertEqual(held["state"]["owners"]["T2"], "worker")
 
 
+class RunningFixture(BatchFixture):
+    def launch(self, tasks=("T3", "T8")):
+        from anchor_parallel import prepare_checkout, stage_launch, confirm_launch
+        record = self.reserve(tasks)
+        for task in tasks:
+            info = prepare_checkout(self.store, record, task, self.repo, self.repo, self.root / task)
+            record = confirm_launch(self.store, stage_launch(self.store, record, task, info, True),
+                                    task, "host-" + task)
+        return record
+
+    def proof(self, record, task, change=None):
+        root = Path(record["state"]["workers"][task]["checkout"]["code"])
+        test = None
+        if change:
+            (root / ("test_" + task)).write_text("test")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "Test")
+            test = git(root, "rev-parse", "HEAD")
+            (root / change).write_text(task)
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "Implement")
+        head = git(root, "rev-parse", "HEAD")
+        return dict(task=task, cwd=str(root), revision=head, test=test,
+                    sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
+                    checks=[dict(command="run tests", revision=head, count=1, status=0)],
+                    kind="build" if change else "verification")
+
+
+class WorkerResultTests(RunningFixture):
+    def test_ready_does_not_integrate_or_change_shared_progress(self):
+        from anchor_parallel import collect
+        record = self.launch()
+        before = git(self.repo, "rev-parse", "HEAD")
+        for task, change in [("T3", "change"), ("T8", None)]:
+            proof = self.proof(record, task, change)
+            record = collect(self.store, record, task, "host-" + task, proof, approved=True)
+            worker = record["state"]["workers"][task]
+            self.assertEqual(worker["stage"], "ready")
+            self.assertEqual(worker["proof"]["test"], proof["test"])
+            if change:
+                self.assertIn(change, worker["changes"])
+                self.assertNotEqual(proof["test"], proof["revision"])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_wrong_or_incomplete_proof_never_marks_ready(self):
+        from anchor_parallel import collect
+        record = self.launch()
+        proof = self.proof(record, "T8", "module")
+        check = proof["checks"][0]
+        for invalid in [dict(task="T3"), dict(cwd=str(self.repo)), dict(test=proof["revision"]),
+                        dict(kind="verification"), dict(checks=[]), dict(decisions=[]),
+                        dict(checks=[dict(check, revision=proof["test"])]),
+                        dict(checks=[dict(check, count=0)]), dict(checks=[dict(check, status=1)])]:
+            with self.assertRaises(ValueError):
+                collect(self.store, record, "T8", "host-T8", dict(proof, **invalid), approved=True)
+        for owner, approved in [("wrong", True), ("host-T8", False)]:
+            with self.assertRaises(ValueError):
+                collect(self.store, record, "T8", owner, proof, approved=approved)
+        self.assertEqual(self.store.read(), record)
+
+
 if __name__ == "__main__":
     unittest.main()

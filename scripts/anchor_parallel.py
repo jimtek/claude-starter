@@ -369,3 +369,15 @@ def collect(store, record, task, owner, proof, *, approved):
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof,
                           changes=list(filter(None, changes)), commits=commits)
+
+
+def ask(store, record, tasks, question, scope):
+    raise NotImplementedError("not implemented")
+
+
+def answer(store, record, choices):
+    raise NotImplementedError("not implemented")
+
+
+def status(store, eligible=()):
+    raise NotImplementedError("not implemented")

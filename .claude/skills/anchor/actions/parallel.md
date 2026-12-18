@@ -153,6 +153,20 @@ Call stop for one task or the batch. Pass only confirmed inactive task IDs.
 Distinguish stopped workers from workers completing a safe step. Keep
 edits, worktrees, questions, decisions and evidence. Hold integration.
 
+If confirmation wins the race, reread the same batch and apply the stop
+to the recorded owner. If the stop wins, match the late reply to the
+original attempt with recover_launch. A late worker is stopping. Ask it
+to stop and call stop again with its task in inactive only after the
+host confirms inactivity. Never assign a replacement during this wait.
+Keep uncertain launches pending. For confirmed absence use outcome="absent"
+to save the paused reservation without dispatch.
+
+On explicit resume of a task in deferred, check its original checkout,
+capacity and protections again. Call stage_launch with the saved checkout
+and available slot count. Pass the returned attempt to the host and to
+confirm_launch. Keep other stops and unrelated holds. Independent workers
+can continue during a named stop.
+
 In any conversation inspect the original record, host and Git first.
 Verify ownership, current requirements, binding, proofs and actual paths.
 Resolve pending operations before resuming. Restore the original mode.

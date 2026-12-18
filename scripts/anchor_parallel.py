@@ -304,16 +304,45 @@ def start_batch(store, project, binding, request, ids, capabilities, **analysis)
     return reserve(store, project, binding, request, ids, **analysis)
 
 
-def stage_launch(store, record, task, checkout, protected):
+def _paused(state, task):
+    # A named resume can release one reservation from a stopped batch.
+    if state.get("paused"):
+        return task in state["paused"]
+    return state.get("stopped", False)
+
+
+def _verify_launch_retry(store, binding, checkout, protected, available):
+    if type(available) is not int or available < 1:
+        raise ValueError("Confirm a free worker slot before retrying")
+    code = checkout["code"]
+    verify_checkout(checkout, code, binding["code_commit"], protected)
+    if (_git(store.team, "branch", "--show-current") != binding["target"]
+            or _git(store.team, "rev-parse", "HEAD") != binding["code_commit"]
+            or _git(store.project, "rev-parse", "HEAD") != binding["project_commit"]
+            or any(_git(path, "--no-optional-locks", "status", "--porcelain", "--ignore-submodules=none")
+                   for path in {code, checkout["project"]})):
+        raise ValueError("Recheck changed inputs before retrying the launch")
+
+
+def stage_launch(store, record, task, checkout, protected, *, available=0):
     state = record["state"]
-    if (state.get("hold") or state.get("pending") or task not in state["owners"]
+    if (_paused(state, task) or state.get("hold") not in (None, "Stopped work")
+            or state.get("pending") or task not in state["owners"]
             or task in state.get("workers", {}) or state["intent"]["direct"]):
         raise ValueError("Inspect current ownership and pending operations")
     expected = record["binding"]["code_commit"]
     if checkout["roots"] != record["roots"] or checkout["base"] != expected:
         raise ValueError("Wrong worker base or repository")
+    pending = dict(operation="launch", task=task, checkout=checkout)
+    deferred = dict(state.get("deferred", {}))
+    if task in deferred:
+        if checkout != deferred.pop(task):
+            raise ValueError("Return to the reserved launch checkout")
+        _verify_launch_retry(store, record["binding"], checkout, protected, available)
+        pending["attempt"] = record["generation"] + 1
+        return _save(store, record, pending=pending, deferred=deferred)
     verify_checkout(checkout, checkout["code"], expected, protected)
-    return _save(store, record, pending=dict(operation="launch", task=task, checkout=checkout))
+    return _save(store, record, pending=pending)
 
 
 def confirm_launch(store, record, task, worker, *, attempt=None):
@@ -329,7 +358,11 @@ def confirm_launch(store, record, task, worker, *, attempt=None):
         return record if hold else _save(store, record, hold=launch_hold)
     workers = dict(state.get("workers", {}))
     workers[task] = dict(checkout=pending["checkout"], stage="running")
-    return _save(store, record, workers=workers, pending=None, hold=None if hold == launch_hold else hold,
+    if _paused(state, task):
+        workers[task].update(stage="stopping", before_stop="running")
+    if hold == launch_hold:
+        hold = "Stopped work" if state.get("paused") else None
+    return _save(store, record, workers=workers, pending=None, hold=hold,
                  owners={**state["owners"], task: worker})
 
 
@@ -356,21 +389,22 @@ def recover_launch(store, record, request, pending, *, outcome, worker=None, pro
         verify_checkout(checkout, code, _git(code, "rev-parse", "HEAD"), protected)
         return confirm_launch(store, record, task, worker, attempt=pending.get("attempt"))
 
-    if (outcome != "absent" or worker is not None or type(available) is not int or available < 1
-            or state.get("hold") not in (None, f"Verify host ownership of {task}")
-            or state.get("stopped") or task in state.get("paused", ())):
-        raise ValueError("Confirm non-launch, capacity and permission to retry this task")
-    verify_checkout(checkout, code, binding["code_commit"], protected)
-    if (_git(store.team, "branch", "--show-current") != binding["target"]
-            or _git(store.team, "rev-parse", "HEAD") != binding["code_commit"]
-            or _git(store.project, "rev-parse", "HEAD") != binding["project_commit"]
-            or any(_git(path, "--no-optional-locks", "status", "--porcelain", "--ignore-submodules=none")
-                   for path in {code, checkout["project"]})):
-        raise ValueError("Recheck changed inputs before retrying the launch")
+    if outcome != "absent" or worker is not None:
+        raise ValueError("Confirm non-launch before retrying this task")
+    hold = state.get("hold")
+    if hold == f"Verify host ownership of {task}":
+        hold = "Stopped work" if state.get("paused") else None
+    if _paused(state, task):
+        # The host confirmed absence. Keep the checkout for an explicit resume.
+        deferred = {**state.get("deferred", {}), task: checkout}
+        return _save(store, record, pending=None, deferred=deferred, hold=hold)
+    if hold not in (None, "Stopped work"):
+        raise ValueError("Resolve the current hold before retrying this task")
+    _verify_launch_retry(store, binding, checkout, protected, available)
 
     # Only the caller that saves this new attempt may ask the host to start it.
     retry = dict(pending, attempt=record["generation"] + 1)
-    return _save(store, record, pending=retry, hold=None)
+    return _save(store, record, pending=retry, hold=hold)
 
 
 def _check_results(checks, revision):
@@ -458,6 +492,12 @@ def status(store, eligible=()):
         info = worker.get("checkout")
         proof = worker.get("proof", {})
         stage = worker.get("stage", "reserved")
+        if _paused(state, task) and stage != "integrated":
+            pending = state.get("pending") or {}
+            if not worker:
+                stage = "stopping" if pending.get("task") == task else "stopped"
+            elif stage != "stopped":
+                stage = "stopping"
         stale = False
         if info and stage != "integrated":
             try:
@@ -471,7 +511,8 @@ def status(store, eligible=()):
                            next_action="verify checkout" if stale else {
                                "waiting": "answer question", "ready": "verify integration",
                                "blocked": "resolve blocker", "reassess": "recheck scope",
-                               "integrated": "check progress", "stopped": "resume"
+                               "integrated": "check progress", "stopped": "resume",
+                               "stopping": "confirm inactivity"
                            }.get(stage, "inspect worker"))
     return dict(tasks=tasks, eligible=list(eligible), mode=binding["mode"],
                 target=binding["target"], hold=state.get("hold"), pending=state.get("pending"))
@@ -490,7 +531,7 @@ def focus(store, task=None):
 def transfer(store, record, task, owner, *, inactive):
     state = record["state"]
     worker = state["workers"][task]
-    if (not owner or task not in state["owners"] or owner in state["owners"].values()
+    if (_paused(state, task) or not owner or task not in state["owners"] or owner in state["owners"].values()
             or worker["stage"] in ("integrated", "blocked", "reassess")
             or worker.get("destination", owner) != owner):
         raise ValueError("Check the current owner and pending transfer")
@@ -523,12 +564,13 @@ def stop(store, record, task=None, *, inactive):
             workers[key] = dict(item, before_stop=item.get("before_stop", item["stage"]),
                                 stage="stopped" if key in inactive else "stopping")
     return _save(store, record, workers=workers, paused=sorted(stopped),
-                 stopped=task is None or state.get("stopped", False), hold="Stopped work")
+                 stopped=task is None or state.get("stopped", False),
+                 hold=state.get("hold") or "Stopped work")
 
 
 def resume(store, record, binding, owners, task=None, *, verified):
     state = record["state"]
-    if (not verified or binding != record["binding"] or store.read() != record
+    if (verified is not True or binding != record["binding"] or store.read() != record
             or state.get("pending") or (task and task not in state["selected"])):
         raise ValueError("Reconcile ownership, pending operations and current inputs first")
     paused = set(state.get("paused", ()))
@@ -559,9 +601,11 @@ def resume(store, record, binding, owners, task=None, *, verified):
             current[key] = owners[key]
         workers[key] = dict(item, stage=stage)
     remaining = paused - targets
+    hold = state.get("hold")
+    if not remaining and hold == "Stopped work":
+        hold = None
     return _save(store, record, workers=workers, owners=current, paused=sorted(remaining),
-                 stopped=bool(remaining and state.get("stopped")),
-                 hold="Stopped work" if remaining else None)
+                 stopped=bool(remaining and state.get("stopped")), hold=hold)
 
 
 def choose(record, ids=(), *, automatic=False, approved, requires=None, integrated=()):
@@ -574,6 +618,9 @@ def choose(record, ids=(), *, automatic=False, approved, requires=None, integrat
         stage = worker.get("stage", "reserved")
         if stage == "integrated":
             done.add(task)
+            continue
+        if _paused(state, task):
+            blockers[task] = "stopped"
             continue
         if stage != "ready" or task not in approved:
             blockers[task] = stage if stage != "ready" else "approval required"

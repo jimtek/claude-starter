@@ -1051,5 +1051,95 @@ class CompletionTests(CandidateFixture):
         self.assertTrue((self.repo / "T8.txt").exists())
 
 
+class RoutingTests(CandidateFixture):
+    def test_all_command_forms_and_both_action_names(self):
+        from anchor_parallel import parse_request
+        forms = ("", "start", "start T8 T3", "start --manual-integration", "status",
+                 "integrate", "integrate T8 T3", "focus T8", "unfocus", "takeover T8",
+                 "stop", "stop T8", "resume", "resume T8", "start T8 T3 --manual-integration")
+        for name in ("parallel", "build-parallel"):
+            for form in forms:
+                mode, ids, manual = parse_request(name + " " + form)
+                self.assertEqual(mode, form.split()[0] if form else "discover")
+                self.assertEqual(ids, [arg for arg in form.split() if arg.startswith("T")])
+                self.assertEqual(manual, form.endswith("--manual-integration"))
+        for request in ("parallelism", "parallel start T8", "parallel start T8 T8", "parallel stop T1 T2",
+                        "parallel status T1", "parallel takeover", "parallel focus ../T3",
+                        "parallel integrate --manual-integration", "parallel start T2 T3; echo"):
+            with self.assertRaises(ValueError):
+                parse_request(request)
+        self.assertIsNone(self.store.read())
+
+    def test_checker_requires_unique_route_help_and_handler(self):
+        fixture = ProtectionTests()
+        self.addCleanup(fixture.doCleanups)
+        copy = fixture.copy_starter()
+        directory = copy / ".claude/skills/anchor"
+        for file, error in (("SKILL.md", "anchor menu:"), ("help.md", "anchor help:"),
+                            ("actions/parallel.md", "anchor action:")):
+            path = directory / file
+            original = path.read_text()
+            if file.startswith("actions/"):
+                path.unlink()
+            else:
+                path.write_text("".join(line for line in original.splitlines(True)
+                                        if "build-parallel" not in line))
+            ProtectionTests.check(self, copy, error)
+            path.write_text(original)
+            ProtectionTests.check(self, copy)
+        (directory / "actions/build-parallel.md").touch()
+        ProtectionTests.check(self, copy, "ambiguous instructions")
+        self.assertIn("## build-feature / build", (directory / "help.md").read_text())
+        self.assertTrue((directory / "actions/build.md").is_file())
+
+
+    def run_batch(self, arguments):
+        from anchor_parallel import (parse_request, start_batch, prepare_checkout, stage_launch,
+                                     confirm_launch, collect, choose, combine, advance, reconcile,
+                                     save_progress, complete)
+        _, ids, manual = parse_request("parallel start " + arguments)
+        self.binding["mode"] = "manual" if manual else "auto"
+        self.analysis["available"] = 2
+        self.analysis["owners"] = {"T2":"other"}
+        capabilities = dict(isolated=True, communication=True, ownership=True, protected=True)
+        r = start_batch(self.store, self.repo, self.binding, "first", ids, capabilities, **self.analysis)
+        for key in r["state"]["selected"]:
+            path = self.repo.parent / key
+            checkout = prepare_checkout(self.store, r, key, self.repo, self.repo, path)
+            r = confirm_launch(self.store, stage_launch(self.store,r,key,checkout,True), key,"host-"+key)
+            r = collect(self.store,r,key,"host-"+key,self.proof(r,key,key+".txt"),approved=True)
+        approved = {"T3","T8"}
+        selected = choose(r, automatic=True, approved=approved)["selected"]
+        if manual:
+            self.assertEqual(selected, [])
+        else:
+            self.assertEqual(set(selected), approved)
+        for group in ([["T3"],["T8"]] if manual else [selected]):
+            old = git(self.repo,"rev-parse","HEAD")
+            candidate = combine(r, self.repo, self.repo, self.repo.parent / ("combined-" + group[0]),
+                                group, self.passing_checks, approved=approved, requires={}, integrated=())
+            self.assertEqual(candidate["base"], old)
+            r = advance(self.store,r,self.repo,candidate,default="main",approved=True)
+            r = reconcile(self.store,r,self.repo,continuing=True)["record"]
+            r = save_progress(self.store,r,self.repo,self.repo)
+            self.assertEqual(choose(r,group,approved=approved)["selected"], [])
+        report = complete(self.store,r,self.repo,self.repo,self.analysis)
+        self.assertEqual(set(report["integrated"]), approved)
+        self.assertEqual((self.repo/self.feature/"tasks.md").read_text().count("- Done: yes"), 2)
+        self.assertEqual(git(self.repo,"status","--porcelain"), "")
+
+    def test_automatic_start(self):
+        self.run_batch("")
+
+    def test_named_start(self):
+        self.run_batch("T8 T3")
+
+    def test_manual_start(self):
+        self.run_batch("--manual-integration")
+
+    def test_named_manual_start(self):
+        self.run_batch("T8 T3 --manual-integration")
+
+
 if __name__ == "__main__":
     unittest.main()

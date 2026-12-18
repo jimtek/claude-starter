@@ -2282,6 +2282,91 @@ if q.get("argv", [None])[0] == "push":
                 self.assertTrue(marker.exists())
                 self.assertFalse(git(remote, "branch", "--list"), "push after proof changed")
 
+    @staticmethod
+    def ignored_links(args):
+        import json
+        from test_pr_candidate import git
+
+        home, project, team, _ = args
+        path = home / "review-checks.json"
+        profile = json.loads(path.read_text())
+        for root in dict.fromkeys((project, team)):
+            role = "project" if root == project else "team"
+            profile["affected"][role + "/dep"] = ["app"]
+            modules = root / ".gitmodules"
+            modules.write_text("".join(
+                f'[submodule "{name}"]\n path = {name}\n url = ./{name}\n ignore = all\n'
+                for name in ("dep", "unknown")))
+            git(root, "add", ".gitmodules")
+            for name in ("dep", "unknown"):
+                (root / name).mkdir(exist_ok=True)
+                git(root, "update-index", "--add", "--cacheinfo", "160000", git(root, "rev-parse", "HEAD"), name)
+            git(root, "commit", "-qm", "Track dependencies")
+        path.write_text(json.dumps(profile))
+
+    def test_followup_detects_ignored_gitlinks(self):
+        from test_pr_candidate import commit, git
+
+        for args, _, review, _, _ in self.mapped_publications():
+            self.ignored_links(args)
+            home, project, team, feature = args
+            tasks = project / feature / "tasks.md"
+            for root in dict.fromkeys((project, team)):
+                review()
+                commit(project)
+                original = git(root, "rev-parse", "HEAD:dep")
+                def planned():
+                    with local.verified_session(args[:3], "main") as (active, _):
+                        heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+                        proof, _ = local.review_checks(local.LocalEvidence(*args[:3]), feature, tasks.read_text(),
+                                                       heads, active.pin, False)
+                        return proof["ran"]
+
+                self.assertEqual(planned(), ["lint"])
+                branch = "update-" + team.name
+                git(root, "checkout", "-qb", branch)
+                git(root, "update-index", "--cacheinfo", "160000", git(root, "rev-parse", "HEAD"), "dep")
+                git(root, "commit", "-qm", "Advance dependency")
+                git(root, "checkout", "-q", "topic")
+                git(root, "merge", "--no-ff", "-qm", "Merge dependency", branch)
+                git(root, "update-index", "--cacheinfo", "160000", original, "dep")
+                git(root, "commit", "-qm", "Restore dependency")
+                with self.subTest(root=root.name, companion=team != project, mapped=True):
+                    self.assertEqual(planned(), ["app", "lint"])
+                git(root, "update-index", "--cacheinfo", "160000", git(root, "rev-parse", "HEAD"), "unknown")
+                git(root, "commit", "-qm", "Advance unmapped dependency")
+                with self.subTest(root=root.name, companion=team != project, mapped=False):
+                    self.assertEqual(planned(), ["scripts/run-checks.sh"])
+
+    def test_publication_replays_ignored_gitlinks(self):
+        from test_pr_candidate import commit, git
+        from unittest.mock import patch
+
+        for args, remote, review, _, marker in self.mapped_publications():
+            self.ignored_links(args)
+            home, project, team, feature = args
+            review()
+            commit(project)
+            git(team, "update-index", "--cacheinfo", "160000", git(team, "rev-parse", "HEAD"), "dep")
+            git(team, "commit", "-qm", "Advance dependency")
+            # Reproduce an older selection that saw only review bookkeeping.
+            report = review()
+            store = local.LocalEvidence(home, project, team)
+            key = report["key"]
+            record = store.original(key)
+            record["verification"].update(ran=["lint"], reused=["controller", "app"])
+            store.persist(key, record, store.path(key).read_bytes())
+            commit(project)
+            with self.subTest(companion=project != team), \
+                    patch.object(local, "run_checks", side_effect=ValueError("full checks failed")) as worker:
+                with self.assertRaisesRegex(ValueError, "full checks failed"):
+                    local.publish_local(*args, default_branch="main", title="Checks", body="Passed",
+                                        approve=lambda scope: True, lookup=lambda route: None,
+                                        submit=lambda *fields: self.fail("submitted without full checks"))
+                worker.assert_called_once_with(home, project, team, "verify", default_branch="main")
+                self.assertFalse(marker.exists())
+                self.assertFalse(git(remote, "branch", "--list"))
+
     def test_followup_selection_and_recovery(self):
         # A standard review stays full in scope even when its checks are targeted.
         from test_pr_candidate import commit

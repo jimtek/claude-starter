@@ -45,6 +45,7 @@ GROUPS = [
     ],
     [
         "test_copied_marked_finding_stops_publication",
+        "test_followup_detects_ignored_gitlinks",
         "test_focused_capture_restart_preserves_consent",
         "test_publication_reuses_verified_groups",
         "test_push_preserves_fast_forward_only",
@@ -62,6 +63,7 @@ GROUPS = [
     ],
     [
         "test_review_fields_stop_publication",
+        "test_publication_replays_ignored_gitlinks",
         "test_companion_drafts_check_committed_headings_and_subjects",
         "test_quoted_review_statements_stop_publication",
         "test_local_push_rechecks_pr_after_hook",

@@ -104,3 +104,17 @@ picker, target, blockers and ready IDs. Wait for the user's choice.
 Pass the selected IDs together. An explicit selection may include ready
 independent tasks during a hold. Never run an alternative without a choice.
 Preserve mode, ownership and remaining work. Report existing results on retry.
+
+
+## Combine verified results
+
+For a nonempty selection, call combine on the actual project and code
+roots with a fresh temporary directory. Supply the current task approvals,
+prerequisites and verified integrations. Check combined risk and effective
+permissions before running any candidate checks. Use a trusted check
+callback that runs the union of the required task checks, caller checks,
+lint and applicable readiness checks in this exact pair. Independently
+verify project_commit and the command, revision, count and status for
+each required check. Never accept an empty selection or a worker's own
+claim as combined proof. Report conflicts and failed checks with the
+affected tasks and preserve work for retry.

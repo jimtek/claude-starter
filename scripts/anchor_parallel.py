@@ -577,4 +577,49 @@ def choose(record, ids=(), *, automatic=False, approved, requires=None, integrat
 
 
 def combine(record, project, team, parent, ids, check, *, approved, requires, integrated):
-    raise NotImplementedError("not implemented")
+    """Run a trusted check callback on the combined worktree. Leave the target alone."""
+    from pr_candidate import snapshot_roots, team_repo
+    project, team, parent = map(Path, (project, team, parent))
+    binding = record["binding"]
+    selected = choose(record, ids, approved=approved, requires=requires,
+                      integrated=integrated)["selected"]
+    if (not selected or parent.resolve() != parent or within(parent, project) or within(parent, team)
+            or team_repo(project) != team or _git(team, "branch", "--show-current") != binding["target"]):
+        raise ValueError("Check the selected tasks, roots and destination")
+    for root, identity in zip((project, team), record["roots"]):
+        info = Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
+        if [info.st_dev, info.st_ino] != identity:
+            raise ValueError("Different repository")
+    base = _git(team, "rev-parse", "HEAD")
+    project_base = _git(project, "rev-parse", "HEAD")
+    if subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor",
+                        binding["code_commit"], base]).returncode:
+        raise ValueError("Destination history changed")
+    pair, code = snapshot_roots((project, team), parent)
+    parent.mkdir(mode=0o700)
+    if project != team:
+        pair.parent.mkdir(parents=True, exist_ok=True)
+        _git(project, "worktree", "add", "-q", "--detach", pair, project_base)
+    code.parent.mkdir(parents=True, exist_ok=True)
+    _git(team, "worktree", "add", "-q", "--detach", code, base)
+    for task in selected:
+        tip = record["state"]["workers"][task]["proof"]["revision"]
+        try:
+            _git(code, "merge", "--no-edit", "--ff", tip)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"Cannot combine {task}. Inspect {code}") from error
+    revision = _git(code, "rev-parse", "HEAD")
+    project_commit = project_base if project != team else revision
+    if team_repo(pair) != code:
+        raise ValueError("Check combined runner location")
+    report = check(pair, code, revision, tuple(selected))
+    _check_results(report.get("checks"), revision)
+    if (report.get("project_commit") != project_commit
+            or _git(pair, "rev-parse", "HEAD") != project_commit
+            or _git(code, "rev-parse", "HEAD") != revision
+            or any(_git(path, "status", "--porcelain", "--ignore-submodules=none")
+                   for path in {pair, code})):
+        raise ValueError("Combined inputs changed or wrong project revision")
+    return dict(base=base, revision=revision, project_commit=project_commit,
+                selected=selected, report=report, code=str(code), project=str(pair),
+                target=binding["target"], source=record["checksum"])

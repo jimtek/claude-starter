@@ -62,3 +62,17 @@ ordinary replies into task IDs and matching (scope, choice) pairs for
 answer. Clarify ambiguous replies. Use decline for refusals and revise
 for changed requirements. Apply the revision process and reassess all
 affected work before continuing. Never treat text alone as proof.
+
+
+## Focus and takeover
+
+Use focus with a task to show its branch, diff, proof and open questions.
+Route follow-ups, questions and reruns to its current owner. Switch directly
+or clear the conversational focus with unfocus. Keep all decisions visible.
+Batch commands retain their ordinary scope.
+
+For takeover, stop the task's writer and request a handoff. Call transfer
+with owner developer. Without confirmed inactivity keep the transfer pending.
+On named resume confirm the developer has stopped before handing the same
+worktree to a fresh worker. Use a new owner ID. Inspect manual edits and
+repeat affected approvals and checks. Reject stale replies.

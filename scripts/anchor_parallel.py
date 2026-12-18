@@ -432,8 +432,31 @@ def status(store, eligible=()):
 
 
 def focus(store, task=None):
-    raise NotImplementedError("not implemented")
+    record = store.read()
+    view = status(store)
+    if task is None:
+        return dict(view, focus=None)
+    if not record or task not in record["state"].get("workers", {}) or store.read() != record:
+        raise ValueError("Refresh status before focusing on this worker")
+    return dict(view, focus=task, detail=record["state"]["workers"][task])
 
 
 def transfer(store, record, task, owner, *, inactive):
-    raise NotImplementedError("not implemented")
+    state = record["state"]
+    worker = state["workers"][task]
+    if (not owner or task not in state["owners"] or owner in state["owners"].values()
+            or worker["stage"] in ("integrated", "blocked", "reassess")
+            or worker.get("destination", owner) != owner):
+        raise ValueError("Check the current owner and pending transfer")
+    if inactive is not True:
+        return _update_worker(store, record, task, stage="transferring",
+                              destination=owner, blocker="Confirm prior writer stopped")
+    updated = dict(worker, stage="manual" if owner == "developer" else "running",
+                   recheck=True, blocker=None)
+    if updated.get("question"):
+        updated["stage"] = "waiting"
+    updated.pop("destination", None)
+    if "proof" in updated:
+        updated["previous_proof"] = updated.pop("proof")
+    return _save(store, record, workers={**state["workers"], task: updated},
+                 owners={**state["owners"], task: owner})

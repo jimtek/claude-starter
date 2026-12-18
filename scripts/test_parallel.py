@@ -840,5 +840,54 @@ class BranchUpdateTests(CandidateFixture):
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
 
+class BranchRecoveryTests(CandidateFixture):
+    def test_stop_before_update_reports_pending_without_moving_the_target(self):
+        from anchor_parallel import reconcile, stop
+        r = self.ready()
+        candidate = self.combine(r)
+        pending = dict(candidate, operation="advance")
+        saved = self.store.save(r, r["binding"], dict(r["state"], pending=pending))
+        stopped = stop(self.store, saved, inactive={"T3","T8"})
+        report = reconcile(self.store, stopped, self.repo)
+        self.assertEqual(report["landed"], [])
+        self.assertEqual(report["remaining"], ["T3","T8"])
+        self.assertEqual(self.store.read(), stopped)
+        result = reconcile(self.store, stopped, self.repo, continuing=True)
+        self.assertIsNone(result["record"]["state"]["pending"])
+        self.assertEqual(git(self.repo,"rev-parse","HEAD"), candidate["base"])
+
+    def test_lost_reply_after_update_resumes_only_progress_in_manual_mode(self):
+        from anchor_parallel import advance, stop, reconcile
+        self.binding["mode"] = "manual"
+        r = self.ready()
+        candidate = self.combine(r, ["T3"])
+        advance(self.store, r, self.repo, candidate, default="main", approved=True)
+        stopped = stop(self.store, self.store.read(), inactive={"T3","T8"})
+        report = reconcile(self.store, stopped, self.repo)
+        self.assertEqual(report["landed"], ["T3"])
+        self.assertEqual(report["remaining"], ["T8"])
+        self.assertEqual(self.store.read(), stopped)
+        resumed = reconcile(self.store, stopped, self.repo, continuing=True)["record"]
+        self.assertEqual(resumed["state"]["pending"]["operation"], "progress")
+        self.assertEqual(resumed["binding"]["mode"], "manual")
+        self.assertEqual(reconcile(self.store, resumed, self.repo)["record"], resumed)
+        self.assertEqual(git(self.repo,"rev-parse","HEAD"), candidate["revision"])
+
+    def test_unrecognized_target_or_partial_checkout_cannot_be_declared_integrated(self):
+        from anchor_parallel import reconcile
+        r = self.ready()
+        candidate = self.combine(r)
+        saved = self.store.save(r, r["binding"], dict(r["state"], pending=dict(candidate, operation="advance")))
+        git(self.repo, "commit", "-qm", "Unrelated", "--allow-empty")
+        other = git(self.repo, "rev-parse", "HEAD")
+        with self.assertRaises(ValueError):
+            reconcile(self.store, saved, self.repo, continuing=True)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), other)
+        git(self.repo, "update-ref", "HEAD", candidate["revision"], other)
+        with self.assertRaises(ValueError):
+            reconcile(self.store, saved, self.repo, continuing=True)
+        self.assertEqual(self.store.read(), saved)
+
+
 if __name__ == "__main__":
     unittest.main()

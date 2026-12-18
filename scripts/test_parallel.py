@@ -399,5 +399,59 @@ class ReservationTests(BatchFixture):
         self.assertNotIn("T8", other.read()["state"]["owners"])
 
 
+class CheckoutTests(BatchFixture):
+    def test_task_branches_are_separate_and_check_actual_root_revision_and_protections(self):
+        from anchor_parallel import prepare_checkout, verify_checkout
+        saved = self.reserve()
+        head = self.binding["code_commit"]
+        a, b = [prepare_checkout(self.store, saved, task, self.repo, self.repo,
+                                 self.root / task) for task in ("T3", "T8")]
+        self.assertNotEqual(a["branch"], b["branch"])
+        self.assertNotEqual(a["code"], b["code"])
+        path = Path(a["code"])
+        self.assertEqual(path, Path(a["project"]))
+        (path / "edit").write_text("keep")
+        self.assertFalse((Path(b["code"]) / "edit").exists())
+        for cwd, rev, protected in [(self.repo, head, True), (path, "0"*40, True), (path, head, False)]:
+            with self.subTest(cwd=cwd, rev=rev, protected=protected):
+                with self.assertRaises(ValueError) as error:
+                    verify_checkout(a, cwd, rev, protected)
+                for detail in (str(cwd), str(path), rev):
+                    self.assertIn(detail, str(error.exception))
+        verify_checkout(a, path, head, True)
+        self.assertEqual((path / "edit").read_text(), "keep")
+        with self.assertRaises(ValueError):
+            prepare_checkout(self.store, saved, "T9", self.repo, self.repo, self.root / "bad")
+        self.assertFalse((self.root / "bad").exists())
+
+    def test_companion_runner_resolves_only_the_worker_team_copy(self):
+        from anchor_parallel import Recovery, prepare_checkout, verify_checkout
+        team = self.root / "team"
+        team.mkdir()
+        git(team, "init", "-q", "-b", "feat/sample")
+        git(team, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "-qm", "Code", "--allow-empty")
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        git(self.repo, "add", "docs")
+        git(self.repo, "commit", "-qm", "Adopt")
+        self.binding.update(project_commit=git(self.repo, "rev-parse", "HEAD"),
+                            code_commit=git(team, "rev-parse", "HEAD"))
+        self.store = Recovery(self.home, self.repo, team)
+        saved = self.reserve()
+        info = prepare_checkout(self.store, saved, "T3", self.repo, team, self.root / "isolated")
+        actual = (Path(info["project"]) / "../team").resolve()
+        self.assertEqual(actual, Path(info["code"]))
+        self.assertNotEqual(actual, team)
+        self.assertFalse((actual / "specs").exists())
+        verify_checkout(info, actual, self.binding["code_commit"], True)
+        with self.assertRaises(ValueError):
+            verify_checkout(info, team, self.binding["code_commit"], True)
+        (actual / "local").write_text("keep")
+        with self.assertRaises(ValueError):
+            prepare_checkout(self.store, saved, "T3", self.repo, team, self.root / "isolated")
+        self.assertEqual((actual / "local").read_text(), "keep")
+
+
 if __name__ == "__main__":
     unittest.main()

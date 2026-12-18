@@ -147,5 +147,97 @@ class SelectionTests(unittest.TestCase):
             self.select()
 
 
+class RecoveryRecordTests(unittest.TestCase):
+    def setUp(self):
+        from anchor_parallel import Recovery
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.home = self.root / "records"
+        self.repo = self.root / "project"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "-qm", "Initial", "--allow-empty")
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.binding = dict(feature="specs/001-example", target="feat/example",
+                            policy=head, project_commit=head, code_commit=head, mode="manual")
+        self.store = Recovery(self.home, self.repo, self.repo)
+
+    def test_one_writer_wins_and_stale_retry_preserves_the_winner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        barrier = Barrier(2)
+
+        def compete(task):
+            barrier.wait()
+            try:
+                return self.store.save(None, self.binding, {"owner": task})
+            except ValueError:
+                return None
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(compete, ("A", "B")))
+        self.assertEqual(results.count(None), 1)
+        winner = self.store.read()
+        self.assertIn(winner, results)
+        self.assertEqual(winner["binding"], self.binding)
+        newer = self.store.save(winner, self.binding, {"owner": "C"})
+        with self.assertRaises(ValueError):
+            self.store.save(winner, self.binding, {})
+        self.assertEqual(self.store.read(), newer)
+
+    def test_reads_are_inert_and_linked_worktrees_share_identity(self):
+        from anchor_parallel import Recovery
+        self.assertIsNone(self.store.read())
+        self.assertFalse(self.home.exists())
+        linked = self.root / "linked"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(linked))
+        other = Recovery(self.home, linked, linked)
+        marker = self.root / "ran"
+        data = {"command": f"touch {marker}"}
+        saved = self.store.save(None, self.binding, data)
+        self.assertEqual(other.read()["state"], data)
+        self.assertFalse(marker.exists())
+        self.assertEqual(saved["version"], 1)
+        team = self.root / "team"
+        team.mkdir()
+        git(team, "init", "-q")
+        self.assertIsNone(Recovery(self.home, self.repo, team).read())
+        with self.assertRaises(ValueError):
+            Recovery(team / "records", self.repo, team)
+
+    def test_interrupted_replace_keeps_previous_record(self):
+        from unittest.mock import patch
+        old = self.store.save(None, self.binding, {"owner": "A"})
+        with patch("os.replace", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.store.save(old, self.binding, {"owner": "B"})
+        self.assertEqual(self.store.read(), old)
+        self.store.save(old, self.binding, {"owner": "B"})
+        self.assertEqual(self.store.read()["state"]["owner"], "B")
+
+    def test_refuse_damaged_unsupported_and_redirected_records(self):
+        import json
+        saved = self.store.save(None, self.binding, {})
+        path = self.store.path
+        for text in ("{", json.dumps(dict(saved, version=99)), json.dumps(dict(saved, state={"x": 2}))):
+            path.write_text(text)
+            with self.assertRaises(ValueError):
+                self.store.read()
+            with self.assertRaises(ValueError):
+                self.store.save(saved, self.binding, {})
+            self.assertEqual(path.read_text(), text)
+        path.unlink()
+        target = self.root / "other"
+        target.write_text("keep")
+        path.symlink_to(target)
+        with self.assertRaises(ValueError):
+            self.store.read()
+        with self.assertRaises(ValueError):
+            self.store.save(None, self.binding, {})
+        self.assertEqual(target.read_text(), "keep")
+
+
 if __name__ == "__main__":
     unittest.main()

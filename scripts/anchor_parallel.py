@@ -958,6 +958,12 @@ def _retire_checkout(root, path, revision, branch):
                 or _git(path, "status", "--porcelain", "--ignored", "--untracked-files=all",
                         "--ignore-submodules=none")):
             return False
+        # Only H marks an ordinary cached file. S means skip-worktree and
+        # lowercase tags mean assume-unchanged. Either can hide local edits.
+        listing = subprocess.check_output(["git", "-C", path, "ls-files", "-v", "-z"])
+        entries = listing.split(b"\0")
+        if entries.pop() or any(not entry.startswith(b"H ") or len(entry) <= 2 for entry in entries):
+            return False
         _git(root, "worktree", "remove", str(path))
         return True
     except (OSError, subprocess.CalledProcessError):

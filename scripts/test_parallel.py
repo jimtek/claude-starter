@@ -565,5 +565,40 @@ class WorkerResultTests(RunningFixture):
         self.assertEqual(self.store.read(), record)
 
 
+class DecisionTests(RunningFixture):
+    def test_two_decisions_apply_once_while_an_independent_task_runs(self):
+        from anchor_parallel import ask, answer, status
+        record = self.launch(("T2","T3","T8"))
+        record = ask(self.store, record, ["T2"], "Approve tests?", "scope2")
+        record = ask(self.store, record, ["T8"], "Which host?", "scope8")
+        view = status(self.store, eligible=["T4"])
+        self.assertEqual(view["tasks"]["T3"]["stage"], "running")
+        self.assertEqual(view["tasks"]["T2"]["question"], "Approve tests?")
+        self.assertEqual(view["mode"], "auto")
+        self.assertEqual(view["target"], "feat/sample")
+        self.assertEqual(view["eligible"], ["T4"])
+        with self.assertRaises(ValueError):
+            answer(self.store, record, "yes")
+        with self.assertRaises(ValueError):
+            answer(self.store, record, {"T8": ("old", "A")})
+        self.assertEqual(record, self.store.read())
+        choices = {"T8": ("scope8", "A"), "T2": ("scope2", "approve")}
+        result = answer(self.store, record, choices)
+        self.assertEqual(status(self.store)["tasks"]["T8"]["stage"], "running")
+        self.assertEqual(answer(self.store, result, choices), result)
+        self.assertEqual(len(result["state"]["workers"]["T2"]["answers"]), 1)
+
+    def test_shared_change_and_decline_block_only_affected_tasks(self):
+        from anchor_parallel import ask, answer, status
+        record = self.launch(("T2","T3","T8"))
+        record = ask(self.store, record, ["T2","T8"], "Revise plan?", "shared")
+        record = answer(self.store, record, {"T2": ("shared", "decline")})
+        self.assertEqual(status(self.store)["tasks"]["T2"]["stage"], "blocked")
+        record = answer(self.store, record, {"T8": ("shared", "revise")})
+        self.assertEqual(status(self.store)["tasks"]["T8"]["stage"], "reassess")
+        self.assertEqual(status(self.store)["tasks"]["T3"]["stage"], "running")
+        self.assertEqual(self.store.read(), record)
+
+
 if __name__ == "__main__":
     unittest.main()

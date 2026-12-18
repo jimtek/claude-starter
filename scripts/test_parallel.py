@@ -632,5 +632,53 @@ class ControlTests(RunningFixture):
         self.assertEqual((Path(proof["cwd"]) / "manual").read_text(), "edit")
 
 
+class ResumeTests(RunningFixture):
+    def test_stop_one_then_all_and_restore_only_unfinished_work(self):
+        from anchor_parallel import stop, resume, collect, Recovery
+        self.binding["mode"] = "manual"
+        r = self.launch()
+        edit = Path(r["state"]["workers"]["T8"]["checkout"]["code"]) / "local"
+        edit.write_text("keep")
+        r = stop(self.store, r, "T8", inactive={"T8"})
+        self.assertEqual(r["state"]["workers"]["T3"]["stage"], "running")
+        self.assertTrue(r["state"]["hold"])
+        r = collect(self.store, r, "T3", "host-T3", self.proof(r,"T3"), approved=True)
+        r = stop(self.store, r, inactive={"T8","T3"})
+        self.assertTrue(r["state"]["stopped"])
+        other = Recovery(self.home, self.repo, self.repo)
+        restored = resume(other, r, self.binding, {"T8": "replacement"}, verified=True)
+        self.assertEqual(restored["binding"]["mode"], "manual")
+        self.assertEqual(restored["state"]["workers"]["T3"]["stage"], "ready")
+        self.assertEqual(restored["state"]["owners"]["T8"], "replacement")
+        self.assertEqual(edit.read_text(), "keep")
+        self.assertEqual(resume(other, restored, self.binding, {"T8":"replacement"},
+                                verified=True), restored)
+
+    def test_unknown_owner_missing_checkout_and_changed_base_hold_resume(self):
+        from anchor_parallel import stop, resume
+        r = stop(self.store, self.launch(), "T8", inactive=set())
+        self.assertEqual(r["state"]["workers"]["T8"]["stage"], "stopping")
+        with self.assertRaises(ValueError):
+            resume(self.store, r, self.binding, {"T8": "new"}, "T8", verified=True)
+        r = stop(self.store, r, "T8", inactive={"T8"})
+        with self.assertRaises(ValueError):
+            resume(self.store, r, dict(self.binding, code_commit="a"*40),
+                   {"T8":"new"}, "T8", verified=True)
+        checkout = Path(r["state"]["workers"]["T8"]["checkout"]["code"])
+        checkout.rename(self.root / "moved")
+        with self.assertRaises(ValueError):
+            resume(self.store, r, self.binding, {"T8":"new"}, "T8", verified=True)
+        self.assertEqual(self.store.read(), r)
+
+    def test_named_resume_preserves_pending_question_and_other_stops(self):
+        from anchor_parallel import ask, stop, resume
+        r = ask(self.store, self.launch(), ["T8"], "Approve?", "approval")
+        r = stop(self.store, r, inactive={"T8","T3"})
+        r = resume(self.store, r, self.binding, {"T8":"new"}, "T8", verified=True)
+        self.assertEqual(r["state"]["workers"]["T8"]["stage"], "waiting")
+        self.assertEqual(r["state"]["workers"]["T3"]["stage"], "stopped")
+        self.assertTrue(r["state"]["hold"])
+
+
 if __name__ == "__main__":
     unittest.main()

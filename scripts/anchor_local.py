@@ -1222,6 +1222,22 @@ def mentions_companion_feature(project, team, heads, public, added=()):
     return copies_private_record(project, heads[0], raw, numbers, paths, added)
 
 
+def check_draft(home, project, team, feature, heads, contents, added, title, body):
+    if project != team:
+        public = (title + "\n" + body).casefold()
+        # Preserve raw paths, but treat Markdown emphasis and code delimiters
+        # as separators around identifiers, including trailing underscores.
+        plain = re.sub(r"[*_`~]+", " ", public)
+        history = re.findall(r", companion ([a-f0-9]{40,64})", contents["tasks"])
+        private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
+                   heads[0][:7], *(value[:7] for value in history)]
+        if (any(value.casefold() in public for value in private)
+                or mentions_companion_feature(project, team, heads, public, added)
+                or mentions_private_revision(project, team, heads, plain)
+                or re.search(r",\s*companion\s+[a-f0-9]{7,}|, local (full|focused) review,", plain)):
+            raise ValueError("remove private companion references")
+
+
 def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit,
                   existing=None):
     """The installed host owns all three callbacks. Only the public fields reach the service."""
@@ -1270,19 +1286,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
                 raise ValueError("bookkeeping differs from the reviewed inputs")
         else:
             local_coverage(pair, feature, evidence)
-        if project != team:
-            public = (title + "\n" + body).casefold()
-            # Preserve raw paths, but treat Markdown emphasis and code delimiters
-            # as separators around identifiers, including trailing underscores.
-            plain = re.sub(r"[*_`~]+", " ", public)
-            history = re.findall(r", companion ([a-f0-9]{40,64})", contents["tasks"])
-            private = [project.name + "/", feature.split("/")[1], str(home), str(project), "../",
-                       heads[0][:7], *(value[:7] for value in history)]
-            if (any(value.casefold() in public for value in private)
-                    or mentions_companion_feature(project, team, heads, public, added)
-                    or mentions_private_revision(project, team, heads, plain)
-                    or re.search(r",\s*companion\s+[a-f0-9]{7,}|, local (full|focused) review,", plain)):
-                raise ValueError("remove private companion references")
+        check_draft(home, project, team, feature, heads, contents, added, title, body)
         diff = "".join(difflib.unified_diff(original.splitlines(True), data.decode().splitlines(True),
                                             relative, relative))
         def remote():

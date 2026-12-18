@@ -957,6 +957,68 @@ class ReassessmentTests(WorkflowFixture):
         self.assertEqual(result["state"]["owners"], record["state"]["owners"])
 
 
+class EvidenceStatusTests(WorkflowFixture):
+    def exercise(self, companion):
+        from anchor_parallel import choose, focus, status
+        record = self.ready_tasks(companion, ["T3", "T8"])
+        checkout = record["state"]["workers"]["T8"]["checkout"]
+        code, project = Path(checkout["code"]), Path(checkout["project"])
+        tracked = code / "T8.txt"
+        indexes = [Path(git(root, "rev-parse", "--absolute-git-dir")) / "index"
+                   for root in {code, project, self.repo, self.team}]
+
+        def snapshot():
+            return (self.store.path.read_bytes(), [path.read_bytes() for path in indexes],
+                    [git(root, "show-ref") for root in {self.repo, self.team}],
+                    [git(root, "rev-parse", "HEAD") for root in {project, code} if root.exists()],
+                    tracked.read_bytes() if tracked.exists() else None)
+
+        def compare(reason=None):
+            before = snapshot()
+            view = status(self.store)["tasks"]["T8"]
+            detail = focus(self.store, "T8")["tasks"]["T8"]
+            picker = choose(record, approved={"T3", "T8"})
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(detail, view)
+            self.assertEqual(view["stale"], reason is not None)
+            self.assertEqual("T8" in picker["ready"], reason is None)
+            if reason:
+                self.assertIn(reason, view["blocker"].lower())
+                self.assertEqual(picker["blockers"]["T8"], view["blocker"])
+                self.assertIn("recheck", view["next_action"])
+            else:
+                self.assertTrue(view["result"])
+                self.assertEqual(choose(record, approved={"T3"})["blockers"]["T8"], "approval required")
+
+        compare()
+        tracked.write_text("modified after checks")
+        compare("edit")
+        tracked.write_text("T8")
+        git(code, "switch", "-q", "--detach", "HEAD")
+        compare("branch")
+        git(code, "switch", "-q", checkout["branch"])
+        moved = code.with_name("missing")
+        code.rename(moved)
+        compare("missing")
+        moved.rename(code)
+        if companion:
+            git(project, "switch", "-q", "--detach", "HEAD^")
+            compare("companion")
+            git(project, "switch", "-q", "--detach", checkout["project_commit"])
+            note = project / "local"
+            note.write_text("keep")
+            compare("companion")
+            self.assertEqual(note.read_text(), "keep")
+            note.unlink()
+        compare()
+
+    def test_ac3_standalone_status_and_selection_agree_without_writes(self):
+        self.exercise(False)
+
+    def test_ac5_companion_status_and_selection_agree_without_writes(self):
+        self.exercise(True)
+
+
 class DecisionTests(RunningFixture):
     def test_two_decisions_apply_once_while_an_independent_task_runs(self):
         from anchor_parallel import ask, answer, status

@@ -972,3 +972,7 @@ def complete(store, record, project, team, analysis):
         commands = ["/anchor parallel status"] + ["/anchor parallel integrate " + t for t in ready]
     return dict(target=record["binding"]["target"], integrated=integrated, remaining=remaining,
                 retained=retained, eligible=eligible, commands=commands)
+
+
+def parse_request(request):
+    raise NotImplementedError("not implemented")

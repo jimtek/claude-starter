@@ -1618,12 +1618,25 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                     private.extend([legacy, earlier])
                 public = "Unconfirmed. Severity P2. Export totals."
                 texts = private + [public] if companion else [" ".join(private), public]
+                with local.verified_session(args[:3], "main"):
+                    current, contents = local.committed_inputs(project, team, feature)
+                    proof = local.LocalEvidence(*args[:3])
+                    if pending:
+                        import pr_candidate
+                        _, _, added = pr_candidate.final_review(project, team, feature, saved.decode(), proof)
+                    else:
+                        self.assertEqual(local.local_coverage((project, team), feature, proof), current)
+                        added = []
                 for existing, field, text in product((None, request), ("title", "body"), texts):
                     with self.subTest(companion=companion, pending=pending, update=bool(existing),
                                       field=field, text=text):
                         draft = dict(title="Checks", body="Passed")
                         draft[field] = text
                         blocked = companion and text in private
+                        if blocked and text != texts[0]:
+                            with self.assertRaisesRegex(ValueError, "private companion references"):
+                                local.check_draft(*args, current, contents, added, **draft)
+                            continue
                         lookup = Mock(return_value=existing)
                         approve = Mock(return_value=False)
                         expected = "private companion references" if blocked else "declined"
@@ -1667,12 +1680,25 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 if not pending:
                     commit(project)
                 before = git(project, "rev-parse", "HEAD")
+                with local.verified_session(args[:3], "main"):
+                    current, contents = local.committed_inputs(project, team, feature)
+                    proof = local.LocalEvidence(*args[:3])
+                    if pending:
+                        import pr_candidate
+                        _, _, added = pr_candidate.final_review(project, team, feature, saved.decode(), proof)
+                    else:
+                        self.assertEqual(local.local_coverage((project, team), feature, proof), current)
+                        added = []
                 for existing, field, text in product((None, request), ("title", "body"), texts):
                     with self.subTest(companion=companion, pending=pending, update=bool(existing),
                                       field=field, text=text):
                         draft = dict(title="Checks", body="Passed")
                         draft[field] = text
                         blocked = companion and text != public
+                        if blocked and text != texts[0]:
+                            with self.assertRaisesRegex(ValueError, "private companion references"):
+                                local.check_draft(*args, current, contents, added, **draft)
+                            continue
                         find = lookup if existing else lambda route: None
                         with self.assertRaisesRegex(ValueError, "private companion" if blocked else "declined"):
                             local.publish_local(*args, default_branch="main", **draft, existing=existing,

@@ -779,5 +779,66 @@ class CombinedRevisionTests(CandidateFixture):
         self.assertEqual(git(self.repo,"show",later["revision"]+":T8.txt"),"T8")
 
 
+class BranchUpdateTests(CandidateFixture):
+    def test_update_keeps_files_and_index_at_the_exact_verified_revision(self):
+        from anchor_parallel import advance
+        r = self.ready()
+        candidate = self.combine(r)
+        pending = advance(self.store, r, self.repo, candidate, default="main", approved=True)
+        self.assertEqual(pending["state"]["pending"]["revision"], candidate["revision"])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), candidate["revision"])
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        self.assertEqual((self.repo / "T3.txt").read_text(), "T3")
+
+    def test_default_dirty_ignored_and_hook_refusal_preserve_checkout(self):
+        from anchor_parallel import advance
+        r = self.ready()
+        candidate = self.combine(r)
+        tree = git(self.repo, "write-tree")
+        def refused(default="main"):
+            with self.assertRaises(ValueError):
+                advance(self.store, r, self.repo, candidate, default=default, approved=True)
+            self.assertEqual(git(self.repo, "rev-parse", "HEAD"), candidate["base"])
+            self.assertEqual(git(self.repo, "write-tree"), tree)
+            self.assertFalse((self.repo / "T8.txt").exists())
+        refused("feat/sample")
+        tracked = self.repo / "CLAUDE.md"
+        original = tracked.read_text()
+        tracked.write_text("local")
+        refused()
+        self.assertEqual(tracked.read_text(), "local")
+        tracked.write_text(original)
+        (self.repo / ".git/info/exclude").write_text("T3.txt\n")
+        local = self.repo / "T3.txt"
+        local.write_text("keep")
+        refused()
+        self.assertEqual(local.read_text(), "keep")
+        local.unlink()
+        hook = self.repo / ".git/hooks/reference-transaction"
+        hook.write_text("#!/bin/sh\necho called >> hook-ran\nexit 1\n")
+        hook.chmod(0o755)
+        refused()
+        self.assertTrue((self.repo / "hook-ran").exists())
+
+    def test_other_client_wins_after_validation_without_unintended_checkout_changes(self):
+        from anchor_parallel import advance
+        from unittest.mock import patch
+        r = self.ready()
+        candidate = self.combine(r)
+        old_tree = git(self.repo, "write-tree")
+        other = git(self.repo, "commit-tree", old_tree, "-p", candidate["base"], "-m", "Other")
+        save = self.store.save
+        def race(*args, **kwargs):
+            pending = save(*args, **kwargs)
+            git(self.repo, "update-ref", "refs/heads/feat/sample", other, candidate["base"])
+            return pending
+        with patch.object(self.store, "save", side_effect=race):
+            with self.assertRaises(ValueError):
+                advance(self.store, r, self.repo, candidate, default="main", approved=True)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), other)
+        self.assertEqual(git(self.repo, "write-tree"), old_tree)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

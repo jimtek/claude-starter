@@ -2132,6 +2132,130 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 return [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
             yield args, tasks, profile, heads
 
+    def mapped_publications(self):
+        from test_pr_candidate import git
+        from unittest.mock import patch
+
+        # Signal the post-hook lookup without races or a real network destination.
+        marker = self.root / "push-hook"
+        fixture = self.git_fixture
+        def with_hooks(worker):
+            return fixture(worker.replace("clean=True,", "**clean,").replace(
+                "q = json.load(sys.stdin)", f"""q = json.load(sys.stdin)
+clean = {{}} if "--anchor-hook" in sys.argv else {{"clean": True}}
+if q.get("argv", [None])[0] == "push":
+    from pathlib import Path
+    Path({str(marker)!r}).touch()"""))
+        self.git_fixture = with_hooks
+        for args, tasks, profile, heads in self.mapped_reviews():
+            home, project, team, feature = args
+            remote = self.root / ("origin-" + team.name)
+            remote.mkdir()
+            git(remote, "init", "--bare", "-q")
+            git(team, "remote", "add", "origin", str(remote))
+
+            def review():
+                a, b = heads()
+                with patch.object(local, "run_checks", return_value=dict(project_commit=a, code_commit=b)):
+                    return local.local_review(*args, default_branch="main",
+                                              preflight=lambda r: r["heads"], dispatch=self.reply)
+
+            def publish(lookup=lambda route: None):
+                submitted = []
+                def submit(route, previous, title, body, revision):
+                    submitted.append(dict(route=route, number=1, title=title, body=body, revision=revision))
+                return local.publish_local(*args, default_branch="main", title="Checks", body="Passed",
+                                           approve=lambda scope: True, submit=submit,
+                                           lookup=lambda route: submitted[-1] if submitted else lookup(route))
+
+            marker.unlink(missing_ok=True)
+            yield args, remote, review, publish, marker
+
+    def test_publication_reuses_verified_groups(self):
+        # AC1, AC2. Full review with pending bookkeeping, then a committed targeted review.
+        from test_pr_candidate import commit, git
+        from unittest.mock import patch
+        for args, remote, review, publish, _ in self.mapped_publications():
+            home, project, team, feature = args
+            for followup in (False, True):
+                if followup:
+                    (team / "app").write_text("changed")
+                    commit(team)
+                report = review()
+                proof = report["verification"]
+                self.assertEqual(proof["ran"], ["app", "lint"] if followup else ["scripts/run-checks.sh"])
+                self.assertEqual(proof["reused"], ["controller"] if followup else [])
+                if followup:
+                    commit(project)
+                with self.subTest(companion=team != project, followup=followup), \
+                        patch.object(local, "run_checks", wraps=local.run_checks) as worker:
+                    result = publish()
+                    self.assertEqual(result["revision"], git(team, "rev-parse", "HEAD"))
+                    self.assertEqual(git(remote, "rev-parse", "topic"), result["revision"])
+                    self.assertEqual(git(project, "rev-parse", "HEAD^"), report["heads"][0])
+                    self.assertEqual((result["title"], result["body"]), ("Checks", "Passed"))
+                    worker.assert_not_called()
+
+    def test_publication_falls_back_without_complete_check_proof(self):
+        # AC1, AC3. Only complete proof can suppress the isolated verification worker.
+        import json
+        from test_pr_candidate import commit, git
+        from unittest.mock import patch
+        args, remote, review, publish, _ = next(self.mapped_publications())
+        home, project, team, feature = args
+        first = review()
+        commit(project)
+        (team / "app").write_text("changed")
+        commit(team)
+        last = review()
+        self.assertEqual(last["verification"]["reused"], ["controller"])
+        commit(project)
+        store = local.LocalEvidence(home, project, team)
+        source = store.path(first["key"])
+        saved = source.read_bytes()
+        runtime = home / "runtimes.json"
+        profile = home / "review-checks.json"
+        original = store.original(first["key"])
+        for record in (dict(original, verification=None),
+                       dict(original, verification=dict(first["verification"], ran=["app"])),
+                       dict(original, verification=dict(first["verification"], context="old"))):
+            store.persist(first["key"], record, saved)
+            with patch.object(local, "run_checks", side_effect=ValueError("failed verification")) as worker:
+                with self.assertRaisesRegex(ValueError, "failed verification"):
+                    publish()
+                worker.assert_called_once_with(*args[:3], "verify", default_branch="main")
+            source.write_bytes(saved)
+        for path, change in ((runtime, lambda data: [dict(data[0], image="sha256:" + "b"*64)]),
+                             (profile, lambda data: dict(data, always=["app", "lint"]))):
+            before = path.read_bytes()
+            path.write_text(json.dumps(change(json.loads(before))))
+            with patch.object(local, "run_checks", return_value={}) as worker:
+                with self.assertRaisesRegex(ValueError, "different revisions"):
+                    publish()
+                worker.assert_called_once_with(*args[:3], "verify", default_branch="main")
+            path.write_bytes(before)
+        self.assertFalse(git(remote, "branch", "--list"))
+        with patch.object(local, "run_checks", wraps=local.run_checks) as worker:
+            publish()
+            worker.assert_not_called()
+
+    def test_publication_stops_on_changed_proof(self):
+        # AC4. Withdraw the trusted map at the final lookup after the push hook.
+        from test_pr_candidate import commit, git
+        for args, remote, review, publish, marker in self.mapped_publications():
+            review()
+            commit(args[1])
+            def withdraw(route):
+                if marker.exists():
+                    (args[0] / "review-checks.json").unlink(missing_ok=True)
+            with self.subTest(companion=args[1] != args[2]):
+                try:
+                    publish(withdraw)
+                except ValueError as error:
+                    self.assertRegex(str(error), "changed|approval|verification")
+                self.assertTrue(marker.exists())
+                self.assertFalse(git(remote, "branch", "--list"), "push after proof changed")
+
     def test_followup_selection_and_recovery(self):
         # A standard review stays full in scope even when its checks are targeted.
         from test_pr_candidate import commit

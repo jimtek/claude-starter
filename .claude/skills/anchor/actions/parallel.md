@@ -79,6 +79,26 @@ the first runs. Use confirm_launch with the returned identity. On a lost
 reply or failed launch, hold the batch and reconcile the pending request
 with the host. Never blindly relaunch. Preserve existing work.
 
+For a named or recommended batch, reopen Recovery on the original roots.
+Read the latest record. Match the host's observation to the original
+request ID and the entire pending launch, including task, checkout and
+attempt. An absent attempt field identifies the initial launch. Use
+recover_launch with the record, request ID and the pending launch the
+host inspected. Recheck protections before passing protected=True.
+
+- For uncertain contact or conflicting identities use outcome="unknown".
+  Keep the hold. A timeout alone cannot establish absence.
+- For one verified writer use outcome="existing" with its worker ID and
+  protections. Continue with that writer and the saved checkout.
+- Only after the host confirms no launch and no outstanding start, verify
+  the scope, ownership, permissions and free slots again. Use outcome="absent"
+  with protections and the available slot count. Only the caller that saved
+  the new attempt may request this worker. Use the same checkout. Include
+  the attempt in the host request and pass it as attempt to confirm_launch.
+
+On refusal or a lost reply, inspect the latest pending attempt with the
+host again. Never reuse an earlier reply or restart the other workers.
+
 
 ## Collect results
 

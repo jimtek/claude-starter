@@ -316,21 +316,61 @@ def stage_launch(store, record, task, checkout, protected):
     return _save(store, record, pending=dict(operation="launch", task=task, checkout=checkout))
 
 
-def confirm_launch(store, record, task, worker):
+def confirm_launch(store, record, task, worker, *, attempt=None):
     state = record["state"]
     pending = state.get("pending") or {}
-    if pending.get("operation") != "launch" or pending["task"] != task:
+    if (pending.get("operation") != "launch" or pending["task"] != task
+            or pending.get("attempt") != attempt or store.read() != record
+            or state["owners"].get(task) != state["intent"]["request"]):
         raise ValueError("No matching pending launch")
+    hold = state.get("hold")
+    launch_hold = f"Verify host ownership of {task}"
     if not worker or worker in state["owners"].values():
-        return _save(store, record, hold=f"Verify host ownership of {task}")
+        return record if hold else _save(store, record, hold=launch_hold)
     workers = dict(state.get("workers", {}))
     workers[task] = dict(checkout=pending["checkout"], stage="running")
-    return _save(store, record, workers=workers, pending=None, hold=None,
+    return _save(store, record, workers=workers, pending=None, hold=None if hold == launch_hold else hold,
                  owners={**state["owners"], task: worker})
 
 
 def recover_launch(store, record, request, pending, *, outcome, worker=None, protected=False, available=0):
-    raise NotImplementedError("Launch recovery is not implemented")
+    """Match the host's observation to the exact launch it inspected."""
+    state = record["state"]
+    if (store.read() != record or request != state["intent"]["request"]
+            or not pending or pending != state.get("pending") or pending.get("operation") != "launch"):
+        raise ValueError("Refresh the pending launch and confirm the host result again")
+    task = pending["task"]
+    if state["owners"].get(task) != request or task in state.get("workers", {}):
+        raise ValueError("Verify the original task reservation")
+    if outcome == "unknown":
+        return confirm_launch(store, record, task, None, attempt=pending.get("attempt"))
+
+    checkout = pending["checkout"]
+    binding = record["binding"]
+    code = checkout["code"]
+    if (checkout["roots"] != record["roots"] or checkout["base"] != binding["code_commit"]
+            or checkout["project_commit"] != binding["project_commit"]):
+        raise ValueError("Check the original launch roots and revisions")
+    if outcome == "existing":
+        # A worker can commit while the host reply is in flight.
+        verify_checkout(checkout, code, _git(code, "rev-parse", "HEAD"), protected)
+        return confirm_launch(store, record, task, worker, attempt=pending.get("attempt"))
+
+    if (outcome != "absent" or worker is not None or type(available) is not int or available < 1
+            or state.get("hold") not in (None, f"Verify host ownership of {task}")
+            or state.get("stopped") or task in state.get("paused", ())):
+        raise ValueError("Confirm non-launch, capacity and permission to retry this task")
+    verify_checkout(checkout, code, binding["code_commit"], protected)
+    if (_git(store.team, "branch", "--show-current") != binding["target"]
+            or _git(store.team, "rev-parse", "HEAD") != binding["code_commit"]
+            or _git(store.project, "rev-parse", "HEAD") != binding["project_commit"]
+            or any(_git(path, "--no-optional-locks", "status", "--porcelain", "--ignore-submodules=none")
+                   for path in {code, checkout["project"]})):
+        raise ValueError("Recheck changed inputs before retrying the launch")
+
+    # Only the caller that saves this new attempt may ask the host to start it.
+    retry = dict(pending, attempt=record["generation"] + 1)
+    return _save(store, record, pending=retry, hold=None)
 
 
 def _check_results(checks, revision):

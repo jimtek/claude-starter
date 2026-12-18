@@ -117,3 +117,8 @@ def discover(project, *, available, owners, assessments, pairs, limit=3):
     elif ranked:
         commands = [f"/anchor build {ranked[0]}"]
     return dict(recommended=recommended, commands=commands, blockers=blockers, reasons=reasons)
+
+
+class Recovery:
+    def __init__(self, home, project, team):
+        raise NotImplementedError("not implemented")

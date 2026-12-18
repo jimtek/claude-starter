@@ -771,7 +771,21 @@ def review_context(evidence, revision, pin):
 
 
 def review_checks(evidence, feature, base, heads, pin, force_full, *, sources=None):
-    """Select execution independently of Standard or Accelerated reviewer scope."""
+    """Reuse checks only when the entire chain still proves coverage."""
+    prior = {}
+    proof, selection = select_checks(evidence, feature, base, heads, pin, force_full, prior)
+    if selection is None:
+        return proof, None
+    if check_proof(evidence, feature, heads[0], pin, prior) != proof["context"]:
+        return dict(ran=["scripts/run-checks.sh"], reused=[], context=proof["context"],
+                    reason="incomplete check proof"), None
+    if sources is not None:
+        sources.update(prior)
+    return proof, selection
+
+
+def select_checks(evidence, feature, base, heads, pin, force_full, sources):
+    """Calculate one selection so replay can walk back one round at a time."""
     import pr_candidate as verifier
     home, project, team = evidence.args
     result = dict(ran=["scripts/run-checks.sh"], reused=[], reason="no approved map or runtime")
@@ -819,11 +833,11 @@ def review_checks(evidence, feature, base, heads, pin, force_full, *, sources=No
             return result, None
         ran = [name for name in commands if name in selected]
         reused = [name for name in commands if name not in selected]
-        if sources is not None:
-            sources.update(prior.sources)
+        sources.update(prior.sources)
         result.update(ran=ran, reused=reused, source=previous, reason="verified follow-up")
         return result, dict(heads=heads, runtime=runtime, commands=[commands[name] for name in ran])
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, subprocess.CalledProcessError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, StopIteration,
+            subprocess.CalledProcessError):
         # Only planning errors can widen the run. Never retry a failed selected check as a pass.
         return result, None
 
@@ -872,7 +886,8 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         if ready != heads:
             raise ValueError("merge or readiness check missing or changed, retry on current commits")
         checked_heads(pair, heads)
-        verification, selection = review_checks(evidence, feature, base, heads, active.pin, full)
+        sources = {}
+        verification, selection = review_checks(evidence, feature, base, heads, active.pin, full, sources=sources)
         checks = run_checks(*args, "review", default_branch=default_branch, selection=selection)
         if checks != dict(project_commit=heads[0], code_commit=heads[1]):
             raise ValueError("isolated review inputs changed")
@@ -894,6 +909,8 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
                 _, _, current = review_context(evidence, heads[0], active.pin)
             except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
                 raise ValueError("check map or runtime changed, repeat verification") from error
+            if any(digest(evidence.original(key)) != value for key, value in sources.items()):
+                raise ValueError("check evidence changed, repeat verification")
             if current != verification["context"]:
                 raise ValueError("check map or runtime changed, repeat verification")
 
@@ -944,7 +961,7 @@ def local_coverage(pair, feature, evidence):
     return heads
 
 
-def publication_proof(evidence, feature, revision, pin, sources):
+def check_proof(evidence, feature, revision, pin, sources):
     """Replay targeted selections back to a full run. Only check proof is optional."""
     import pr_candidate as verifier
     _, project, _ = evidence.args
@@ -970,10 +987,8 @@ def publication_proof(evidence, feature, revision, pin, sources):
                 return context
 
             # A full reviewer can still have reused checks from an older review.
-            # Bind those private originals to the same write as the review chain.
             prior = {}
-            expected, selection = review_checks(evidence, feature, record["base"], heads, pin,
-                                                False, sources=prior)
+            expected, selection = select_checks(evidence, feature, record["base"], heads, pin, False, prior)
             if selection is None or proof != expected:
                 return None
             if any(chain.get(name, value) != value for name, value in prior.items()):
@@ -1307,7 +1322,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             return found["title"] == title and found["body"] == body
 
         publication = dict(branches=names, policy=evidence.binding, sources=evidence.sources.copy())
-        context = publication_proof(evidence, feature, heads[0], active.pin, publication["sources"])
+        context = check_proof(evidence, feature, heads[0], active.pin, publication["sources"])
         remote_ref = "refs/heads/" + names[1]
         baseline = remote()
         prior = current()

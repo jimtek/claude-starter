@@ -325,3 +325,7 @@ def confirm_launch(store, record, task, worker):
     workers[task] = dict(checkout=pending["checkout"], stage="running")
     return _save(store, record, workers=workers, pending=None, hold=None,
                  owners={**state["owners"], task: worker})
+
+
+def collect(store, record, task, owner, proof, *, approved):
+    raise NotImplementedError("not implemented")

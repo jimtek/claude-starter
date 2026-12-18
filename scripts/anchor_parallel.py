@@ -282,10 +282,13 @@ def verify_checkout(checkout, cwd, revision, protected):
         info = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
         if [info.st_dev, info.st_ino] != identity:
             raise ValueError(detail)
-    if (_git(code, "branch", "--show-current") != checkout["branch"]
-            or _git(code, "rev-parse", "HEAD") != revision
-            or (project != code and _git(project, "rev-parse", "HEAD") != checkout["project_commit"])
-            or team_repo(project) != code
+    if _git(code, "branch", "--show-current") != checkout["branch"]:
+        raise ValueError(f"Worker branch changed. {detail}")
+    if _git(code, "rev-parse", "HEAD") != revision:
+        raise ValueError(f"Worker revision changed. {detail}")
+    if project != code and _git(project, "rev-parse", "HEAD") != checkout["project_commit"]:
+        raise ValueError(f"Companion revision changed. {detail}")
+    if (team_repo(project) != code
             or subprocess.run(["git", "-C", code, "merge-base", "--is-ancestor",
                                checkout["base"], revision]).returncode):
         raise ValueError(detail)
@@ -548,6 +551,29 @@ def answer(store, record, choices):
     return record if workers == original else _save(store, record, workers=workers)
 
 
+def _evidence_issue(worker):
+    """Check live inputs without refreshing either checkout's index."""
+    try:
+        info = worker["checkout"]
+        for key in ("code", "project"):
+            if not Path(info[key]).is_dir():
+                return f"Missing {key} checkout: {info[key]}"
+        proof = worker.get("proof")
+        if proof is None and worker["stage"] != "ready":
+            verify_checkout(info, info["code"], info["base"], True)
+            return None
+        verify_checkout(info, proof["cwd"], proof["revision"], True)
+        _check_results(proof["checks"], proof["revision"])
+        for path in dict.fromkeys((info["code"], info["project"])):
+            if _git(path, "--no-optional-locks", "status", "--porcelain",
+                    "--untracked-files=all", "--ignore-submodules=none"):
+                label = "Worker" if path == info["code"] else "Companion"
+                return f"{label} edits after checks in {path}"
+    except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        return f"Cannot verify worker evidence: {error}"
+    return None
+
+
 def status(store, eligible=()):
     record = store.read()
     if record is None:
@@ -565,17 +591,11 @@ def status(store, eligible=()):
                 stage = "stopping" if pending.get("task") == task else "stopped"
             elif stage != "stopped":
                 stage = "stopping"
-        stale = False
-        if info and stage != "integrated":
-            try:
-                stale = (_git(info["code"], "rev-parse", "HEAD") != proof.get("revision", info["base"])
-                         or _git(info["code"], "branch", "--show-current") != info["branch"])
-            except (OSError, subprocess.CalledProcessError):
-                stale = True
+        issue = _evidence_issue(worker) if stage != "integrated" and (info or proof or stage == "ready") else None
         tasks[task] = dict(owner=state["owners"].get(task), stage=stage,
-                           question=worker.get("question"), stale=stale,
-                           result=proof.get("checks"), blocker=worker.get("blocker"),
-                           next_action="verify checkout" if stale else {
+                           question=worker.get("question"), stale=bool(issue),
+                           result=proof.get("checks"), blocker=issue or worker.get("blocker"),
+                           next_action="restore inputs and recheck the worker" if issue else {
                                "waiting": "answer question", "ready": "verify integration",
                                "blocked": "resolve blocker", "reassess": "recheck scope",
                                "integrated": "check progress", "stopped": "resume",
@@ -659,8 +679,7 @@ def resume(store, record, binding, owners, task=None, *, verified):
         revision = _git(root, "rev-parse", "HEAD")
         verify_checkout(info, root, revision, verified)
         stage = item.pop("before_stop")
-        if stage == "ready" and (item["proof"]["revision"] != revision
-                                 or _git(root, "status", "--porcelain")):
+        if stage == "ready" and _evidence_issue(item):
             raise ValueError(f"Stale proof for {key}. Recheck the worker result.")
         if stage in ("running", "waiting"):
             if not owners.get(key) or owners[key] in current.values():
@@ -689,18 +708,14 @@ def choose(record, ids=(), *, automatic=False, approved, requires=None, integrat
         if _paused(state, task):
             blockers[task] = "stopped"
             continue
-        if stage != "ready" or task not in approved:
-            blockers[task] = stage if stage != "ready" else "approval required"
+        if stage != "ready":
+            blockers[task] = stage
             continue
-        try:
-            proof = worker["proof"]
-            verify_checkout(worker["checkout"], proof["cwd"], proof["revision"], True)
-            _check_results(proof["checks"], proof["revision"])
-            if _git(proof["cwd"], "--no-optional-locks", "status", "--porcelain",
-                    "--ignore-submodules=none"):
-                raise ValueError("Worker changed after checks")
-        except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
-            blockers[task] = str(error)
+        issue = _evidence_issue(worker)
+        if issue:
+            blockers[task] = issue
+        elif task not in approved:
+            blockers[task] = "approval required"
         else:
             ready.append(task)
 
@@ -1076,11 +1091,6 @@ def _check_companion(store, record, candidate):
     ready = choose(record, approved=set(selected))["ready"]
     if not set(selected).issubset(ready):
         raise ValueError("Selected worker inputs changed. Repeat the affected checks")
-    for task in selected:
-        checkout = record["state"]["workers"][task]["checkout"]
-        if _git(checkout["project"], "--no-optional-locks", "status", "--porcelain",
-                "--ignore-submodules=none"):
-            raise ValueError(f"Companion inputs changed for {task}")
 
 
 def _fast_forward(team, target, base, revision, recheck):

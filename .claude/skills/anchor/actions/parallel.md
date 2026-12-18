@@ -121,6 +121,10 @@ status. Keep the result ready until the main agent verifies integration.
 Report status with newly eligible tasks from read-only discovery. Verify
 the actual host state, roots and applicable decisions too. Flag uncertainty.
 Never resume, launch or integrate in response to status.
+For status, focus and selection, report stale evidence with its failing
+input and next action. Restore the checkout and repeat affected checks
+before using the result. Show a missing approval separately from stale
+evidence. Use recorded history for integrated tasks after cleanup.
 
 Check approved sources before asking. Pause each affected worker, including
 all users of a shared requirement. Use ask with a distinct scope identifying

@@ -372,12 +372,60 @@ def collect(store, record, task, owner, proof, *, approved):
 
 
 def ask(store, record, tasks, question, scope):
-    raise NotImplementedError("not implemented")
+    workers = dict(record["state"]["workers"])
+    if not question or not scope or not tasks:
+        raise ValueError("Identify the decision and its affected scope")
+    for task in tasks:
+        worker = workers[task]
+        if worker["stage"] not in ("running", "ready") or scope in worker.get("answers", {}):
+            raise ValueError("Recheck the current task and previous decisions")
+        workers[task] = dict(worker, scope=scope, question=question, stage="waiting")
+    return _save(store, record, workers=workers)
 
 
 def answer(store, record, choices):
-    raise NotImplementedError("not implemented")
+    if not isinstance(choices, dict) or not choices or store.read() != record:
+        raise ValueError("Clarify which pending questions the reply addresses")
+    original = record["state"]["workers"]
+    workers = dict(original)
+    for task, (scope, choice) in choices.items():
+        worker = workers[task]
+        prior = worker.get("answers", {})
+        if choice and prior.get(scope) == choice:
+            continue
+        if not choice or worker.get("scope") != scope or worker["stage"] != "waiting":
+            raise ValueError("Missing or changed decision scope")
+        stage = {"decline": "blocked", "revise": "reassess"}.get(choice, "running")
+        workers[task] = dict(worker, answers={**prior, scope: choice}, stage=stage,
+                             scope=None, question=None)
+    return record if workers == original else _save(store, record, workers=workers)
 
 
 def status(store, eligible=()):
-    raise NotImplementedError("not implemented")
+    record = store.read()
+    if record is None:
+        return {"tasks": {}, "eligible": list(eligible)}
+    state, binding = record["state"], record["binding"]
+    tasks = {}
+    for task in state["selected"]:
+        worker = state.get("workers", {}).get(task, {})
+        info = worker.get("checkout")
+        proof = worker.get("proof", {})
+        stage = worker.get("stage", "reserved")
+        stale = False
+        if info and stage != "integrated":
+            try:
+                stale = (_git(info["code"], "rev-parse", "HEAD") != proof.get("revision", info["base"])
+                         or _git(info["code"], "branch", "--show-current") != info["branch"])
+            except (OSError, subprocess.CalledProcessError):
+                stale = True
+        tasks[task] = dict(owner=state["owners"].get(task), stage=stage,
+                           question=worker.get("question"), stale=stale,
+                           result=proof.get("checks"), blocker=worker.get("blocker"),
+                           next_action="verify checkout" if stale else {
+                               "waiting": "answer question", "ready": "verify integration",
+                               "blocked": "resolve blocker", "reassess": "recheck scope",
+                               "integrated": "check progress", "stopped": "resume"
+                           }.get(stage, "inspect worker"))
+    return dict(tasks=tasks, eligible=list(eligible), mode=binding["mode"],
+                target=binding["target"], hold=state.get("hold"), pending=state.get("pending"))

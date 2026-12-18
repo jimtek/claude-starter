@@ -46,3 +46,19 @@ Use collect only for the current owner. Set approved only after the checks
 above. Supply the task, kind, actual cwd, full revision, first test commit,
 test fixes, sequence, decisions and checks with command, revision, count and
 status. Keep the result ready until the main agent verifies integration.
+
+
+## Status and decisions
+
+Report status with newly eligible tasks from read-only discovery. Verify
+the actual host state, roots and applicable decisions too. Flag uncertainty.
+Never resume, launch or integrate in response to status.
+
+Check approved sources before asking. Pause each affected worker, including
+all users of a shared requirement. Use ask with a distinct scope identifying
+the question, policy, inputs and owner. Keep other workers running. Present
+task IDs, reason, options, recommendation and consequences here. Resolve
+ordinary replies into task IDs and matching (scope, choice) pairs for
+answer. Clarify ambiguous replies. Use decline for refusals and revise
+for changed requirements. Apply the revision process and reassess all
+affected work before continuing. Never treat text alone as proof.

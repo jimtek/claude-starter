@@ -233,3 +233,11 @@ def release(store, prior, task, *, inactive):
     owners = dict(prior["state"]["owners"])
     del owners[task]
     return store.save(prior, prior["binding"], dict(prior["state"], owners=owners))
+
+
+def prepare_checkout(store, record, task, project, team, parent):
+    raise NotImplementedError("not implemented")
+
+
+def verify_checkout(checkout, cwd, revision, protected):
+    raise NotImplementedError("not implemented")

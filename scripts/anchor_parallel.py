@@ -3,6 +3,12 @@
 from itertools import combinations
 from pathlib import Path
 import re
+import json
+import os
+import subprocess
+
+from anchor_local import atomic_save, digest, read_reference
+from pr_candidate import within
 
 
 def approved_tasks(project):
@@ -120,5 +126,68 @@ def discover(project, *, available, owners, assessments, pairs, limit=3):
 
 
 class Recovery:
+    """One private compare-and-replace record per ordered pair of Git repositories."""
+
     def __init__(self, home, project, team):
-        raise NotImplementedError("not implemented")
+        home = Path(home)
+        self.identities = []
+        for root in (project, team):
+            root = Path(root).resolve(strict=True)
+            def locate(flag):
+                result = subprocess.check_output(
+                    ["git", "-C", root, "rev-parse", "--path-format=absolute", flag], text=True)
+                return Path(result.rstrip("\n")).resolve(strict=True)
+
+            common = locate("--git-common-dir")
+            if root != locate("--show-toplevel"):
+                raise ValueError("Expected a repository root")
+            for boundary in (root, common):
+                if within(home, boundary) or (home.exists() and within(boundary, home)):
+                    raise ValueError("Keep recovery storage outside both repositories")
+            stat = common.stat()
+            self.identities.append([stat.st_dev, stat.st_ino])
+        self.path = home / (digest(self.identities) + ".json")
+        self._check_home()
+
+    def _check_home(self):
+        home = self.path.parent
+        if home.resolve() != home:
+            raise ValueError("Use a canonical private recovery directory")
+        if home.exists():
+            info = home.stat()
+            if not home.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError("Recovery directory must be private")
+
+    def read(self):
+        self._check_home()
+        raw = read_reference(self.path)
+        if raw is None:
+            return None
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            raise ValueError("Invalid recovery record")
+        checksum = record.pop("checksum", None)
+        if (record.get("version") != 1 or record.get("roots") != self.identities
+                or not isinstance(record.get("state"), dict) or checksum != digest(record)):
+            raise ValueError("Inconsistent or unsupported recovery record")
+        return dict(record, checksum=checksum)
+
+    def save(self, prior, binding, state):
+        if self.read() != prior:
+            raise ValueError("Recovery state changed. Read the current record and retry.")
+        required = {"feature", "target", "mode", "policy", "project_commit", "code_commit"}
+        if (not all(binding.get(k) for k in required) or binding["mode"] not in ("auto", "manual")
+                or not isinstance(state, dict)):
+            raise ValueError("Incomplete recovery inputs")
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._check_home()
+        record = dict(version=1, roots=self.identities, binding=binding, state=state,
+                      generation=1 if prior is None else prior["generation"] + 1)
+        record["checksum"] = digest(record)
+
+        def encode(value):
+            return json.dumps(value, sort_keys=True, allow_nan=False).encode()
+
+        data = encode(record)
+        atomic_save(self.path, data, None if prior is None else encode(prior))
+        return json.loads(data)

@@ -428,6 +428,10 @@ def collect(store, record, task, owner, proof, *, approved):
             or worker["stage"] != "running" or proof.get("task") != task
             or not proof.get("decisions")):
         raise ValueError("Confirm the current worker, task and approvals")
+    if worker.get("required_scope"):
+        if (proof.get("scope") != worker["required_scope"]
+                or proof.get("project_commit") != worker["approved_revision"]):
+            raise ValueError("Repeat checks against the reassessed scope and revision")
     checkout = worker["checkout"]
     revision = proof["revision"]
     verify_checkout(checkout, proof["cwd"], revision, approved)
@@ -447,7 +451,7 @@ def collect(store, record, task, owner, proof, *, approved):
     elif kind not in ("documentation", "setup", "tests-only"):
         raise ValueError("Unknown task kind")
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
-    return _update_worker(store, record, task, stage="ready", proof=proof,
+    return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
                           changes=list(filter(None, changes)), commits=commits)
 
 
@@ -464,7 +468,61 @@ def ask(store, record, tasks, question, scope):
 
 
 def reassess(store, record, tasks, previous, question, scope, *, project_commit, approved):
-    raise NotImplementedError("Reassessment is not implemented")
+    """Reopen a decision group only after the coordinator verifies all affected inputs."""
+    state = record["state"]
+    workers = dict(state["workers"])
+    affected = {key for key, item in workers.items()
+                if item.get("scope") == previous or previous in item.get("answers", {})}
+    if (approved is not True or not previous or not scope or not question or not affected
+            or set(tasks) != affected or len(tasks) != len(affected) or state.get("pending")
+            or store.read() != record or not any(workers[key]["stage"] in ("blocked", "reassess")
+                                                 for key in affected)):
+        raise ValueError("Verify the complete affected group and its new approval")
+    project, team = store.project, store.team
+    binding = record["binding"]
+    if any(workers[key]["stage"] == "reassess" for key in affected) and project_commit == binding["project_commit"]:
+        raise ValueError("Verify the revised project commit before reassessing")
+    if (Recovery(store.path.parent, project, team).identities != record["roots"]
+            or _git(project, "rev-parse", "HEAD") != project_commit
+            or _git(team, "branch", "--show-current") != binding["target"]
+            or (project != team and _git(project, "branch", "--show-current") != "main")):
+        raise ValueError("Recheck the approved repository pair and revision")
+    feature = binding["feature"]
+    current = (project / "CLAUDE.md").read_text().partition("## Current work\n")[2].partition("\n## ")[0]
+    if f"- Spec: {feature}" not in current.splitlines():
+        raise ValueError("Active feature changed")
+    approved_set = approved_tasks(project)
+    for name in ("spec.md", "plan.md", "tasks.md"):
+        path = feature + "/" + name
+        expected = _git(project, "show", project_commit + ":" + path)
+        actual = (project / path).read_text().strip()
+        if _approval_scope(name, expected, tasks) != _approval_scope(name, actual, tasks):
+            raise ValueError(f"Uncommitted approval inputs in {name}")
+
+    for key in tasks:
+        item = workers[key]
+        if (key not in approved_set or approved_set[key][0] or _paused(state, key)
+                or item["stage"] not in ("blocked", "reassess", "waiting", "running", "ready")
+                or item.get("scope") not in (None, previous) or scope in item.get("answers", {})
+                or scope == previous or not state["owners"].get(key)):
+            raise ValueError(f"Recheck scope and ownership of {key}")
+        checkout = dict(item["checkout"], project_commit=project_commit)
+        tip = _git(checkout["code"], "rev-parse", "HEAD")
+        verify_checkout(checkout, checkout["code"], tip, approved)
+        if project != team and _git(checkout["project"], "--no-optional-locks", "status", "--porcelain"):
+            raise ValueError(f"Recheck companion edits for {key}")
+        if project == team and subprocess.run(
+                ["git", "-C", checkout["code"], "merge-base", "--is-ancestor", project_commit, tip]).returncode:
+            raise ValueError(f"Apply the approved revision to {key} before reassessment")
+        updated = dict(item, stage="waiting", question=question, scope=scope, checkout=checkout,
+                       required_scope=scope, approved_revision=project_commit, recheck=True)
+        if "proof" in updated:
+            updated["previous_proof"] = updated.pop("proof")
+        workers[key] = updated
+    revised = dict(binding, project_commit=project_commit)
+    if project == team:
+        revised["code_commit"] = project_commit
+    return store.save(record, revised, dict(state, workers=workers))
 
 
 def answer(store, record, choices):
@@ -475,6 +533,11 @@ def answer(store, record, choices):
     for task, (scope, choice) in choices.items():
         worker = workers[task]
         prior = worker.get("answers", {})
+        if worker.get("required_scope"):
+            if scope not in (worker.get("scope"), worker["required_scope"]):
+                raise ValueError("Decision belongs to an earlier scope")
+            if worker.get("scope") == scope and _git(store.project, "rev-parse", "HEAD") != record["binding"]["project_commit"]:
+                raise ValueError("Recheck the changed project before applying this decision")
         if choice and prior.get(scope) == choice:
             continue
         if not choice or worker.get("scope") != scope or worker["stage"] != "waiting":

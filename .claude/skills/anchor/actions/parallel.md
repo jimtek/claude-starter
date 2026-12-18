@@ -131,6 +131,16 @@ answer. Clarify ambiguous replies. Use decline for refusals and revise
 for changed requirements. Apply the revision process and reassess all
 affected work before continuing. Never treat text alone as proof.
 
+After a decline or revision, pause all writers in the original scope.
+Verify the full affected group, permissions and approved inputs again.
+Preserve edits and owners. Apply the approved revision to each affected
+standalone branch or update each detached companion copy. Stop on conflict.
+Call reassess with the complete task list, previous scope, new question,
+a fresh scope, the full approved project_commit and approved=True only
+after verification. Use the returned binding on restart. Ask for explicit
+answers in the new scope. Rerun affected checks and supply scope and
+project_commit with the new proof. Keep unrelated decisions and holds.
+
 
 ## Focus and takeover
 

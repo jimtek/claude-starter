@@ -131,6 +131,15 @@ work can advance automatically. High-risk work waits for your approval. The
 "Next:" line in CLAUDE.md names the command to run next, so you can pick up in
 a new session. Details: [docs/workflow.md](docs/workflow.md).
 
+### Work on independent tasks together
+
+After planning, run `/anchor parallel` to see which tasks can run together.
+Run `/anchor parallel start` to let Anchor choose one batch, or name it
+with `/anchor parallel start T8 T3`. Workers use separate worktrees.
+Track decisions and progress with `/anchor parallel status`. A passing
+batch integrates locally. Add `--manual-integration` to hold the results.
+See `/anchor help parallel` for takeover, stop, resume and integration.
+
 Use these at any time:
 - `/anchor explain how the pre-commit checks work` draws a diagram and explains it.
 - `/anchor test-feature T2` runs only one task's tests.

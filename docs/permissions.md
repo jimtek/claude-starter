@@ -37,6 +37,16 @@ Claude can't merge a pull request with `gh pr merge` or `gh api`. You merge on
 GitHub. To let Claude merge after asking, move those rules from `deny` to `ask`,
 and change the checker as described in "Change the rules".
 
+## Parallel builds
+
+Protect `scripts/anchor_parallel.py` and `scripts/test_parallel.py` with
+the same edit prompts as the other check scripts. Apply the original
+project and team protections at the actual worker paths. Absolute paths
+in a companion can still point to the primary checkout. Verify equivalent
+controls before edits and checks. If the host cannot provide them, use
+a sequential build. Keep private recovery files outside the repositories
+and separate from review evidence. Workers cannot approve or publish work.
+
 ## Commits to main
 
 `.githooks/pre-commit` blocks commits on `main`, whoever makes them.

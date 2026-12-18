@@ -49,6 +49,7 @@ Usage: /anchor <action> [arguments]
 
   Build and verify
     build-feature   / build           Write failing tests, pause for review, then implement.
+    build-parallel  / parallel        Coordinate independent tasks in one feature.
     diagnose        / investigate     Trace a symptom to its cause or the next experiment.
     test-feature    / test            Run tests for a task, criterion, or spec.
     spec-review     / review          Check work against the spec for bugs and gaps.
@@ -79,4 +80,4 @@ Run `/anchor help <action>` (or `-h`) for details on a specific action.
 - If the chat was compacted, read the action's file again before you go on.
 - When you name a next step, write the exact command, such as `/anchor build T2`.
   Use the real task, folder or finding if you know it.
-  Continue brief, chart and one build task within the authorized scope by reading the next action file. Stop at review or a decision that needs me.
+  Continue brief, chart and one build task or one explicit parallel batch within the authorized scope by reading the next action file. Stop at review or a decision that needs me.

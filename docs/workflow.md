@@ -12,6 +12,7 @@ local feature-stage handoffs. Setup, publication and release retain their own ap
 | `/anchor spec-feature <feature or folder>` | `specs/NNN-name/spec.md` (standard or Accelerated path) | feature spec |
 | `/anchor plan-feature` | `plan.md`, then `tasks.md` | each in turn |
 | `/anchor build-feature T1` (per task) | a diagram and failing tests, then code; or check proof on unchanged code | the diagram and tests, or proof |
+| `/anchor parallel start` | one batch of isolated builds and verified local integration | each task and the combined change under the existing policy |
 | `/anchor spec-review` | dated entry with findings for the interim task range or local or authenticated final review scope | final scope questions and non-blocking decisions |
 | `/anchor open-pr` | verified sources, coverage and commit history, PR and CI result | publication (never waives findings) |
 | `/anchor retro` (after merge) | `docs/lessons-learned.md` | each lesson |
@@ -740,13 +741,30 @@ date, it shows the right one and says what to update. The rules are in
 
 Details: `docs/interviews.md`.
 
+## Parallel tasks in one feature
+
+Run `/anchor parallel` for a read-only recommendation. One conversation
+can coordinate several independent tasks from the same approved feature.
+Each worker follows the single-task build rules in its own worktree.
+The main agent records shared progress and handles decisions. Other
+tasks continue while a question blocks only the affected work.
+Use `/anchor parallel status` in a new session before resuming.
+
+The default limit is three workers, subject to host capacity. Tell Anchor
+the limit for the next start. Name tasks to select an exact group. An
+unsafe group starts nothing. A hold prevents automatic integration.
+Use `/anchor parallel integrate` to select ready results. Both paths
+verify the combined revision before updating the local feature branch.
+Repeat requests reuse verified results. Preserve pending work and
+unrelated edits. See `/anchor help parallel` for controls and examples.
+
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed
   attempts and open questions to it as you work.
 - Before stopping partway, type `/anchor handoff`. It rewrites the note and commits
   it alone. Unfinished work stays uncommitted, and nothing is pushed.
 - If a session ends without it, the note may be incomplete: check `git status`.
-- Start a fresh session for each task, or type `/clear`. Progress lives in
+- For single-task builds, start a fresh session for each task, or type `/clear`. Progress lives in
   files, not in the chat: "Current work" in CLAUDE.md names the spec, the task
   and the next step, and each command picks up where it stopped.
 - To reopen the last conversation instead, run `claude --continue`.
@@ -840,6 +858,7 @@ rules override the other files. What each command writes:
 | `/anchor setup <path>` | `SPEC.md`, `REVIEW.md`, CLAUDE.md, `docs/adopted-repo.md`, `scripts/run-checks.sh`, `.claude/settings.json` (permission rules) | nothing, except what its own checks write and what an install you approved writes |
 | `/anchor spec-feature` | spec and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor plan-feature` | plan, tasks and current pointers; pause note when switching features | fix branch when switching features |
+| `/anchor parallel` | decisions, sequences and task progress after verification | isolated task branches, test and code commits, checked local integration |
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |
 | `/anchor spec-review` | append the dated review entry and findings, including final `Scope:`, any `Previous:` link and resolution lines to `tasks.md`, uncommitted, and confirm the round and location | verify reports and decisions in the registered mode, use protected Git and isolated checks on committed snapshots for final review |
 | `/anchor open-pr` | commit the approved review entry, resolutions, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify each commit and mode-specific record with protected Git and isolated checks, recheck the pin, both heads and review evidence, then publish the verified feature branch; return to the paused branch after consent |
@@ -956,7 +975,7 @@ those rules and where they fall short: see `docs/permissions.md`.
 Use this procedure for local brief, chart and build work. It governs the stops
 for stage approval in all three actions. Always stop on an unresolved product
 decision, a failed verification or a change to an approved test. Continue local
-stages only within the user's request. Stop at the end of the selected task.
+stages only within the user's request. Stop at the end of the selected task or explicitly requested parallel batch.
 
 With `workflowApprovals: true`, a low-risk correction can proceed through local
 verification. Medium risk needs an existing approved criterion, the affected

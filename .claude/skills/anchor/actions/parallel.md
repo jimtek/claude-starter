@@ -5,6 +5,54 @@ host's fresh workers only. A worker is a builder, never a reviewer.
 Keep the project rules, user approvals, hook checks and permissions in force.
 Never publish, change the default branch or launch a reviewer.
 
+## Route the request
+
+Read the current project rules, including companion overrides. Use the
+pinned workflow approvals for each task and for the combined operation.
+The batch is the explicit exception to the single-task limit. Keep all
+other build stops. Only the main agent coordinates the batch.
+
+Import `anchor_parallel` from the project's scripts directory with
+`python3 -B`. Pass the literal arguments as data to
+`parse_request("parallel " + arguments)`. Never interpolate them into
+shell or Python source. On invalid input show `/anchor help parallel`
+without taking action. Use the returned operation, task list and manual
+flag. Execute only the matching steps.
+
+- discover (no arguments) calls discover and stops after showing choices.
+- start calls start_batch after discovery. A named selection is exact.
+  Set mode to manual only with --manual-integration, otherwise auto.
+  Collect worker results. On each completion or cleared hold check
+  automatic eligibility. Integrate one complete passing batch and stop.
+- status, focus and unfocus inspect only. takeover, stop and resume use
+  their own procedures below. A task ID restricts control to that task.
+  On resume reconcile pending work before starting anything.
+- integrate calls choose. Without IDs ask for a selection before acting.
+  For either integration path follow Combine verified results, Advance
+  and recover, Save integrated progress and Finish in that order.
+
+## Discover available work
+
+Read the active approved spec, plan and tasks. Check prerequisites,
+review links, ownership, pending decisions, actual file regions, callers,
+shared contracts and exclusive test resources. Look across files. Require
+proof that shared edits can be checked separately and together. Give the
+helper the actual worker capacity, requested limit (default three), owners,
+and an assessments dictionary per checked task with any extra requires,
+blockers and exclusive resources as lists. Supply pairs keyed by two task
+IDs with (boolean, reason) for each assessed pair. Leave uncertain pairs
+unapproved. Explain recommendations, blockers and exact valid commands.
+If no pair fits, say what would unblock one and offer a valid single build.
+
+Use Path objects for project and team, identifying the latter with
+pr_candidate.team_repo(project). Use Recovery(home, project, team) with
+the same canonical private directory on each invocation. Default to
+`~/.local/state/anchor/parallel` outside the checkouts. Respect an existing
+host-approved location. Bind feature (full specs path), target (short
+branch name), mode, policy pin as policy, project_commit and code_commit.
+Check branch and policy identities against Git. Use the latest returned
+record for every operation. On stale data, read again before acting.
+
 ## Start one batch
 
 Use the helper in `scripts/anchor_parallel.py` from the approved checkout.

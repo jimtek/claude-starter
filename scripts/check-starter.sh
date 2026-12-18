@@ -30,7 +30,7 @@ do
   [ -f "$f" ] || fail "missing file: $f"
 done
 # Each /anchor action has instructions, a line in the menu and detailed help.
-for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build \
+for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build build-parallel/parallel \
   test-feature/test spec-review/review security-review/security \
   diagnose/investigate feedback/triage-feedback explain/explain-me lesson-learned/log retro/debrief handoff/relay \
   open-pr/pr create-release/release upgrade/upgrade-starter help/-h

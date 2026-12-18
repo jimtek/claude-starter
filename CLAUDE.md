@@ -20,7 +20,7 @@ If this file still has double-brace placeholders, ask me to run `/anchor setup`.
 
 ## Workflow
 Start with my request. Continue approved local stages under “Workflow approvals” in docs/workflow.md.
-- `/anchor` steps: brief, chart, build (one task), review, pr, merge, retro. `/anchor help`.
+- `/anchor` steps: brief, chart, build (one task) or parallel (one batch), review, pr, merge, retro. `/anchor help`.
 - Record each approval source and set Status to approved only with that evidence.
 - Draft the spec, plan and tasks in order, then code. Changes to approved files return them and later files
   in the folder to draft, except when recording progress or a task's sequence.
@@ -35,7 +35,7 @@ Start with my request. Continue approved local stages under “Workflow approval
 
 ## What to read
 - For feature work, read the current spec folder or the one I explicitly target.
-  Work only on the selected task.
+  Work only on the selected task or explicitly requested parallel batch.
 - Only when needed: SPEC.md (purpose, scope), docs/workflow.md (full process),
   docs/lessons-learned.md (before planning), docs/decisions/ (before changing
   a design choice), docs/permissions.md (before changing permission rules).

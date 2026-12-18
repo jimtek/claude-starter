@@ -1,4 +1,4 @@
-"""Read-only discovery for parallel tasks."""
+"""Coordinate approved tasks, their private records and local integration."""
 
 from itertools import combinations
 from pathlib import Path
@@ -975,4 +975,20 @@ def complete(store, record, project, team, analysis):
 
 
 def parse_request(request):
-    raise NotImplementedError("not implemented")
+    """Validate the entire action before calling a host or touching Git."""
+    words = request.split()
+    if not words or words[0] not in ("parallel", "build-parallel"):
+        raise ValueError("Expected parallel or build-parallel")
+    if len(words) == 1:
+        return "discover", [], False
+    operation, ids = words[1], words[2:]
+    manual = operation == "start" and "--manual-integration" in ids
+    if manual:
+        ids.remove("--manual-integration")
+    valid = {"status": (0,), "unfocus": (0,), "focus": (1,), "takeover": (1,),
+             "resume": (0, 1), "stop": (0, 1)}
+    if (operation not in ("start", "integrate") and len(ids) not in valid.get(operation, ())
+            or operation == "start" and len(ids) == 1 or len(ids) != len(set(ids))
+            or any(not re.fullmatch(r"T[1-9][0-9]*", task) for task in ids)):
+        raise ValueError("Invalid parallel request. See /anchor help parallel")
+    return operation, ids, manual

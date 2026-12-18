@@ -623,3 +623,7 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
     return dict(base=base, revision=revision, project_commit=project_commit,
                 selected=selected, report=report, code=str(code), project=str(pair),
                 target=binding["target"], source=record["checksum"])
+
+
+def advance(store, record, team, candidate, *, default, approved):
+    raise NotImplementedError("not implemented")

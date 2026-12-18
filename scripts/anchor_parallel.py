@@ -705,4 +705,30 @@ def advance(store, record, team, candidate, *, default, approved):
 
 
 def reconcile(store, record, team, *, continuing=False):
-    raise NotImplementedError("not implemented")
+    """Report the actual outcome. Only an explicit continuation advances recovery."""
+    state = record["state"]
+    pending = state.get("pending") or {}
+    operation = pending.get("operation")
+    if operation not in ("advance", "progress") or store.read() != record:
+        raise ValueError("Refresh pending integration before proceeding")
+    common = Path(_git(team, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
+    if ([common.st_dev, common.st_ino] != record["roots"][1]
+            or _git(team, "branch", "--show-current") != pending["target"]):
+        raise ValueError("Return to the recorded destination")
+    actual = _git(team, "rev-parse", "HEAD")
+    landed = actual == pending["revision"]
+    if operation == "progress":
+        # A standalone progress commit may already follow the integrated code.
+        landed = not subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor",
+                                     pending["revision"], actual]).returncode
+    if not landed and (operation == "progress" or actual != pending["base"]):
+        raise ValueError(f"Unexpected destination {actual}. Inspect before retrying.")
+    if operation == "advance":
+        _guard_target(team, pending["target"], actual, pending["revision"])
+        if continuing:
+            next_op = dict(pending, operation="progress") if landed else None
+            record = _save(store, record, pending=next_op)
+    done = [key for key in state["selected"] if state["workers"].get(key, {}).get("stage") == "integrated"
+            or landed and key in pending["selected"]]
+    return dict(record=record, revision=actual, landed=done,
+                remaining=[key for key in state["selected"] if key not in done])

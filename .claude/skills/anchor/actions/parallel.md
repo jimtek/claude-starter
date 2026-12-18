@@ -118,3 +118,19 @@ verify project_commit and the command, revision, count and status for
 each required check. Never accept an empty selection or a worker's own
 claim as combined proof. Report conflicts and failed checks with the
 affected tasks and preserve work for retry.
+
+
+## Advance and recover
+
+Before advance, verify the exact candidate against both current roots,
+selected worker tips, approvals and original target. Check the real default
+branch. Never use a supplied replacement revision. Pass approved only after
+all required checks and confirmations. Keep the Git protections enabled.
+
+After a stop or lost reply, call reconcile with the latest saved record.
+Show the actual revision, landed tasks and remaining work. During a stop
+make no further changes. On authorized continuation use continuing=True.
+For an unchanged destination recheck the selection and inputs before a
+fresh attempt. For a landed update finish only missing progress. If the
+checkout disagrees with the ref or index, preserve it and inspect the
+differences with the developer. Never reset, repeat a merge or infer success.

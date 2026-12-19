@@ -243,6 +243,10 @@ Preserve mode, ownership and remaining work. Report existing results on retry.
 
 ## Save integrated progress
 
+From advance intent through progress repair, keep the selected owners,
+decisions and proof fixed. Reconcile before transferring control. Honor
+stops and keep independent work available.
+
 After verifying the landed revision, use save_progress with the latest
 record and the original project and code paths. Only the main agent
 writes progress. Confirm the selected tasks, sequence, test hashes,

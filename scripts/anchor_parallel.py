@@ -234,7 +234,14 @@ def reserve(store, project, binding, request, ids, *, direct=False, **analysis):
                                           owners={t: request for t in selected}))
 
 
+def _require_mutable(record, task):
+    pending = record["state"].get("pending") or {}
+    if pending.get("operation") in ("advance", "progress") and task in pending["selected"]:
+        raise ValueError(f"Reconcile integration and repair progress before changing {task}")
+
+
 def release(store, prior, task, *, inactive):
+    _require_mutable(prior, task)
     if inactive is not True or task not in prior["state"]["owners"]:
         raise ValueError("Verify that the current writer has stopped")
     owners = dict(prior["state"]["owners"])
@@ -596,6 +603,7 @@ def _test_history(code, worker, proof):
 
 def collect(store, record, task, owner, proof, *, approved):
     """The main agent confirms the scope and effective controls before collection."""
+    _require_mutable(record, task)
     state = record["state"]
     worker = state["workers"][task]
     if (approved is not True or state["owners"].get(task) != owner
@@ -624,6 +632,7 @@ def ask(store, record, tasks, question, scope):
     if not question or not scope or not tasks:
         raise ValueError("Identify the decision and its affected scope")
     for task in tasks:
+        _require_mutable(record, task)
         worker = workers[task]
         if worker["stage"] not in ("running", "ready") or scope in worker.get("answers", {}):
             raise ValueError("Recheck the current task and previous decisions")
@@ -695,6 +704,7 @@ def answer(store, record, choices):
     original = record["state"]["workers"]
     workers = dict(original)
     for task, (scope, choice) in choices.items():
+        _require_mutable(record, task)
         worker = workers[task]
         prior = worker.get("answers", {})
         if worker.get("required_scope"):
@@ -808,6 +818,7 @@ def focus(store, task=None):
 
 
 def transfer(store, record, task, owner, *, inactive):
+    _require_mutable(record, task)
     state = record["state"]
     worker = state["workers"][task]
     if (_paused(state, task) or not owner or task not in state["owners"] or owner in state["owners"].values()

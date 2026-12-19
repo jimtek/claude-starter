@@ -3338,5 +3338,85 @@ class RoutingTests(CandidateFixture):
         self.run_batch("T8 T3 --manual-integration")
 
 
+class CheckoutContinuityTests(IntegrationFixture):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def replacement(self, root, path):
+        parked = self.root / "original"
+        branch = git(path, "branch", "--show-current")
+        tip = git(path, "rev-parse", "HEAD")
+        git(root, "worktree", "move", path, str(parked))
+        if branch:
+            git(parked, "switch", "-q", "--detach")
+        git(root, "worktree", "add", "-q", *([] if branch else ["--detach"]), path, branch or tip)
+        try:
+            yield
+        finally:
+            if Path(path).exists():
+                git(root, "worktree", "remove", path)
+            if branch:
+                git(parked, "switch", "-q", branch)
+            git(root, "worktree", "move", str(parked), path)
+
+    def test_ac1_replaced_worker_cannot_supply_or_reuse_proof(self):
+        import anchor_parallel as a
+        self.layout(False)
+        r = self.reserve(["T3", "T8"])
+        r = a.confirm_launch(self.store, self.stage(r, "T3"), "T3", "worker")
+        proof = self.proof(r, "T3", "T3.txt")
+        def collect():
+            return a.collect(self.store, r, "T3", "worker", proof, approved=True)
+        with self.replacement(self.team, proof["cwd"]):
+            with self.assertRaises(ValueError):
+                collect()
+            self.assertEqual(self.restart(), r)
+        r = collect()
+        with self.replacement(self.team, proof["cwd"]):
+            self.assertTrue(a.status(self.store)["tasks"]["T3"]["stale"])
+            self.assertNotIn("T3", a.choose(r, approved={"T3"})["ready"])
+            self.assertEqual(self.restart(), r)
+        self.assertFalse(a.status(self.store)["tasks"]["T3"]["stale"])
+
+    def test_ac7_swapped_companion_and_combined_copies(self):
+        import anchor_parallel as a
+        self.binding["mode"] = "manual"
+        r = self.ready_tasks(True, ["T3", "T8"])
+        first, second = [r["state"]["workers"][t]["checkout"] for t in ("T3", "T8")]
+        CheckoutOwnershipTests.swap_projects(self, first, second)
+        self.assertTrue(a.status(self.store)["tasks"]["T3"]["stale"])
+        CheckoutOwnershipTests.swap_projects(self, first, second)
+        c = self.candidate(r, ["T3"], "combined")
+        with self.replacement(self.repo, c["project"]):
+            with self.assertRaises(ValueError):
+                a.advance(self.store, r, self.team, c, default="main", approved=True)
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), c["base"])
+            self.assertEqual(self.restart(), r)
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        self.save_landed(c)
+
+    def cleanup(self, paired):
+        import anchor_parallel as a
+        self.binding["mode"] = "manual" if paired else "auto"
+        r = self.ready_tasks(paired, ["T3", "T8"])
+        c = self.candidate(r, ["T3", "T8"], "combined")
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        self.save_landed(c)
+        path = c["project"] if paired else r["state"]["workers"]["T3"]["checkout"]["code"]
+        def finish():
+            return a.complete(self.store, self.restart(), self.repo, self.team, self.analysis)
+        with self.replacement(self.repo, path):
+            self.assertIn(path, finish()["retained"])
+            self.assertTrue(Path(path).exists())
+        self.assertFalse(finish()["retained"])
+        self.assertFalse(Path(path).exists())
+
+    def test_ac6_worker_cleanup(self):
+        self.cleanup(False)
+
+    def test_ac7_combined_cleanup(self):
+        self.cleanup(True)
+
+
 if __name__ == "__main__":
     unittest.main()

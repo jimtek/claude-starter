@@ -2172,6 +2172,68 @@ class CompanionAdvanceTests(RunningFixture):
         self.finish()
 
 
+class ProtectedTargetTests(IntegrationFixture):
+    def prepare(self, branch, default, companion=False):
+        git(self.repo, "branch", "-m", branch)
+        self.binding.update(target=branch, default_branch=default)
+        record = self.ready_tasks(companion, ["T3", "T8"])
+        return record, self.candidate(record, ["T3", "T8"], "combined")
+
+    def snapshot(self):
+        return (git(self.team, "show-ref"), (self.team / ".git/index").read_bytes(),
+                git(self.team, "diff", "HEAD"), (self.team / "T3.txt").exists(),
+                self.store.path.read_bytes())
+
+    def refused(self, record, candidate, default):
+        from anchor_parallel import advance
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            advance(self.store, record, self.team, candidate, default=default, approved=True)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_main_is_protected_even_with_another_default(self):
+        self.refused(*self.prepare("main", "stable"), "stable")
+
+    def test_master_is_protected_in_manual_mode(self):
+        self.binding["mode"] = "manual"
+        self.refused(*self.prepare("master", "main"), "main")
+
+    def test_custom_default_refuses_a_substituted_argument_and_recovery(self):
+        from anchor_parallel import reconcile
+        record, candidate = self.prepare("stable", "stable", True)
+        pending = dict(candidate, operation="advance")
+        saved = self.store.save(record, record["binding"], dict(record["state"], pending=pending))
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            reconcile(self.store, saved, self.team, continuing=True)
+        self.assertEqual(self.snapshot(), before)
+        restored = self.store.save(saved, record["binding"], record["state"])
+        self.refused(restored, self.candidate(restored, ["T3"], "retry"), "main")
+
+    def test_missing_or_inconsistent_default_stops_before_progress(self):
+        from anchor_parallel import advance, save_progress, reconcile
+        record, candidate = self.prepare("feat/main-page", "stable", True)
+        for value in (None, "", "main", "old-default"):
+            self.refused(record, candidate, value)
+        git(self.team, "switch", "-qc", "stable")
+        self.refused(record, candidate, "stable")
+        git(self.team, "switch", "-q", "feat/main-page")
+        updated = advance(self.store, record, self.team, candidate, default="stable", approved=True)
+        progress = reconcile(self.store, updated, self.team, continuing=True)["record"]
+        state = dict(progress["state"])
+        state.pop("default_branch", None)
+        missing = self.store.save(progress, progress["binding"], state)
+        before = self.snapshot(), git(self.repo, "rev-parse", "HEAD")
+        with self.assertRaises(ValueError):
+            save_progress(self.store, missing, self.repo, self.team)
+        self.assertEqual((self.snapshot(), git(self.repo, "rev-parse", "HEAD")), before)
+        restored = self.store.save(missing, progress["binding"], progress["state"])
+        saved = save_progress(self.store, restored, self.repo, self.team)
+        self.assertIsNone(saved["state"]["pending"])
+        self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
+
+
 class BranchUpdateTests(CandidateFixture):
     def test_update_keeps_files_and_index_at_the_exact_verified_revision(self):
         from anchor_parallel import advance

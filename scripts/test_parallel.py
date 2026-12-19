@@ -3998,5 +3998,59 @@ class FirstTestReturnTests(WorkflowFixture):
         self.exercise(True)
 
 
+class DeferredOutcomeTests(IntegrationFixture):
+    """An unknown outcome of a deferred launch assigns no writer."""
+
+    def exercise(self, paired):
+        import anchor_parallel as a
+        self.binding["mode"] = "manual" if paired else "auto"
+        self.layout(paired)
+        r = self.reserve(["T3", "T8"])
+        r = a.confirm_launch(self.store, self.stage(r, "T3"), "T3", "T3")
+        r = a.collect(self.store, r, "T3", "T3", self.proof(r, "T3", "T3.txt"), approved=True)
+        staged = self.stage(r, "T8")
+        r = a.stop(self.store, staged, "T8", inactive=set())
+        r = a.recover_launch(self.store, r, "first", staged["state"]["pending"],
+                             outcome="absent", protected=True)
+        info = r["state"]["deferred"]["T8"]
+        c = self.candidate(r, ["T3"], "combined")
+        pending = a.advance(self.store, r, self.team, c, default="main", approved=True)
+        progress = a.reconcile(self.store, pending, self.team, continuing=True)["record"]
+        a.save_progress(self.store, progress, self.repo, self.team)
+        r = a.resume(self.store, self.restart(), self.binding, {}, "T8", verified=True)
+        launch = a.stage_launch(self.store, r, "T8", info, True, available=1)["state"]["pending"]
+        heads = [git(root, "rev-parse", "HEAD") for root in (self.repo, self.team)]
+        def unknown():
+            return a.recover_launch(self.store, self.restart(), "first", launch, outcome="unknown")
+        held = unknown()
+        self.assertEqual(held["state"]["hold"], "Verify host ownership of T8")
+        self.assertEqual(held["state"]["pending"], launch)
+        self.assertEqual(held["state"]["owners"], {"T8": "first"})
+        self.assertNotIn("T8", held["state"]["workers"])
+        self.assertEqual(unknown(), held)
+        for refused in (lambda: a.stage_launch(self.store, held, "T8", info, True, available=1),
+                        lambda: a.confirm_launch(self.store, held, "T8", "one"),
+                        lambda: a.resume(self.store, held, self.binding, {"T8": "one"}, "T8", verified=True)):
+            with self.assertRaises(ValueError):
+                refused()
+            self.assertEqual(self.restart(), held)
+        active = a.recover_launch(self.store, held, "first", launch,
+                                  outcome="existing", worker="one", protected=True)
+        self.assertEqual(active["state"]["owners"], {"T8": "one"})
+        self.assertEqual(active["state"]["workers"]["T8"]["stage"], "running")
+        self.assertIsNone(active["state"]["hold"])
+        with self.assertRaises(ValueError):
+            a.recover_launch(self.store, active, "first", launch,
+                             outcome="existing", worker="two", protected=True)
+        self.assertEqual(self.restart(), active)
+        self.assertEqual([git(root, "rev-parse", "HEAD") for root in (self.repo, self.team)], heads)
+
+    def test_ac6_standalone_unknown_outcome_holds_the_deferred_launch(self):
+        self.exercise(False)
+
+    def test_ac7_paired_unknown_outcome_holds_the_deferred_launch(self):
+        self.exercise(True)
+
+
 if __name__ == "__main__":
     unittest.main()

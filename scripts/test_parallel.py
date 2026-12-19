@@ -3908,6 +3908,53 @@ class OlderRecordTests(IntegrationFixture):
     def test_ac7_paired_advance_refuses_the_older_combined_record(self):
         self.combined(True)
 
+    def reassessment(self, paired):
+        import anchor_parallel as a
+        self.binding["mode"] = "manual" if paired else "auto"
+        r = self.ready_tasks(paired, ["T3", "T8"])
+        r = a.ask(self.store, r, ["T8"], "Proceed?", "first")
+        r = a.answer(self.store, r, {"T8": ("first", "decline")})
+        valid = r["state"]["workers"]["T8"]["checkout"]
+        commit = r["binding"]["project_commit"]
+        def reopen(record):
+            return a.reassess(self.store, record, ["T8"], "first", "Proceed now?", "second",
+                              project_commit=commit, approved=True)
+        old = self.save_older(r, ["T8"])
+        self.refused(reopen, old)
+        workers = dict(old["state"]["workers"])
+        workers["T8"] = dict(workers["T8"], checkout=valid)
+        waiting = reopen(a._save(self.store, old, workers=workers))
+        self.assertEqual(waiting["state"]["workers"]["T8"]["stage"], "waiting")
+
+    def test_ac6_standalone_reassessment_refuses_the_older_record(self):
+        self.reassessment(False)
+
+    def test_ac7_paired_reassessment_refuses_the_older_record(self):
+        self.reassessment(True)
+
+    def running_resume(self, paired):
+        import anchor_parallel as a
+        self.layout(paired)
+        r = self.reserve(["T3", "T8"])
+        for task in ("T3", "T8"):
+            r = a.confirm_launch(self.store, self.stage(r, task), task, "host-" + task)
+        valid = r["state"]["workers"]["T8"]["checkout"]
+        stopped = a.stop(self.store, self.save_older(r, ["T8"]), "T8", inactive={"T8"})
+        self.assertEqual(stopped["state"]["workers"]["T8"]["before_stop"], "running")
+        self.refused(a.resume, self.store, stopped, self.binding, {"T8": "fresh"}, "T8", verified=True)
+        workers = dict(stopped["state"]["workers"])
+        workers["T8"] = dict(workers["T8"], checkout=valid)
+        resumed = a.resume(self.store, a._save(self.store, stopped, workers=workers), self.binding,
+                           {"T8": "fresh"}, "T8", verified=True)
+        self.assertEqual(resumed["state"]["workers"]["T8"]["stage"], "running")
+        self.assertEqual(resumed["state"]["owners"]["T8"], "fresh")
+
+    def test_ac6_standalone_resume_of_a_running_worker_holds_the_older_record(self):
+        self.running_resume(False)
+
+    def test_ac7_paired_resume_of_a_running_worker_holds_the_older_record(self):
+        self.running_resume(True)
+
 
 class FirstTestReturnTests(WorkflowFixture):
     """Reassessment and resume also return a task to running."""

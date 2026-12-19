@@ -27,6 +27,7 @@ GROUPS = [
         "test_recovery_preserves_extra_bytes",
         "test_required_authentication_survives_candidate_edits",
         "test_runtime_lifecycle",
+        "test_trusted_git_protects_the_default_branch_in_every_letter_case",
     ],
     [
         "test_companion_handoff_references_stop_before_pr_lookup",
@@ -42,6 +43,7 @@ GROUPS = [
         "test_protected_branch_identity",
         "test_adoption_metadata",
         "test_upgrade_keeps_authenticated_mode",
+        "test_publication_refuses_the_default_branch_in_every_letter_case",
     ],
     [
         "test_copied_marked_finding_stops_publication",
@@ -77,6 +79,7 @@ GROUPS = [
         "test_unlaunchable_controls_keep_pin",
         "test_setup_registers_local_final_review",
         "test_review_content_survives_presentation_changes",
+        "test_merge_grant_refuses_the_default_branch_in_another_letter_case",
     ],
     [
         "test_public_review_instructions_in_companion_drafts",
@@ -113,6 +116,7 @@ GROUPS = [
         "test_discovery_before_probe",
         "test_registration_refuses_substituted_home",
         "test_registration_rejects_directory_aliases",
+        "test_commit_hook_blocks_main_in_every_letter_case",
     ],
 ]
 

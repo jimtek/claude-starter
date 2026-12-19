@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 
+from anchor_git import command as protected_git
 from anchor_local import atomic_save, digest, read_reference
 from pr_candidate import within
 
@@ -238,7 +239,13 @@ def release(store, prior, task, *, inactive):
 
 
 def _git(root, *args):
-    return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+    # Temporary worktrees share configuration with the live checkout.
+    # Keep live writes on their normal hook path, including progress updates.
+    if args[0] in ("read-tree", "write-tree", "update-ref"):
+        command = ["git", "-C", root, *args]
+    else:
+        command = protected_git(root, *args)
+    return subprocess.check_output(command, text=True).strip()
 
 
 def prepare_checkout(store, record, task, project, team, parent):
@@ -555,7 +562,7 @@ def answer(store, record, choices):
 def _ordinary_index(path):
     # S marks skip-worktree and lowercase tags mark assume-unchanged.
     # Only ordinary cached files are safe for status checks and removal.
-    listing = subprocess.check_output(["git", "-C", path, "ls-files", "-v", "-z"])
+    listing = subprocess.check_output(protected_git(path, "ls-files", "-v", "-z"))
     entries = listing.split(b"\0")
     return not entries.pop() and all(entry.startswith(b"H ") and len(entry) > 2 for entry in entries)
 

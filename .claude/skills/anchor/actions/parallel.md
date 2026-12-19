@@ -69,6 +69,12 @@ Recheck the chosen tasks. Pass the actual base revisions, feature, local
 target, policy pin, mode and a unique request ID to start_batch. Persist
 that ID across retries. Do not add newly eligible work.
 
+Before creating temporary worktrees, confirm the host can enforce the
+required checks independently of candidate hooks. If it cannot, stop.
+Use the approved helper for creation, combination, retries and removal.
+Keep live branch and progress hooks enabled. Never change Git settings
+to make a candidate pass.
+
 For each reserved task use prepare_checkout at a fresh private path.
 Verify both roots, actual runner paths, base, branch, hooks and permissions.
 Call stage_launch before requesting a worker. Give it fresh context, its

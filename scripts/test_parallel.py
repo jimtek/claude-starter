@@ -1156,6 +1156,60 @@ class IntegrationFixture(WorkflowFixture):
         return saved
 
 
+class TemporaryHookTests(IntegrationFixture):
+    def install_markers(self):
+        self.marker = self.root / "called"
+        hooks = self.repo / ".githooks"
+        hooks.mkdir()
+        for name in ("post-checkout", "post-merge", "pre-merge-commit"):
+            hook = hooks / name
+            hook.write_text(f'#!/bin/sh\necho {name} >> "{self.marker}"\n')
+            hook.chmod(0o755)
+        git(self.repo, "add", ".githooks")
+        git(self.repo, "commit", "-qm", "Add marker hooks")
+        self.binding.update(project_commit=git(self.repo, "rev-parse", "HEAD"),
+                            code_commit=git(self.repo, "rev-parse", "HEAD"))
+
+    def layout(self, companion):
+        super().layout(companion)
+        for root in {self.repo, self.team}:
+            git(root, "config", "core.hooksPath", ".githooks")
+
+    def proof(self, record, task, change):
+        if task == "T3":
+            code = Path(record["state"]["workers"][task]["checkout"]["code"])
+            with (code / ".githooks/post-merge").open("a") as hook:
+                hook.write(f'echo changed >> "{self.marker}"\n')
+        return super().proof(record, task, change)
+
+    def exercise(self, companion):
+        from anchor_parallel import _retire_checkout
+        self.install_markers()
+        record = self.ready_tasks(companion, ["T3", "T8"])
+        self.assertFalse(self.marker.exists(), "worker checkout ran a hook")
+        with self.assertRaises(ValueError):
+            self.candidate(record, ["T3"], "failed", wrong_project=True)
+        self.assertFalse(self.marker.exists(), "hook ran before failed verification")
+        self.assertEqual(self.store.read(), record)
+        candidate = self.candidate(record, ["T3", "T8"], "retry")
+        self.assertEqual(len(git(candidate["code"], "show", "-s", "--format=%P").split()), 2)
+        self.assertIn("changed", (Path(candidate["code"]) / ".githooks/post-merge").read_text())
+        self.assertTrue(_retire_checkout(self.team, candidate["code"], candidate["revision"], ""))
+        if companion:
+            self.assertTrue(_retire_checkout(self.repo, candidate["project"], candidate["project_commit"], ""))
+        self.assertFalse(self.marker.exists())
+        for root in {self.repo, self.team}:
+            self.assertEqual(git(root, "config", "core.hooksPath"), ".githooks")
+            self.assertEqual(git(root, "status", "--porcelain"), "")
+
+    def test_temporary_git_keeps_standalone_hooks_inert(self):
+        self.exercise(False)
+
+    def test_temporary_git_keeps_paired_hooks_inert(self):
+        self.binding["mode"] = "manual"
+        self.exercise(True)
+
+
 class ProgressTransitionTests(IntegrationFixture):
     def follow_action(self, companion, mode, interrupted=False):
         from anchor_parallel import advance, choose, reconcile, resume, save_progress, stop

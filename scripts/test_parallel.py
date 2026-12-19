@@ -3903,5 +3903,47 @@ class OlderRecordTests(IntegrationFixture):
         self.combined(True)
 
 
+class FirstTestReturnTests(WorkflowFixture):
+    """Reassessment and resume also return a task to running."""
+
+    def exercise(self, paired):
+        import anchor_parallel as a
+        r = self.ready_tasks(paired, ["T3", "T8"])
+        first = r["state"]["workers"]["T3"]["proof"]["test"]
+        r = a.ask(self.store, r, ["T3"], "Proceed?", "first")
+        r = a.answer(self.store, r, {"T3": ("first", "decline")})
+        commit = r["binding"]["project_commit"]
+        r = a.reassess(self.store, r, ["T3"], "first", "Proceed now?", "second",
+                       project_commit=commit, approved=True)
+        r = a.answer(self.store, self.restart(), {"T3": ("second", "approve")})
+        r = a.stop(self.store, r, "T3", inactive={"T3"})
+        r = a.resume(self.store, self.restart(), r["binding"], {"T3": "fresh"}, "T3", verified=True)
+        self.assertEqual(r["state"]["workers"]["T3"]["stage"], "running")
+        self.assertNotIn("proof", r["state"]["workers"]["T3"])
+        root = Path(r["state"]["workers"]["T3"]["checkout"]["code"])
+        (root / "test_T3").write_text("new check")
+        git(root, "commit", "-qam", "Correct test")
+        fix = git(root, "rev-parse", "HEAD")
+        (root / "other").write_text("follow up")
+        git(root, "add", "other")
+        git(root, "commit", "-qm", "Apply follow up")
+        proof = dict(self.proof(r, "T3"), kind="build", scope="second", project_commit=commit)
+        for wrong in (dict(proof, test=fix), dict(proof, test=None)):
+            with self.assertRaisesRegex(ValueError, "original test"):
+                a.collect(self.store, r, "T3", "fresh", wrong, approved=True)
+            self.assertEqual(self.restart(), r)
+        corrected = dict(proof, test=first, fixes=[dict(commit=fix, reason="Extra check")])
+        ready = a.collect(self.store, r, "T3", "fresh", corrected, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["test_history"]["test"], first)
+        self.assertEqual(a.choose(ready, approved={"T3", "T8"})["ready"], ["T3", "T8"])
+
+    def test_ac6_standalone_reassessment_and_resume_keep_the_first_test(self):
+        self.exercise(False)
+
+    def test_ac7_paired_reassessment_and_resume_keep_the_first_test(self):
+        self.binding["mode"] = "manual"
+        self.exercise(True)
+
+
 if __name__ == "__main__":
     unittest.main()

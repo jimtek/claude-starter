@@ -873,6 +873,139 @@ class WorkflowFixture(RunningFixture):
         return record
 
 
+class CheckoutOwnershipTests(WorkflowFixture):
+    def pair(self, companion):
+        from anchor_parallel import prepare_checkout
+        self.layout(companion)
+        record = self.reserve(["T3", "T8"])
+        def prepare(task):
+            return prepare_checkout(self.store, record, task, self.repo, self.team, self.root / task)
+        return record, prepare("T3"), prepare("T8")
+
+    def refused(self, action, *args, **kwargs):
+        before = self.store.path.read_bytes(), git(self.team, "show-ref")
+        with self.assertRaises(ValueError):
+            action(*args, **kwargs)
+        self.assertEqual((self.store.path.read_bytes(), git(self.team, "show-ref")), before)
+
+    def test_only_the_reserved_checkout_can_start_and_confirm(self):
+        from anchor_parallel import stage_launch, confirm_launch, recover_launch
+        record, first, second = self.pair(False)
+        alias = self.root / "alias"
+        alias.symlink_to(first["code"], target_is_directory=True)
+        primary = dict(first, code=str(self.repo), project=str(self.repo), branch=self.binding["target"])
+        for wrong in (dict(first, project=str(alias), code=str(alias)), primary, second):
+            self.refused(stage_launch, self.store, record, "T3", wrong, True)
+        staged = stage_launch(self.store, record, "T3", first, True)
+        self.refused(stage_launch, self.store, staged, "T8", first, True)
+        git(first["code"], "switch", "-q", "--detach")
+        self.refused(confirm_launch, self.store, staged, "T3", "late")
+        git(first["code"], "switch", "-q", first["branch"])
+        pending = staged["state"]["pending"]
+        retry = recover_launch(self.store, self.restart(), "first", pending,
+                               outcome="absent", protected=True, available=1)
+        self.refused(confirm_launch, self.store, retry, "T3", "old")
+        active = confirm_launch(self.store, retry, "T3", "worker", attempt=retry["state"]["pending"]["attempt"])
+        self.assertEqual(active["state"]["owners"]["T3"], "worker")
+        self.assertEqual(active["state"]["workers"]["T3"]["checkout"], first)
+
+    def test_paused_and_deferred_checkouts_stay_exclusive(self):
+        from anchor_parallel import stage_launch, confirm_launch, recover_launch, stop, resume, transfer
+        record, first, second = self.pair(True)
+        pending = stage_launch(self.store, record, "T3", first, True)
+        stopped = stop(self.store, pending, "T3", inactive=set())
+        deferred = recover_launch(self.store, stopped, "first", pending["state"]["pending"],
+                                  outcome="absent", protected=True)
+        self.refused(stage_launch, self.store, deferred, "T8", first, True)
+        self.refused(stage_launch, self.store, deferred, "T8", dict(second, project=first["project"]), True)
+        resumed = resume(self.store, self.restart(), self.binding, {}, "T3", verified=True)
+        retry = stage_launch(self.store, resumed, "T3", first, True, available=1)
+        active = confirm_launch(self.store, retry, "T3", "one", attempt=retry["state"]["pending"]["attempt"])
+        stopped = stop(self.store, active, "T3", inactive={"T3"})
+        self.refused(stage_launch, self.store, stopped, "T8", first, True)
+        other = confirm_launch(self.store, stage_launch(self.store, stopped, "T8", second, True), "T8", "two")
+        resumed = resume(self.store, other, self.binding, {"T3": "fresh"}, "T3", verified=True)
+        held = transfer(self.store, resumed, "T3", "developer", inactive=False)
+        self.assertEqual(held["state"]["owners"]["T3"], "fresh")
+        taken = transfer(self.store, held, "T3", "developer", inactive=True)
+        self.assertEqual(taken["state"]["owners"], {"T3": "developer", "T8": "two"})
+
+    def swap_projects(self, first, second):
+        parked = self.root / "parked"
+        for source, destination in ((first["project"], parked), (second["project"], first["project"]),
+                                    (parked, second["project"])):
+            git(self.repo, "worktree", "move", source, destination)
+
+    def test_confirmation_and_recovery_recheck_the_actual_companion_copy(self):
+        from anchor_parallel import confirm_launch, recover_launch, stage_launch
+        record, first, second = self.pair(True)
+        staged = stage_launch(self.store, record, "T3", first, True)
+        self.swap_projects(first, second)
+        self.refused(confirm_launch, self.store, staged, "T3", "one")
+        for outcome in ("existing", "absent"):
+            self.refused(recover_launch, self.store, self.restart(), "first", staged["state"]["pending"],
+                         outcome=outcome, worker="one" if outcome == "existing" else None,
+                         protected=True, available=1)
+        self.swap_projects(first, second)
+        active = recover_launch(self.store, self.restart(), "first", staged["state"]["pending"],
+                                outcome="existing", worker="one", protected=True)
+        self.assertEqual(active["state"]["owners"]["T3"], "one")
+
+    def test_transfer_and_resume_refuse_swapped_companions_without_losing_edits(self):
+        from anchor_parallel import confirm_launch, stage_launch, transfer, stop, resume
+        record, first, second = self.pair(True)
+        for task, checkout in (("T3", first), ("T8", second)):
+            staged = stage_launch(self.store, record, task, checkout, True)
+            record = confirm_launch(self.store, staged, task, task)
+        edit = Path(first["code"]) / "local"
+        edit.write_text("keep")
+        self.swap_projects(first, second)
+        self.refused(transfer, self.store, record, "T3", "developer", inactive=True)
+        stopped = stop(self.store, record, "T3", inactive={"T3"})
+        self.refused(resume, self.store, self.restart(), self.binding, {"T3": "fresh"}, "T3", verified=True)
+        self.swap_projects(first, second)
+        resumed = resume(self.store, stopped, self.binding, {"T3": "fresh"}, "T3", verified=True)
+        self.assertEqual(resumed["state"]["owners"], {"T3": "fresh", "T8": "T8"})
+        self.assertEqual(edit.read_text(), "keep")
+
+    def test_replacement_worktree_on_the_same_branch_is_not_the_original(self):
+        from anchor_parallel import stage_launch
+        record, first, _ = self.pair(False)
+        git(first["code"], "switch", "-q", "--detach")
+        git(self.team, "worktree", "move", first["code"], self.root / "parked")
+        git(self.team, "worktree", "add", "-q", first["code"], first["branch"])
+        self.refused(stage_launch, self.store, record, "T3", first, True)
+
+    def race(self, companion):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from anchor_parallel import confirm_launch, reserve, stage_launch
+        record, first, second = self.pair(companion)
+        active = confirm_launch(self.store, stage_launch(self.store, record, "T3", first, True), "T3", "one")
+        def compete(direct):
+            gate.wait()
+            try:
+                if direct:
+                    return reserve(self.store, self.repo, self.binding, "direct", ["T3"], direct=True,
+                                   **self.analysis)
+                return stage_launch(self.store, active, "T8", first, True)
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(2) as pool:
+            for _ in range(20):
+                gate = Barrier(2, timeout=15)
+                self.assertEqual(list(pool.map(compete, (False, True))), [None, None])
+                self.assertEqual(self.store.read(), active)
+        both = confirm_launch(self.store, stage_launch(self.store, active, "T8", second, True), "T8", "two")
+        self.assertEqual(both["state"]["owners"], {"T3": "one", "T8": "two"})
+
+    def test_standalone_duplicate_assignment_and_direct_build(self):
+        self.race(False)
+
+    def test_paired_duplicate_assignment_and_direct_build(self):
+        self.race(True)
+
+
 class ReassessmentTests(WorkflowFixture):
     def exercise(self, companion):
         from anchor_parallel import answer, ask, choose, collect, reassess, resume, stop, transfer

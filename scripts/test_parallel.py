@@ -3471,5 +3471,38 @@ class ProgressFieldTests(CandidateFixture):
         self.assertNotIn("worker-marker", git(self.project, "log", "-1", "--format=%B", "-p"))
 
 
+class DefaultRecordTests(IntegrationFixture):
+    def exercise(self, default, line):
+        import anchor_parallel as a
+        self.layout(True)
+        rules = self.repo / "docs/adopted-repo.md"
+        def commit(text):
+            rules.write_text("- Code repo: ../team\n- Default branch: " + text + "\n")
+            git(self.repo, "commit", "-qam", "Set default")
+            return git(self.repo, "rev-parse", "HEAD")
+        invalid = [commit(value) for value in ("other", "`" + default,
+                   default + "\n- Default branch: " + default, "`" + default + "` or `other`")]
+        self.binding.update(project_commit=commit(line), default_branch=default)
+        r = self.reserve(["T3", "T8"])
+        for task in ("T3", "T8"):
+            r = a.confirm_launch(self.store, self.stage(r, task), task, task)
+            r = a.collect(self.store, r, task, task, self.proof(r, task, task+".txt"), approved=True)
+        for revision in invalid:
+            wrong = dict(r, binding=dict(r["binding"], project_commit=revision))
+            with self.assertRaises(ValueError):
+                a._destination_default(self.store, wrong, self.binding["target"])
+        self.assertEqual(self.restart(), r)
+        c = self.candidate(r, ["T3", "T8"], "combined")
+        a.advance(self.store, r, self.team, c, default=default, approved=True)
+        self.save_landed(c)
+
+    def test_ac6_existing_companion(self):
+        self.exercise("main", "`main`. It changes only through merged PRs.")
+
+    def test_ac7_plain_custom_branch(self):
+        self.binding["mode"] = "manual"
+        self.exercise("trunk", "trunk")
+
+
 if __name__ == "__main__":
     unittest.main()

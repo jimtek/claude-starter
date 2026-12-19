@@ -280,6 +280,10 @@ affected tasks and preserve work for retry.
 
 ## Advance and recover
 
+Use one committed companion default branch declaration. Accept the
+plain name or a name in backticks followed by a period and explanatory
+text. Resolve malformed or conflicting declarations before proceeding.
+
 Before advance, verify the exact candidate against both current roots,
 selected worker tips, approvals and original target. Check the real default
 branch. Never use a supplied replacement revision. Pass approved only after

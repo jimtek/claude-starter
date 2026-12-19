@@ -1264,8 +1264,11 @@ def _destination_default(store, record, target):
     if store.project != store.team:
         rules = _git(store.project, "show", binding["project_commit"] + ":docs/adopted-repo.md")
         names = re.findall(r"(?m)^- Default branch:[ \t]*(.*)$", rules)
-        if names and (len(names) != 1 or names[0].strip().strip("`") != default):
-            raise ValueError("Recheck the approved team default branch")
+        if names:
+            name = names[0].strip()
+            quoted = re.fullmatch(r"`([^`\s]+)`(?:\.(?:[ \t]+[^`]+)?)?", name)
+            if len(names) != 1 or (quoted[1] if quoted else name) != default:
+                raise ValueError("Recheck the approved team default branch")
     return default
 
 

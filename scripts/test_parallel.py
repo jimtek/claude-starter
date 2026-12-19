@@ -957,6 +957,102 @@ class ReassessmentTests(WorkflowFixture):
         self.assertEqual(result["state"]["owners"], record["state"]["owners"])
 
 
+class WorkerIndexFlagTests(WorkflowFixture):
+    def exercise(self, companion, project, collecting):
+        from anchor_parallel import choose, collect, confirm_launch, focus, resume, status, stop
+        self.layout(companion)
+        record = self.reserve(["T3", "T8"])
+        for task in ("T3", "T8"):
+            record = confirm_launch(self.store, self.stage(record, task), task, task)
+            proof = self.proof(record, task, task + ".txt")
+            if task == "T3" or not collecting:
+                record = collect(self.store, record, task, task, proof, approved=True)
+        checkout = record["state"]["workers"]["T8"]["checkout"]
+        root = Path(checkout["project" if project else "code"])
+        name = "docs/adopted-repo.md" if project else "T8.txt"
+        path = root / name
+        original = path.read_bytes()
+        index = Path(git(root, "rev-parse", "--absolute-git-dir")) / "index"
+        approved = {"T3", "T8"}
+
+        def snapshot():
+            return self.store.path.read_bytes(), index.read_bytes(), path.read_bytes(), git(root, "show-ref")
+
+        def rejected():
+            before = snapshot()
+            if collecting:
+                with self.assertRaises(ValueError):
+                    collect(self.store, record, "T8", "T8", proof, approved=True)
+            else:
+                view = status(self.store)["tasks"]["T8"]
+                self.assertTrue(view["stale"])
+                self.assertIn(str(root), view["blocker"])
+                self.assertIn("recheck", view["next_action"])
+                self.assertEqual(focus(self.store, "T8")["tasks"]["T8"], view)
+                with self.assertRaises(ValueError):
+                    choose(record, ["T8"], approved=approved)
+                self.assertEqual(choose(record, ["T3"], approved=approved)["selected"], ["T3"])
+                self.assertEqual(choose(record, automatic=True, approved=approved)["selected"], [])
+            self.assertEqual(snapshot(), before)
+
+        for flags in (("assume-unchanged",), ("skip-worktree",), ("assume-unchanged", "skip-worktree")):
+            for flag in flags:
+                git(root, "update-index", "--" + flag, name)
+            path.write_bytes(b"hidden edit")
+            self.assertEqual(git(root, "--no-optional-locks", "status", "--porcelain"), "")
+            rejected()
+            path.write_bytes(original)
+            rejected()
+            for flag in flags:
+                git(root, "update-index", "--no-" + flag, name)
+        if collecting:
+            record = collect(self.store, record, "T8", "T8", proof, approved=True)
+        self.assertEqual(set(choose(record, approved=approved)["ready"]), approved)
+        record = stop(self.store, record, "T8", inactive={"T8"})
+        git(root, "update-index", "--skip-worktree", name)
+        path.write_bytes(b"hidden edit")
+        before = snapshot()
+        with self.assertRaisesRegex(ValueError, "Recheck"):
+            resume(self.store, record, self.binding, {}, verified=True)
+        self.assertEqual(snapshot(), before)
+        git(root, "update-index", "--no-skip-worktree", name)
+        path.write_bytes(original)
+        resume(self.store, record, self.binding, {}, verified=True)
+
+    def test_collection_checks_standalone(self):
+        self.exercise(False, False, True)
+
+    def test_collection_checks_team(self):
+        self.exercise(True, False, True)
+
+    def test_collection_checks_companion(self):
+        self.exercise(True, True, True)
+
+    def test_reuse_checks_standalone(self):
+        self.exercise(False, False, False)
+
+    def test_reuse_checks_team(self):
+        self.exercise(True, False, False)
+
+    def test_reuse_checks_companion(self):
+        self.exercise(True, True, False)
+
+    def test_unreadable_or_incomplete_index_listing_blocks_reuse(self):
+        from unittest.mock import patch
+        from anchor_parallel import status
+        self.ready_tasks(False, ["T3", "T8"])
+        read = subprocess.check_output
+        for result in (b"H truncated", b"H " + bytes(1), None):
+            def inspect(command, *args, **kwargs):
+                if "ls-files" in command:
+                    if result is None:
+                        raise OSError("unavailable")
+                    return result
+                return read(command, *args, **kwargs)
+            with patch("subprocess.check_output", side_effect=inspect):
+                self.assertTrue(status(self.store)["tasks"]["T8"]["stale"])
+
+
 class EvidenceStatusTests(WorkflowFixture):
     def exercise(self, companion):
         from anchor_parallel import choose, focus, status

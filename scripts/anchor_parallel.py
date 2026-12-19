@@ -290,7 +290,12 @@ def _registrations(checkout, roots):
             for path, identity in zip((checkout["project"], checkout["code"]), roots)}
 
 
-def _worker_branch(store, record, task, checkout, claimed):
+def _check_registrations(checkout, actual):
+    if checkout.get("registrations") != actual:
+        raise ValueError("Recheck saved checkout registrations before use")
+
+
+def _worker_branch(store, record, task, checkout, claimed, *, verify=False):
     state = record["state"]
     if (not state.get("reservation") or task not in state["owners"]
             or checkout["roots"] != record["roots"]):
@@ -307,12 +312,14 @@ def _worker_branch(store, record, task, checkout, claimed):
             raise ValueError(f"Worktree already assigned: {path}")
         claimed.update((root, registration))
         identities.append((str(path), root, registration))
+    if verify:
+        _check_registrations(checkout, {path: [*root, *admin] for path, root, admin in identities})
     # A reassessment can move the approved revision without changing ownership.
     return "feat/worker-" + digest([record["roots"], state["reservation"], state["intent"],
                                     task, checkout["base"], identities])[:20]
 
 
-def _assign(store, record, **changes):
+def _assign(store, record, *, verify, **changes):
     """Validate the proposed owners while holding the current recovery record lock."""
     import fcntl
     state = dict(record["state"], **changes)
@@ -329,7 +336,8 @@ def _assign(store, record, **changes):
             if store.read() != record:
                 raise ValueError("Refresh task ownership before assignment")
             for key, info in assignments:
-                branch = _worker_branch(store, record, key, info, claimed)
+                # Check exclusivity across the batch, but only grant access to the requested tasks.
+                branch = _worker_branch(store, record, key, info, claimed, verify=key in verify)
                 if (info["branch"] != branch or _git(info["code"], "branch", "--show-current") != branch
                         or info["project"] != info["code"] and _git(info["project"], "branch", "--show-current")):
                     raise ValueError(f"Recheck the reserved branch and worktrees for {key}")
@@ -383,9 +391,12 @@ def verify_checkout(checkout, cwd, revision, protected):
     detail = f"Expected {code} with {project}, tested {cwd} at {revision}"
     if protected is not True or cwd != code or code.resolve() != code or project.resolve() != project:
         raise ValueError(detail)
-    if (len(checkout["roots"]) != 2 or
-            checkout.get("registrations") != _registrations(checkout, checkout["roots"])):
+    if len(checkout["roots"]) != 2:
         raise ValueError(detail)
+    try:
+        _check_registrations(checkout, _registrations(checkout, checkout["roots"]))
+    except ValueError as error:
+        raise ValueError(f"{detail}. {error}") from error
     for path, identity in zip((project, code), checkout["roots"]):
         if Path(_git(path, "rev-parse", "--show-toplevel")) != path:
             raise ValueError(detail)
@@ -484,10 +495,10 @@ def stage_launch(store, record, task, checkout, protected, *, available=0):
             raise ValueError("Return to the reserved launch checkout")
         _verify_launch_retry(store, record, task, checkout, protected, available)
         pending["attempt"] = record["generation"] + 1
-        return _assign(store, record, pending=pending, deferred=deferred)
+        return _assign(store, record, verify={task}, pending=pending, deferred=deferred)
     verify_checkout(checkout, checkout["code"], expected, protected)
     _require_clean_pair(checkout)
-    return _assign(store, record, pending=pending)
+    return _assign(store, record, verify={task}, pending=pending)
 
 
 def confirm_launch(store, record, task, worker, *, attempt=None):
@@ -507,7 +518,7 @@ def confirm_launch(store, record, task, worker, *, attempt=None):
         workers[task].update(stage="stopping", before_stop="running")
     if hold == launch_hold:
         hold = "Stopped work" if state.get("paused") else None
-    return _assign(store, record, workers=workers, pending=None, hold=hold,
+    return _assign(store, record, verify={task}, workers=workers, pending=None, hold=hold,
                  owners={**state["owners"], task: worker})
 
 
@@ -542,14 +553,14 @@ def recover_launch(store, record, request, pending, *, outcome, worker=None, pro
     if _paused(state, task):
         # The host confirmed absence. Keep the checkout for an explicit resume.
         deferred = {**state.get("deferred", {}), task: checkout}
-        return _assign(store, record, pending=None, deferred=deferred, hold=hold)
+        return _assign(store, record, verify=set(), pending=None, deferred=deferred, hold=hold)
     if hold not in (None, "Stopped work"):
         raise ValueError("Resolve the current hold before retrying this task")
     _verify_launch_retry(store, record, task, checkout, protected, available)
 
     # Only the caller that saves this new attempt may ask the host to start it.
     retry = dict(pending, attempt=record["generation"] + 1)
-    return _assign(store, record, pending=retry, hold=hold)
+    return _assign(store, record, verify={task}, pending=retry, hold=hold)
 
 
 def _check_results(checks, revision):
@@ -833,7 +844,7 @@ def transfer(store, record, task, owner, *, inactive):
         raise ValueError("Check the current owner and pending transfer")
     if inactive is not True:
         waiting = dict(worker, stage="transferring", destination=owner, blocker="Confirm prior writer stopped")
-        return _assign(store, record, workers={**state["workers"], task: waiting})
+        return _assign(store, record, verify={task}, workers={**state["workers"], task: waiting})
     updated = dict(worker, stage="manual" if owner == "developer" else "running",
                    recheck=True, blocker=None)
     if updated.get("question"):
@@ -841,7 +852,7 @@ def transfer(store, record, task, owner, *, inactive):
     updated.pop("destination", None)
     if "proof" in updated:
         updated["previous_proof"] = updated.pop("proof")
-    return _assign(store, record, workers={**state["workers"], task: updated},
+    return _assign(store, record, verify={task}, workers={**state["workers"], task: updated},
                  owners={**state["owners"], task: owner})
 
 
@@ -901,7 +912,7 @@ def resume(store, record, binding, owners, task=None, *, verified):
     hold = state.get("hold")
     if not remaining and hold == "Stopped work":
         hold = None
-    return _assign(store, record, workers=workers, owners=current, paused=sorted(remaining),
+    return _assign(store, record, verify=targets, workers=workers, owners=current, paused=sorted(remaining),
                  stopped=bool(remaining and state.get("stopped")), hold=hold)
 
 

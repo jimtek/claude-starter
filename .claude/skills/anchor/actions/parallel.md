@@ -89,6 +89,12 @@ branch identifies this reservation and both worktree registrations.
 On a missing or changed identity, hold the assignment and preserve
 edits. Inspect the original ownership before any new dispatch. Older
 records without this binding cannot authorize a new writer.
+Require the saved directory and Git identities on confirmation, takeover
+and return to a worker even when the branch matches. If confirmation
+fails, check with the host for a writer already running. Hold that task
+and preserve the pending attempt. Do not dispatch again or reconstruct
+identities from the current paths. Continue independent work. Resume the
+held task only after verifying the original record and both roots.
 Verify both roots, actual runner paths, base, branch, hooks and permissions.
 Call stage_launch before requesting a worker. For a new or retried
 launch, require clean worker roots with ordinary index entries. On

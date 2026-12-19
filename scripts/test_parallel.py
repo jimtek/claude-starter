@@ -1156,6 +1156,162 @@ class IntegrationFixture(WorkflowFixture):
         return saved
 
 
+class CheckoutValidationTests(IntegrationFixture):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def hidden(self, root, flags, edit=True):
+        root = Path(root)
+        path = root / "CLAUDE.md"
+        original = path.read_bytes()
+        for flag in flags:
+            git(root, "update-index", "--" + flag, path.name)
+        if edit:
+            path.write_bytes(b"hidden")
+        self.assertEqual(git(root, "--no-optional-locks", "status", "--porcelain"), "")
+        index = Path(git(root, "rev-parse", "--absolute-git-dir")) / "index"
+        before = index.read_bytes(), path.read_bytes()
+        try:
+            yield
+            self.assertEqual((index.read_bytes(), path.read_bytes()), before)
+        finally:
+            for flag in flags:
+                git(root, "update-index", "--no-" + flag, path.name)
+            path.write_bytes(original)
+
+    flags = (("assume-unchanged",), ("skip-worktree",), ("assume-unchanged", "skip-worktree"))
+
+    def launch_checks(self, paired):
+        from anchor_parallel import prepare_checkout, stage_launch, recover_launch, resume, stop
+        self.layout(paired)
+        record = self.reserve()
+        info = prepare_checkout(self.store, record, "T3", self.repo, self.team, self.root / "task")
+        def stage():
+            return stage_launch(self.store, record, "T3", info, True, available=1)
+        def retry():
+            return recover_launch(self.store, record, "first", record["state"]["pending"],
+                                  outcome="absent", protected=True, available=1)
+        def check(action):
+            for root in set((info["code"], info["project"])):
+                for flags in self.flags:
+                    with self.hidden(root, flags):
+                        with self.assertRaisesRegex(ValueError, "Recheck"):
+                            action()
+                        self.assertEqual(self.store.read(), record)
+        check(stage)
+        record = stage()
+        check(retry)
+        record = retry()
+        record = stop(self.store, record, "T3", inactive=set())
+        record = retry()
+        record = resume(self.store, record, self.binding, {}, "T3", verified=True)
+        check(stage)
+        self.assertEqual(stage()["state"]["pending"]["task"], "T3")
+
+    def test_standalone_launch_retry_and_deferred_dispatch(self):
+        self.launch_checks(False)
+
+    def test_paired_launch_retry_and_deferred_dispatch(self):
+        self.launch_checks(True)
+
+    def test_before_callback_rejects_even_an_unchanged_flagged_file(self):
+        import anchor_parallel as helper
+        from unittest.mock import patch, Mock
+        record = self.ready_tasks(False, ["T3", "T8"])
+        original = helper._git
+        def flag(root, *args):
+            result = original(root, *args)
+            if args[0] == "merge":
+                git(root, "update-index", "--assume-unchanged", "CLAUDE.md")
+            return result
+        check = Mock(side_effect=AssertionError("called on an unverifiable checkout"))
+        with patch.object(helper, "_git", side_effect=flag), self.assertRaises(ValueError):
+            helper.combine(record, self.repo, self.team, self.root / "bad", ["T3"], check,
+                           approved={"T3"}, requires={}, integrated=())
+        check.assert_not_called()
+        self.assertEqual(self.store.read(), record)
+        self.candidate(record, ["T3"], "clean")
+
+    def test_callback_cannot_hide_edits_in_either_combined_root(self):
+        from anchor_parallel import combine
+        self.binding["mode"] = "manual"
+        record = self.ready_tasks(True, ["T3", "T8"])
+        for role, flags in itertools.product(("project", "code"), self.flags):
+            def check(project, code, revision, selected):
+                root = project if role == "project" else code
+                for flag in flags:
+                    git(root, "update-index", "--" + flag, "CLAUDE.md")
+                (root / "CLAUDE.md").write_text("hidden")
+                self.assertEqual(git(root, "status", "--porcelain"), "")
+                return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                            checks=[dict(command="run checks", count=1, revision=revision, status=0)])
+            parent = self.root / (role + flags[0] + str(len(flags)))
+            with self.assertRaises(ValueError):
+                combine(record, self.repo, self.team, parent, ["T3"], check,
+                        approved={"T3"}, requires={}, integrated=())
+            self.assertEqual(self.store.read(), record)
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        self.candidate(record, ["T3"], "clean")
+
+    def guarded(self, paired):
+        import anchor_parallel as helper
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        record = self.ready_tasks(paired, ["T3", "T8"])
+        candidate = self.candidate(record, ["T3"], "combined")
+        worker = record["state"]["workers"]["T3"]["checkout"]
+        original = helper._prepared_ref
+        def advance():
+            return helper.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        def destination():
+            return git(self.team, "rev-parse", "HEAD"), git(self.team, "ls-files", "--stage"), (self.team / "T3.txt").exists()
+        before = destination()
+        roles = ["code", "project"] if paired else ["code"]
+        for source, role in [*itertools.product(("worker", "combined"), roles), ("target", "code")]:
+            path = {"worker": worker, "combined": candidate, "target": {"code": self.team}}[source][role]
+            @contextmanager
+            def change(root, command, refusal):
+                with original(root, command, refusal) as txn:
+                    if command.startswith("update "):
+                        with self.hidden(path, ("skip-worktree",)):
+                            yield txn
+                    else:
+                        yield txn
+            with patch.object(helper, "_prepared_ref", change), self.assertRaises(ValueError):
+                advance()
+            self.assertEqual(destination(), before)
+            latest = self.store.read()
+            self.assertEqual(latest["state"]["workers"], record["state"]["workers"])
+            self.assertEqual(latest["state"]["pending"]["operation"], "advance")
+            record = helper.reconcile(self.store, latest, self.team, continuing=True)["record"]
+            candidate = self.candidate(record, ["T3"], "retry" + str(record["generation"]))
+        advance()
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
+
+    def test_final_standalone_worker_candidate_and_destination(self):
+        self.guarded(False)
+
+    def test_final_paired_workers_candidates_and_destination(self):
+        self.binding["mode"] = "manual"
+        self.guarded(True)
+
+    def test_verification_only_rechecks_the_combined_checkout(self):
+        from anchor_parallel import advance, combine, confirm_launch, collect
+        self.layout(False)
+        record = self.reserve()
+        record = confirm_launch(self.store, self.stage(record, "T3"), "T3", "writer")
+        record = collect(self.store, record, "T3", "writer", self.proof(record, "T3"), approved=True)
+        def check(project, code, revision, selected):
+            return dict(project_commit=revision, checks=[dict(command="verify", count=1, revision=revision, status=0)])
+        candidate = combine(record, self.repo, self.team, self.root / "verified", ["T3"], check,
+                            approved={"T3"}, requires={}, integrated=())
+        self.assertEqual(candidate["base"], candidate["revision"])
+        with self.hidden(candidate["code"], self.flags[2]), self.assertRaises(ValueError):
+            advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(self.store.read(), record)
+        advance(self.store, record, self.team, candidate, default="main", approved=True)
+
+
 class TemporaryHookTests(IntegrationFixture):
     def install_markers(self):
         self.marker = self.root / "called"

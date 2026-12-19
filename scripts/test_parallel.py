@@ -2661,6 +2661,193 @@ class BranchUpdateTests(CandidateFixture):
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
 
+class VerificationRecoveryTests(WorkflowFixture):
+    def prepare(self, companion, mode, mixed=False):
+        from anchor_parallel import collect, confirm_launch
+        self.binding["mode"] = mode
+        self.layout(companion)
+        record = self.reserve(["T3", "T8"])
+        for key in ("T3", "T8"):
+            record = confirm_launch(self.store, self.stage(record, key), key, key)
+            change = "T8.txt" if mixed and key == "T8" else None
+            proof = self.proof(record, key, change)
+            record = collect(self.store, record, key, key, proof, approved=True)
+        return record
+
+    def candidate(self, record, ids, name):
+        from anchor_parallel import combine
+
+        def check(project, code, revision, selected):
+            self.assertEqual(git(code, "rev-parse", "HEAD"), revision)
+            self.assertEqual(list(selected), ids)
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="verify inputs", count=1, status=0, revision=revision)])
+
+        return combine(record, self.repo, self.team, self.root / name, ids, check,
+                       approved=set(ids), requires={}, integrated=())
+
+    def advance(self, record, candidate):
+        from anchor_parallel import advance
+        return advance(self.store, record, self.team, candidate, default="main", approved=True)
+
+    def snapshot(self):
+        return [(git(root, "show-ref"), (root / ".git/index").read_bytes(),
+                 git(root, "diff", "HEAD")) for root in {self.repo, self.team}]
+
+    def pending_only(self, record):
+        from anchor_parallel import complete, reconcile, save_progress, status
+        before = self.snapshot()
+        owners = record["state"]["owners"]
+        view = status(self.store)
+        self.assertEqual(view["pending"], record["state"]["pending"])
+        for key in ("T3", "T8"):
+            self.assertNotEqual(view["tasks"][key]["stage"], "integrated")
+            self.assertEqual(view["tasks"][key]["owner"], key)
+        with self.assertRaises(ValueError):
+            complete(self.store, record, self.repo, self.team, self.analysis)
+        with self.assertRaises(ValueError):
+            save_progress(self.store, record, self.repo, self.team)
+        report = reconcile(self.store, record, self.team)
+        self.assertEqual(self.store.read(), record)
+        self.assertEqual(report["landed"], [])
+        self.assertEqual(report["remaining"], ["T3", "T8"])
+        result = reconcile(self.store, record, self.team, continuing=True)
+        self.assertEqual(result["landed"], [])
+        cleared = result["record"]
+        self.assertIsNone(cleared["state"]["pending"])
+        self.assertEqual(cleared["state"]["owners"], owners)
+        self.assertEqual(self.snapshot(), before)
+        return cleared
+
+    def finish_once(self, record, ids):
+        from anchor_parallel import reconcile, save_progress, stop
+        from unittest.mock import patch
+        candidate = self.candidate(record, ids, "fresh")
+        self.advance(record, candidate)  # Lose the reply after successful verification.
+        stopped = stop(self.store, self.restart(), inactive={"T3", "T8"})
+        self.assertCountEqual(reconcile(self.store, stopped, self.team)["landed"], ids)
+        progress = reconcile(self.store, stopped, self.team, continuing=True)["record"]
+        self.assertEqual(progress["state"]["pending"]["operation"], "progress")
+        with patch.object(self.store, "save", side_effect=OSError("lost progress reply")):
+            with self.assertRaisesRegex(OSError, "lost progress reply"):
+                save_progress(self.store, progress, self.repo, self.team)
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD^"), candidate["project_commit"])
+        saved = save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(save_progress(self.store, self.restart(), self.repo, self.team), saved)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
+        if self.repo != self.team:
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
+        tasks = (self.repo / self.feature / "tasks.md").read_text()
+        self.assertEqual(tasks.count("- Done: yes"), len(ids))
+        self.assertEqual(set(saved["state"]["owners"]), {"T3", "T8"} - set(ids))
+
+    def test_unchanged_tip_before_and_after_intent_does_not_prove_completion(self):
+        from unittest.mock import patch
+        record = self.prepare(False, "auto")
+        ids = ["T3", "T8"]
+        candidate = self.candidate(record, ids, "first")
+        self.assertEqual(candidate["base"], candidate["revision"])
+        save = self.store.save
+
+        def interrupt(*args):
+            save(*args)
+            raise OSError("after intent")
+
+        with patch.object(self.store, "save", side_effect=OSError("before intent")):
+            with self.assertRaisesRegex(OSError, "before intent"):
+                self.advance(record, candidate)
+        self.assertEqual(self.restart(), record)
+        with patch.object(self.store, "save", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "after intent"):
+                self.advance(record, candidate)
+        interrupted = self.restart()
+        with self.assertRaises(ValueError):
+            self.advance(interrupted, candidate)
+        self.finish_once(self.pending_only(interrupted), ids)
+
+    def test_stop_during_final_check_requires_a_fresh_manual_attempt(self):
+        import anchor_parallel as helper
+        from unittest.mock import patch
+        record = self.prepare(True, "manual", mixed=True)
+        candidate = self.candidate(record, ["T3"], "first")
+        self.assertEqual(candidate["base"], candidate["revision"])
+        with patch.object(helper, "_check_companion", side_effect=OSError("final check")):
+            with self.assertRaisesRegex(OSError, "final check"):
+                self.advance(record, candidate)
+        helper.stop(self.store, self.restart(), inactive={"T3", "T8"})
+        cleared = self.pending_only(self.restart())
+        self.assertTrue(cleared["state"]["stopped"])
+        resumed = helper.resume(self.store, cleared, self.binding, {}, verified=True)
+        self.finish_once(resumed, ["T3", "T8"])
+
+    def test_refused_worker_cannot_be_recorded_by_continuing_after_restart(self):
+        from anchor_parallel import reconcile, status
+        from unittest.mock import patch
+        record = self.prepare(False, "manual", mixed=True)
+        candidate = self.candidate(record, ["T3"], "first")
+        edit = Path(record["state"]["workers"]["T3"]["checkout"]["code"]) / "unfinished"
+        save = self.store.save
+
+        def invalidate(*args):
+            pending = save(*args)
+            edit.write_text("keep")
+            return pending
+
+        with patch.object(self.store, "save", side_effect=invalidate), self.assertRaises(ValueError):
+            self.advance(record, candidate)
+        stale = self.restart()
+        self.assertTrue(status(self.store)["tasks"]["T3"]["stale"])
+        report = reconcile(self.store, stale, self.team, continuing=True)
+        self.assertEqual(report["landed"], [])
+        self.assertIsNone(report["record"]["state"]["pending"])
+        self.assertEqual(edit.read_text(), "keep")
+        self.assertEqual(report["record"]["state"]["owners"], record["state"]["owners"])
+        self.finish_once(report["record"], ["T8"])
+        self.assertEqual(edit.read_text(), "keep")
+
+    def test_legacy_progress_without_proof_cannot_write_an_unchanged_selection(self):
+        from anchor_parallel import save_progress
+        record = self.prepare(True, "auto")
+        candidate = self.candidate(record, ["T3", "T8"], "legacy")
+        pending = dict(candidate, operation="progress")
+        saved = self.store.save(record, self.binding, dict(record["state"], pending=pending))
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(self.store.read(), saved)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_stale_completion_cannot_authorize_another_attempt_with_the_same_inputs(self):
+        from anchor_parallel import reconcile, save_progress
+        record = self.prepare(True, "manual")
+        candidate = self.candidate(record, ["T3"], "first")
+        self.advance(record, candidate)
+        progress = reconcile(self.store, self.restart(), self.team, continuing=True)["record"]
+        # Simulate a retry carrying earlier completion data under a new source record.
+        pending = dict(progress["state"]["pending"], source=progress["checksum"])
+        retry = self.store.save(progress, self.binding, dict(progress["state"], pending=pending))
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(self.store.read(), retry)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_completed_verification_does_not_cover_a_different_selection_at_the_same_tip(self):
+        from anchor_parallel import reconcile, save_progress
+        record = self.prepare(False, "manual")
+        candidate = self.candidate(record, ["T3"], "first")
+        self.advance(record, candidate)
+        progress = reconcile(self.store, self.restart(), self.team, continuing=True)["record"]
+        pending = dict(progress["state"]["pending"], selected=["T8"])
+        changed = self.store.save(progress, self.binding, dict(progress["state"], pending=pending))
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(self.store.read(), changed)
+        self.assertEqual(self.snapshot(), before)
+
+
 class BranchRecoveryTests(CandidateFixture):
     def test_stop_before_update_reports_pending_without_moving_the_target(self):
         from anchor_parallel import reconcile, stop

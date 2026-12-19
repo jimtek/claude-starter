@@ -1,0 +1,1648 @@
+"""Coordinate approved tasks, their private records and local integration."""
+
+from contextlib import contextmanager, nullcontext
+from itertools import combinations
+from pathlib import Path
+import re
+import json
+import os
+import subprocess
+
+from anchor_git import command as protected_git
+from anchor_local import atomic_save, digest, read_reference
+from pr_candidate import HASH, within
+
+
+def approved_tasks(project):
+    """Read the current feature only. Preserve task order in the mapping."""
+    root = Path(project).resolve(strict=True)
+    text = (root / "CLAUDE.md").read_text()
+    sections = re.findall(r"^## Current work\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    pointers = re.findall(r"^- Spec: (.*)$", sections[0], re.M) if len(sections) == 1 else []
+    if len(pointers) != 1 or not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+/?", pointers[0]):
+        raise ValueError("Expected one active feature")
+    feature = root / pointers[0]
+    for name in ("spec.md", "plan.md", "tasks.md"):
+        path = feature / name
+        if path.resolve(strict=True) != path:
+            raise ValueError("Unexpected feature path")
+        text = path.read_text()
+        header = text.partition("\n## ")[0]
+        if re.findall(r"^Status: (.*)$", header, re.M) != ["approved"]:
+            raise ValueError(f"Check approval of {name}")
+
+    tasks = {}
+    for section in text.split("\n## ")[1:]:
+        title, _, body = section.partition("\n")
+        if title.strip() in {"Reviews", "Later"}:
+            break
+        match = re.match(r"(T[1-9]\d*): ", title)
+        if not match:
+            continue
+        task = match[1]
+        done = re.findall(r"^- Done: (.*)$", body, re.M)
+        needs = re.findall(r"^- Requires: (.*)$", body, re.M)
+        if task in tasks or done not in (["yes"], ["no"]) or len(needs) > 1:
+            raise ValueError(f"Ambiguous task record for {task}")
+        requires = [] if not needs or needs == ["none"] else re.split(r",\s*", needs[0])
+        tasks[task] = (done == ["yes"], requires)
+    return tasks
+
+
+def discover(project, *, available, owners, assessments, pairs, limit=3):
+    """Combine task records with the main agent's explicit compatibility findings.
+
+    Each assessed task may supply additional requires, blockers and exclusive
+    resources. A pair needs a positive decision and a nonempty explanation.
+    """
+    if type(limit) is not int or limit < 1 or type(available) is not int or available < 0:
+        raise ValueError("Invalid worker capacity")
+    tasks = approved_tasks(project)
+    ready, blockers, reasons = [], {}, {}
+    dependents = {}
+    for task, (done, needs) in tasks.items():
+        if done:
+            continue
+        review = assessments.get(task, {})
+        issues = list(review.get("blockers", []))
+        if task not in assessments:
+            issues.append("Missing assessment")
+        if task in owners:
+            issues.append(f"Owned by {owners[task]}")
+        for dep in dict.fromkeys([*needs, *review.get("requires", [])]):
+            if dep not in tasks or not tasks[dep][0]:
+                issues.append(f"Requires {dep}")
+                dependents.setdefault(dep, set()).add(task)
+        if issues:
+            blockers[task] = issues
+        else:
+            ready.append(task)
+
+    def downstream(task):
+        seen = set()
+        pending = [task]
+        while pending:
+            current = pending.pop()
+            if current not in seen:
+                seen.add(current)
+                pending.extend(dependents.get(current, ()))
+        return len(seen) - 1
+
+    ranked = sorted(ready, key=downstream, reverse=True)
+    compatible = {task: set() for task in ready}
+    for a, b in combinations(ready, 2):
+        key = f"{a} {b}"
+        shared = set(assessments[a].get("resources", ())).intersection(
+            assessments[b].get("resources", ()))
+        evidence = [pairs[p] for p in ((a, b), (b, a)) if p in pairs]
+        if shared:
+            blockers[key] = ["Shared resource: " + ", ".join(sorted(shared))]
+        elif len(evidence) != 1 or not isinstance(evidence[0][1], str) or not evidence[0][1].strip():
+            blockers[key] = ["Verify independence"]
+        elif evidence[0][0] is not True:
+            blockers[key] = [evidence[0][1]]
+        else:
+            compatible[a].add(b)
+            compatible[b].add(a)
+            reasons[key] = evidence[0][1]
+
+    slots = min(limit, available)
+    chosen = []
+    commands = []
+    if slots < 2:
+        blockers["capacity"] = ["Need at least two available worker slots"]
+    else:
+        for task in ranked:
+            if len(chosen) == slots:
+                break
+            if compatible[task] and all(peer in compatible[task] for peer in chosen):
+                chosen.append(task)
+        commands = [f"/anchor parallel start {pair}" for pair in reasons]
+    recommended = [t for t in ready if t in chosen]
+    if recommended:
+        command = "/anchor parallel start " + " ".join(recommended)
+        commands = [command] + [c for c in commands if c != command]
+    elif ranked:
+        commands = [f"/anchor build {ranked[0]}"]
+    return dict(recommended=recommended, commands=commands, blockers=blockers, reasons=reasons)
+
+
+class Recovery:
+    """One private compare-and-replace record per ordered pair of Git repositories."""
+
+    def __init__(self, home, project, team):
+        home = Path(home)
+        self.project = Path(project).resolve(strict=True)
+        self.team = Path(team).resolve(strict=True)
+        self.identities = []
+        for root in (self.project, self.team):
+            def locate(flag):
+                result = subprocess.check_output(
+                    ["git", "-C", root, "rev-parse", "--path-format=absolute", flag], text=True)
+                return Path(result.rstrip("\n")).resolve(strict=True)
+
+            common = locate("--git-common-dir")
+            if root != locate("--show-toplevel"):
+                raise ValueError("Expected a repository root")
+            for boundary in (root, common):
+                if within(home, boundary) or (home.exists() and within(boundary, home)):
+                    raise ValueError("Keep recovery storage outside both repositories")
+            stat = common.stat()
+            self.identities.append([stat.st_dev, stat.st_ino])
+        self.path = home / (digest(self.identities) + ".json")
+        self._check_home()
+
+    def _check_home(self):
+        home = self.path.parent
+        if home.resolve() != home:
+            raise ValueError("Use a canonical private recovery directory")
+        if home.exists():
+            info = home.stat()
+            if not home.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError("Recovery directory must be private")
+
+    def read(self):
+        self._check_home()
+        raw = read_reference(self.path)
+        if raw is None:
+            return None
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            raise ValueError("Invalid recovery record")
+        checksum = record.pop("checksum", None)
+        if (record.get("version") != 1 or record.get("roots") != self.identities
+                or not isinstance(record.get("state"), dict) or checksum != digest(record)):
+            raise ValueError("Inconsistent or unsupported recovery record")
+        return dict(record, checksum=checksum)
+
+    def save(self, prior, binding, state):
+        if self.read() != prior:
+            raise ValueError("Recovery state changed. Read the current record and retry.")
+        required = {"feature", "target", "mode", "policy", "project_commit", "code_commit"}
+        if (not all(binding.get(k) for k in required) or binding["mode"] not in ("auto", "manual")
+                or not isinstance(state, dict)):
+            raise ValueError("Incomplete recovery inputs")
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._check_home()
+        record = dict(version=1, roots=self.identities, binding=binding, state=state,
+                      generation=1 if prior is None else prior["generation"] + 1)
+        record["checksum"] = digest(record)
+
+        def encode(value):
+            return json.dumps(value, sort_keys=True, allow_nan=False).encode()
+
+        data = encode(record)
+        atomic_save(self.path, data, None if prior is None else encode(prior))
+        return json.loads(data)
+
+
+def reserve(store, project, binding, request, ids, *, direct=False, **analysis):
+    """Claim a complete selection. Replays must identify the original request."""
+    prior = store.read()
+    intent = dict(request=request, ids=list(ids), direct=direct)
+    if not request or len(set(ids)) != len(ids) or (direct and len(ids) != 1):
+        raise ValueError("Invalid task selection")
+    if prior:
+        state = prior["state"]
+        if state.get("intent", {}).get("request") == request:
+            if state["intent"] != intent or prior["binding"] != binding:
+                raise ValueError("Request changed")
+            return prior
+        if state.get("owners") or state.get("pending") or state.get("deferred"):
+            raise ValueError("Inspect existing task ownership before starting another batch")
+    result = discover(project, **analysis)
+    selected = list(ids) or result["recommended"]
+    tasks = approved_tasks(project)
+    active = (Path(project) / "CLAUDE.md").read_text().partition("## Current work\n")[2]
+    if f"- Spec: {binding['feature']}" not in active.partition("\n## ")[0].splitlines():
+        raise ValueError("Feature changed")
+    valid = all(t in tasks and not tasks[t][0] and t not in result["blockers"]
+                for t in selected)
+    if not direct:
+        slots = min(analysis["available"], analysis.get("limit", 3))
+        valid = valid and 2 <= len(selected) <= slots and all(
+            f"{a} {b}" in result["reasons"] or f"{b} {a}" in result["reasons"]
+            for a, b in combinations(selected, 2))
+    if not valid:
+        raise ValueError(f"Unavailable selection: {result['blockers']}. "
+                         + " ".join(result["commands"]))
+    # Existing starter requests use the setup default. A custom default
+    # must come from the approved host binding before workers start.
+    return store.save(prior, binding, dict(intent=intent, selected=selected,
+                                          reservation=prior["generation"] + 1 if prior else 1,
+                                          default_branch=binding.get("default_branch", "main"),
+                                          owners={t: request for t in selected}))
+
+
+def _require_mutable(record, task):
+    pending = record["state"].get("pending") or {}
+    if pending.get("operation") in ("advance", "progress") and task in pending["selected"]:
+        raise ValueError(f"Reconcile integration and repair progress before changing {task}")
+
+
+def release(store, prior, task, *, inactive):
+    _require_mutable(prior, task)
+    if inactive is not True or task not in prior["state"]["owners"]:
+        raise ValueError("Verify that the current writer has stopped")
+    owners = dict(prior["state"]["owners"])
+    del owners[task]
+    return store.save(prior, prior["binding"], dict(prior["state"], owners=owners))
+
+
+def _git(root, *args):
+    # Temporary worktrees share configuration with the live checkout.
+    # Keep live writes on their normal hook path, including progress updates.
+    if args[0] in ("read-tree", "write-tree", "update-ref"):
+        command = ["git", "-C", root, *args]
+    else:
+        command = protected_git(root, *args)
+    return subprocess.check_output(command, text=True).strip()
+
+
+def _linked_root(path, primary, common):
+    """Identify a linked checkout by its own root and Git registration."""
+    root = Path(path)
+    marker = root / ".git"
+    if (root.resolve(strict=True) != root or (primary is not None and root.samefile(primary))
+            or marker.is_symlink() or not marker.is_file()):
+        raise ValueError(f"Expected a separate canonical worktree at {root}")
+    admin = Path(_git(root, "rev-parse", "--absolute-git-dir"))
+    repo = admin.parent.parent.stat()
+    if admin.parent.name != "worktrees" or [repo.st_dev, repo.st_ino] != common:
+        raise ValueError(f"Wrong repository for {root}")
+    backlink = (admin / "gitdir").read_text().rstrip("\n")
+    if (admin / backlink).resolve(strict=True) != marker:
+        raise ValueError(f"Check the Git worktree registration at {root}")
+    directory, registration = root.stat(), admin.stat()
+    return (directory.st_dev, directory.st_ino), (registration.st_dev, registration.st_ino)
+
+
+def _registration(path, common):
+    try:
+        directory, admin = _linked_root(path, None, common)
+        return [*directory, *admin]
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"Recheck worktree registration at {path}") from error
+
+
+def _registrations(checkout, roots):
+    return {path: _registration(path, identity)
+            for path, identity in zip((checkout["project"], checkout["code"]), roots)}
+
+
+def _check_registrations(checkout, actual):
+    if checkout.get("registrations") != actual:
+        raise ValueError("Recheck saved checkout registrations before use")
+
+
+def _worker_branch(store, record, task, checkout, claimed, *, verify=False):
+    state = record["state"]
+    if (not state.get("reservation") or task not in state["owners"]
+            or checkout["roots"] != record["roots"]):
+        raise ValueError("Verify the original task reservation before assigning a writer")
+    identities = []
+    paths = (checkout["project"], checkout["code"])
+    if (paths[0] == paths[1]) != (store.project == store.team):
+        raise ValueError("Worker layout differs from the reserved repository pair")
+    for path, primary, common in zip(paths, (store.project, store.team), record["roots"]):
+        if identities and paths[0] == paths[1]:
+            continue
+        root, registration = _linked_root(path, primary, common)
+        if root in claimed or registration in claimed:
+            raise ValueError(f"Worktree already assigned: {path}")
+        claimed.update((root, registration))
+        identities.append((str(path), root, registration))
+    if verify:
+        _check_registrations(checkout, {path: [*root, *admin] for path, root, admin in identities})
+    # A reassessment can move the approved revision without changing ownership.
+    return "feat/worker-" + digest([record["roots"], state["reservation"], state["intent"],
+                                    task, checkout["base"], identities])[:20]
+
+
+def _assign(store, record, *, verify, **changes):
+    """Validate the proposed owners while holding the current recovery record lock."""
+    import fcntl
+    state = dict(record["state"], **changes)
+    assignments = [(key, worker["checkout"]) for key, worker in state.get("workers", {}).items()
+                   if worker["stage"] != "integrated"]
+    assignments.extend(state.get("deferred", {}).items())
+    pending = state.get("pending") or {}
+    if pending.get("operation") == "launch":
+        assignments.append((pending["task"], pending["checkout"]))
+    claimed = set()
+    try:
+        with store.path.open("rb") as current:
+            fcntl.flock(current, fcntl.LOCK_EX)
+            if store.read() != record:
+                raise ValueError("Refresh task ownership before assignment")
+            for key, info in assignments:
+                # Check exclusivity across the batch, but only grant access to the requested tasks.
+                branch = _worker_branch(store, record, key, info, claimed, verify=key in verify)
+                if (info["branch"] != branch or _git(info["code"], "branch", "--show-current") != branch
+                        or info["project"] != info["code"] and _git(info["project"], "branch", "--show-current")):
+                    raise ValueError(f"Recheck the reserved branch and worktrees for {key}")
+            # The directory-locked compare-and-replace also excludes a concurrent
+            # direct reservation, stop or other write that replaced this inode.
+            return store.save(record, record["binding"], state)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError("Restore and verify the reserved worktrees before assignment") from error
+
+
+def prepare_checkout(store, record, task, project, team, parent):
+    """Create a fresh layout under an unused directory. Never adopt existing files."""
+    from pr_candidate import snapshot_roots, team_repo
+    project, team = (Path(root).resolve(strict=True) for root in (project, team))
+    parent = Path(parent)
+    binding = record["binding"]
+    state = record["state"]
+    if (store.read() != record or not state.get("reservation") or state["intent"]["direct"]
+            or state["owners"].get(task) != state["intent"]["request"]
+            or task in state.get("workers", {}) or task in state.get("deferred", {})
+            or (state.get("pending") or {}).get("task") == task
+            or Recovery(store.path.parent, project, team).identities != record["roots"]
+            or team_repo(project) != team or parent.resolve() != parent
+            or any(within(parent, root) for root in (project, team, store.path.parent))
+            or parent.exists() or parent.is_symlink()):
+        raise ValueError("Check the reservation, repository pair and unused destination")
+    base = binding["code_commit"]
+    if (_git(project, "rev-parse", "HEAD") != binding["project_commit"]
+            or _git(team, "rev-parse", "HEAD") != base
+            or _git(team, "branch", "--show-current") != binding["target"]):
+        raise ValueError("Source revision or branch changed")
+    project_copy, code = snapshot_roots((project, team), parent)
+    parent.mkdir(mode=0o700)
+    if project != team:
+        project_copy.parent.mkdir(parents=True, exist_ok=True)
+        _git(project, "worktree", "add", "-q", "--detach", project_copy, binding["project_commit"])
+    code.parent.mkdir(parents=True, exist_ok=True)
+    _git(team, "worktree", "add", "-q", "--detach", code, base)
+    checkout = dict(project=str(project_copy), code=str(code), base=base,
+                    roots=record["roots"], project_commit=binding["project_commit"])
+    branch = _worker_branch(store, record, task, checkout, set())
+    _git(code, "switch", "-q", "-c", branch)
+    return dict(checkout, branch=branch, registrations=_registrations(checkout, record['roots']))
+
+
+def verify_checkout(checkout, cwd, revision, protected):
+    """The host must confirm effective protections for these exact paths."""
+    from pr_candidate import team_repo
+    code, project = Path(checkout["code"]), Path(checkout["project"])
+    cwd = Path(cwd).resolve()
+    detail = f"Expected {code} with {project}, tested {cwd} at {revision}"
+    if protected is not True or cwd != code or code.resolve() != code or project.resolve() != project:
+        raise ValueError(detail)
+    if len(checkout["roots"]) != 2:
+        raise ValueError(detail)
+    try:
+        _check_registrations(checkout, _registrations(checkout, checkout["roots"]))
+    except ValueError as error:
+        raise ValueError(f"{detail}. {error}") from error
+    for path, identity in zip((project, code), checkout["roots"]):
+        if Path(_git(path, "rev-parse", "--show-toplevel")) != path:
+            raise ValueError(detail)
+        info = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
+        if [info.st_dev, info.st_ino] != identity:
+            raise ValueError(detail)
+    if _git(code, "branch", "--show-current") != checkout["branch"]:
+        raise ValueError(f"Worker branch changed. {detail}")
+    if _git(code, "rev-parse", "HEAD") != revision:
+        raise ValueError(f"Worker revision changed. {detail}")
+    if project != code and (_git(project, "branch", "--show-current")
+                            or _git(project, "rev-parse", "HEAD") != checkout["project_commit"]):
+        raise ValueError(f"Companion revision changed. {detail}")
+    if (team_repo(project) != code
+            or subprocess.run(["git", "-C", code, "merge-base", "--is-ancestor",
+                               checkout["base"], revision]).returncode):
+        raise ValueError(detail)
+
+
+def _save(store, record, **changes):
+    return store.save(record, record["binding"], dict(record["state"], **changes))
+
+
+def start_batch(store, project, binding, request, ids, capabilities, **analysis):
+    required = ("isolated", "communication", "ownership", "protected")
+    missing = [key for key in required if capabilities.get(key) is not True]
+    if missing:
+        fallback = discover(project, **dict(analysis, available=0))
+        raise ValueError(f"Missing {missing}. Sequential options: {fallback['commands']}")
+    return reserve(store, project, binding, request, ids, **analysis)
+
+
+def _paused(state, task):
+    # A named resume can release one reservation from a stopped batch.
+    if state.get("paused"):
+        return task in state["paused"]
+    return state.get("stopped", False)
+
+
+def _launch_destination(store, record, task):
+    """Walk completed progress back to the original reservation, never infer a new base."""
+    binding = record["binding"]
+    project, team = store.project, store.team
+    history = {item["progress_commit"]: item["combined"]
+               for item in record["state"].get("workers", {}).values()
+               if item["stage"] == "integrated"}
+    current = _git(project, "rev-parse", "HEAD")
+    code = _git(team, "rev-parse", "HEAD")
+    if history:
+        _destination_default(store, record, binding["target"])
+        if project != team and _git(project, "branch", "--show-current") != "main":
+            raise ValueError("Return to the approved companion branch")
+        for name in ("spec.md", "plan.md", "tasks.md"):
+            path = binding["feature"] + "/" + name
+            original = _git(project, "show", binding["project_commit"] + ":" + path)
+            actual = (project / path).read_text().strip()
+            if _approval_scope(name, original, [task]) != _approval_scope(name, actual, [task]):
+                raise ValueError("Recheck deferred task approvals")
+    while history:
+        step = history.pop(current, None)
+        if (not step or step["target"] != binding["target"]
+                or code != (current if project == team else step["revision"])
+                or _git(project, "rev-parse", current + "^") != step["project_commit"]):
+            raise ValueError("Recheck intervening progress before dispatch")
+        code = step["base"]
+        current = code if project == team else step["project_commit"]
+    if (_git(team, "branch", "--show-current") != binding["target"]
+            or code != binding["code_commit"] or current != binding["project_commit"]):
+        raise ValueError("Recheck changed inputs before retrying the launch")
+
+
+def _verify_launch_retry(store, record, task, checkout, protected, available):
+    binding = record["binding"]
+    if type(available) is not int or available < 1:
+        raise ValueError("Confirm a free worker slot before retrying")
+    code = checkout["code"]
+    verify_checkout(checkout, code, binding["code_commit"], protected)
+    _require_clean_pair(checkout)
+    _launch_destination(store, record, task)
+
+
+def stage_launch(store, record, task, checkout, protected, *, available=0):
+    state = record["state"]
+    if (_paused(state, task) or state.get("hold") not in (None, "Stopped work")
+            or state.get("pending") or state["owners"].get(task) != state["intent"]["request"]
+            or task in state.get("workers", {}) or state["intent"]["direct"]):
+        raise ValueError("Inspect current ownership and pending operations")
+    expected = record["binding"]["code_commit"]
+    if (checkout["roots"] != record["roots"] or checkout["base"] != expected
+            or checkout["project_commit"] != record["binding"]["project_commit"]):
+        raise ValueError("Wrong worker base or repository")
+    pending = dict(operation="launch", task=task, checkout=checkout)
+    deferred = dict(state.get("deferred", {}))
+    if task in deferred:
+        if checkout != deferred.pop(task):
+            raise ValueError("Return to the reserved launch checkout")
+        _verify_launch_retry(store, record, task, checkout, protected, available)
+        pending["attempt"] = record["generation"] + 1
+        return _assign(store, record, verify={task}, pending=pending, deferred=deferred)
+    verify_checkout(checkout, checkout["code"], expected, protected)
+    _require_clean_pair(checkout)
+    return _assign(store, record, verify={task}, pending=pending)
+
+
+def confirm_launch(store, record, task, worker, *, attempt=None):
+    state = record["state"]
+    pending = state.get("pending") or {}
+    if (pending.get("operation") != "launch" or pending["task"] != task
+            or pending.get("attempt") != attempt or store.read() != record
+            or state["owners"].get(task) != state["intent"]["request"]):
+        raise ValueError("No matching pending launch")
+    hold = state.get("hold")
+    launch_hold = f"Verify host ownership of {task}"
+    if not worker or worker in state["owners"].values():
+        return record if hold else _save(store, record, hold=launch_hold)
+    workers = dict(state.get("workers", {}))
+    workers[task] = dict(checkout=pending["checkout"], stage="running")
+    if _paused(state, task):
+        workers[task].update(stage="stopping", before_stop="running")
+    if hold == launch_hold:
+        hold = "Stopped work" if state.get("paused") else None
+    return _assign(store, record, verify={task}, workers=workers, pending=None, hold=hold,
+                 owners={**state["owners"], task: worker})
+
+
+def recover_launch(store, record, request, pending, *, outcome, worker=None, protected=False, available=0):
+    """Match the host's observation to the exact launch it inspected."""
+    state = record["state"]
+    if (store.read() != record or request != state["intent"]["request"]
+            or not pending or pending != state.get("pending") or pending.get("operation") != "launch"):
+        raise ValueError("Refresh the pending launch and confirm the host result again")
+    task = pending["task"]
+    if state["owners"].get(task) != request or task in state.get("workers", {}):
+        raise ValueError("Verify the original task reservation")
+    if outcome == "unknown":
+        return confirm_launch(store, record, task, None, attempt=pending.get("attempt"))
+
+    checkout = pending["checkout"]
+    binding = record["binding"]
+    code = checkout["code"]
+    if (checkout["roots"] != record["roots"] or checkout["base"] != binding["code_commit"]
+            or checkout["project_commit"] != binding["project_commit"]):
+        raise ValueError("Check the original launch roots and revisions")
+    if outcome == "existing":
+        # A worker can commit while the host reply is in flight.
+        verify_checkout(checkout, code, _git(code, "rev-parse", "HEAD"), protected)
+        return confirm_launch(store, record, task, worker, attempt=pending.get("attempt"))
+
+    if outcome != "absent" or worker is not None:
+        raise ValueError("Confirm non-launch before retrying this task")
+    hold = state.get("hold")
+    if hold == f"Verify host ownership of {task}":
+        hold = "Stopped work" if state.get("paused") else None
+    if _paused(state, task):
+        # The host confirmed absence. Keep the checkout for an explicit resume.
+        deferred = {**state.get("deferred", {}), task: checkout}
+        return _assign(store, record, verify=set(), pending=None, deferred=deferred, hold=hold)
+    if hold not in (None, "Stopped work"):
+        raise ValueError("Resolve the current hold before retrying this task")
+    _verify_launch_retry(store, record, task, checkout, protected, available)
+
+    # Only the caller that saves this new attempt may ask the host to start it.
+    retry = dict(pending, attempt=record["generation"] + 1)
+    return _assign(store, record, verify={task}, pending=retry, hold=hold)
+
+
+def _check_results(checks, revision):
+    if not checks or any(
+            not c.get("command") or c.get("revision") != revision or c.get("status") != 0
+            or type(c.get("count")) is not int or c["count"] < 1 for c in checks):
+        raise ValueError("Require passing, nonempty checks for the tested revision")
+
+
+def _update_worker(store, record, task, **fields):
+    workers = dict(record["state"]["workers"])
+    workers[task] = dict(workers[task], **fields)
+    return _save(store, record, workers=workers)
+
+
+def _test_history(code, worker, proof):
+    """Use Git's task history, never a worker-supplied revision expression."""
+    base, tip = worker["checkout"]["base"], proof["revision"]
+    if not all(isinstance(value, str) and re.fullmatch(HASH, value) for value in (base, tip)):
+        raise ValueError("Require full worker commit IDs")
+    commits = _git(code, "rev-list", base + ".." + tip).splitlines()
+    kind, test = proof.get("kind"), proof.get("test")
+    fixes = proof.get("fixes", [])
+    if not isinstance(fixes, list):
+        raise ValueError("Expected an ordered list of test fixes")
+    # Older records may only have the current proof or the proof before transfer.
+    for earlier in (worker.get("test_history", {}), worker.get("proof", {}),
+                    worker.get("previous_proof", {})):
+        if earlier.get("test") is not None and earlier["test"] != test:
+            raise ValueError("Keep the original test commit")
+        prior = earlier.get("fixes", [])
+        if fixes[:len(prior)] != prior:
+            raise ValueError("Keep the approved test corrections in order")
+    if kind in ("documentation", "setup", "verification"):
+        if test is not None or fixes:
+            raise ValueError("This task kind cannot supply test commits")
+        if kind == "verification" and tip != base:
+            raise ValueError("Verification must leave code unchanged")
+        return commits
+    if kind not in ("build", "tests-only"):
+        raise ValueError("Unknown task kind")
+    if kind == "build" and (not proof.get("sequence") or test == tip):
+        raise ValueError("Require the sequence and separate test and implementation commits")
+
+    # Membership excludes tags, abbreviations, options and commits outside
+    # this task. Check ancestry too, since a merge can join parallel histories.
+    previous = base
+    corrections = [fix.get("commit") if isinstance(fix, dict) else fix for fix in fixes]
+    for commit in [test, *corrections]:
+        if (commit not in commits or commit == previous or
+                subprocess.run(protected_git(code, "merge-base", "--is-ancestor", previous, commit)).returncode):
+            raise ValueError("Require full test commit IDs in task history order")
+        previous = commit
+    return commits
+
+
+def collect(store, record, task, owner, proof, *, approved):
+    """The main agent confirms the scope and effective controls before collection."""
+    _require_mutable(record, task)
+    state = record["state"]
+    worker = state["workers"][task]
+    if (approved is not True or state["owners"].get(task) != owner
+            or worker["stage"] != "running" or proof.get("task") != task
+            or not proof.get("decisions")):
+        raise ValueError("Confirm the current worker, task and approvals")
+    if worker.get("required_scope"):
+        if (proof.get("scope") != worker["required_scope"]
+                or proof.get("project_commit") != worker["approved_revision"]):
+            raise ValueError("Repeat checks against the reassessed scope and revision")
+    checkout = worker["checkout"]
+    revision = proof["revision"]
+    verify_checkout(checkout, proof["cwd"], revision, approved)
+    _check_results(proof.get("checks"), revision)
+    code = checkout["code"]
+    base = checkout["base"]
+    _require_clean_pair(checkout)
+    commits = _test_history(code, worker, proof)
+    changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
+    return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
+                          test_history=dict(test=proof.get("test"), fixes=proof.get("fixes", [])),
+                          changes=list(filter(None, changes)), commits=commits)
+
+
+def ask(store, record, tasks, question, scope):
+    workers = dict(record["state"]["workers"])
+    if not question or not scope or not tasks:
+        raise ValueError("Identify the decision and its affected scope")
+    for task in tasks:
+        _require_mutable(record, task)
+        worker = workers[task]
+        if worker["stage"] not in ("running", "ready") or scope in worker.get("answers", {}):
+            raise ValueError("Recheck the current task and previous decisions")
+        workers[task] = dict(worker, scope=scope, question=question, stage="waiting")
+    return _save(store, record, workers=workers)
+
+
+def reassess(store, record, tasks, previous, question, scope, *, project_commit, approved):
+    """Reopen a decision group only after the coordinator verifies all affected inputs."""
+    state = record["state"]
+    workers = dict(state["workers"])
+    affected = {key for key, item in workers.items()
+                if item.get("scope") == previous or previous in item.get("answers", {})}
+    if (approved is not True or not previous or not scope or not question or not affected
+            or set(tasks) != affected or len(tasks) != len(affected) or state.get("pending")
+            or store.read() != record or not any(workers[key]["stage"] in ("blocked", "reassess")
+                                                 for key in affected)):
+        raise ValueError("Verify the complete affected group and its new approval")
+    project, team = store.project, store.team
+    binding = record["binding"]
+    if any(workers[key]["stage"] == "reassess" for key in affected) and project_commit == binding["project_commit"]:
+        raise ValueError("Verify the revised project commit before reassessing")
+    if (Recovery(store.path.parent, project, team).identities != record["roots"]
+            or _git(project, "rev-parse", "HEAD") != project_commit
+            or _git(team, "branch", "--show-current") != binding["target"]
+            or (project != team and _git(project, "branch", "--show-current") != "main")):
+        raise ValueError("Recheck the approved repository pair and revision")
+    feature = binding["feature"]
+    current = (project / "CLAUDE.md").read_text().partition("## Current work\n")[2].partition("\n## ")[0]
+    if f"- Spec: {feature}" not in current.splitlines():
+        raise ValueError("Active feature changed")
+    approved_set = approved_tasks(project)
+    for name in ("spec.md", "plan.md", "tasks.md"):
+        path = feature + "/" + name
+        expected = _git(project, "show", project_commit + ":" + path)
+        actual = (project / path).read_text().strip()
+        if _approval_scope(name, expected, tasks) != _approval_scope(name, actual, tasks):
+            raise ValueError(f"Uncommitted approval inputs in {name}")
+
+    for key in tasks:
+        item = workers[key]
+        if (key not in approved_set or approved_set[key][0] or _paused(state, key)
+                or item["stage"] not in ("blocked", "reassess", "waiting", "running", "ready")
+                or item.get("scope") not in (None, previous) or scope in item.get("answers", {})
+                or scope == previous or not state["owners"].get(key)):
+            raise ValueError(f"Recheck scope and ownership of {key}")
+        checkout = dict(item["checkout"], project_commit=project_commit)
+        tip = _git(checkout["code"], "rev-parse", "HEAD")
+        verify_checkout(checkout, checkout["code"], tip, approved)
+        if project != team:
+            _require_clean(checkout["project"], "Companion")
+        if project == team and subprocess.run(
+                ["git", "-C", checkout["code"], "merge-base", "--is-ancestor", project_commit, tip]).returncode:
+            raise ValueError(f"Apply the approved revision to {key} before reassessment")
+        updated = dict(item, stage="waiting", question=question, scope=scope, checkout=checkout,
+                       required_scope=scope, approved_revision=project_commit, recheck=True)
+        if "proof" in updated:
+            updated["previous_proof"] = updated.pop("proof")
+        workers[key] = updated
+    revised = dict(binding, project_commit=project_commit)
+    if project == team:
+        revised["code_commit"] = project_commit
+    return store.save(record, revised, dict(state, workers=workers))
+
+
+def answer(store, record, choices):
+    if not isinstance(choices, dict) or not choices or store.read() != record:
+        raise ValueError("Clarify which pending questions the reply addresses")
+    original = record["state"]["workers"]
+    workers = dict(original)
+    for task, (scope, choice) in choices.items():
+        _require_mutable(record, task)
+        worker = workers[task]
+        prior = worker.get("answers", {})
+        if worker.get("required_scope"):
+            if scope not in (worker.get("scope"), worker["required_scope"]):
+                raise ValueError("Decision belongs to an earlier scope")
+            if worker.get("scope") == scope and _git(store.project, "rev-parse", "HEAD") != record["binding"]["project_commit"]:
+                raise ValueError("Recheck the changed project before applying this decision")
+        if choice and prior.get(scope) == choice:
+            continue
+        if not choice or worker.get("scope") != scope or worker["stage"] != "waiting":
+            raise ValueError("Missing or changed decision scope")
+        stage = {"decline": "blocked", "revise": "reassess"}.get(choice, "running")
+        workers[task] = dict(worker, answers={**prior, scope: choice}, stage=stage,
+                             scope=None, question=None)
+    return record if workers == original else _save(store, record, workers=workers)
+
+
+def _ordinary_index(path):
+    # S marks skip-worktree and lowercase tags mark assume-unchanged.
+    # Only ordinary cached files are safe for status checks and removal.
+    listing = subprocess.check_output(protected_git(path, "ls-files", "-v", "-z"))
+    entries = listing.split(b"\0")
+    return not entries.pop() and all(entry.startswith(b"H ") and len(entry) > 2 for entry in entries)
+
+
+def _require_clean(path, label, *, untracked="all", ignored=False):
+    """Read the checkout's own index without refreshing it or clearing flags."""
+    try:
+        if not _ordinary_index(path):
+            raise ValueError(f"{label} index may hide edits in {path}. Recheck the checkout.")
+        options = ["--ignored"] if ignored else []
+        if _git(path, "--no-optional-locks", "status", "--porcelain", *options,
+                "--untracked-files=" + untracked, "--ignore-submodules=none"):
+            raise ValueError(f"{label} edits in {path}. Recheck the checkout.")
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"Cannot inspect {label} at {path}. Recheck the checkout.") from error
+
+
+def _require_clean_pair(checkout):
+    _require_clean(checkout["code"], "Worker")
+    if checkout["project"] != checkout["code"]:
+        _require_clean(checkout["project"], "Companion")
+
+
+def _evidence_issue(worker):
+    """Check live inputs without refreshing either checkout's index."""
+    try:
+        info = worker["checkout"]
+        for key in ("code", "project"):
+            if not Path(info[key]).is_dir():
+                return f"Missing {key} checkout: {info[key]}"
+        proof = worker.get("proof")
+        if proof is None and worker["stage"] != "ready":
+            verify_checkout(info, info["code"], info["base"], True)
+            return None
+        verify_checkout(info, proof["cwd"], proof["revision"], True)
+        _check_results(proof["checks"], proof["revision"])
+        _test_history(info["code"], worker, proof)
+        _require_clean_pair(info)
+        return None
+    except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        return f"Cannot verify worker evidence: {error}"
+
+
+def status(store, eligible=()):
+    record = store.read()
+    if record is None:
+        return {"tasks": {}, "eligible": list(eligible)}
+    state, binding = record["state"], record["binding"]
+    tasks = {}
+    for task in state["selected"]:
+        worker = state.get("workers", {}).get(task, {})
+        info = worker.get("checkout")
+        proof = worker.get("proof", {})
+        stage = worker.get("stage", "reserved")
+        if _paused(state, task) and stage != "integrated":
+            pending = state.get("pending") or {}
+            if not worker:
+                stage = "stopping" if pending.get("task") == task else "stopped"
+            elif stage != "stopped":
+                stage = "stopping"
+        issue = _evidence_issue(worker) if stage != "integrated" and (info or proof or stage == "ready") else None
+        tasks[task] = dict(owner=state["owners"].get(task), stage=stage,
+                           question=worker.get("question"), stale=bool(issue),
+                           result=proof.get("checks"), blocker=issue or worker.get("blocker"),
+                           next_action="restore inputs and recheck the worker" if issue else {
+                               "waiting": "answer question", "ready": "verify integration",
+                               "blocked": "resolve blocker", "reassess": "recheck scope",
+                               "integrated": "check progress", "stopped": "resume",
+                               "stopping": "confirm inactivity"
+                           }.get(stage, "inspect worker"))
+    pending = state.get("pending") or {}
+    if pending.get("operation") in ("advance", "progress") and _verification_pending(record):
+        for key in pending["selected"]:
+            tasks[key]["blocker"] = tasks[key]["blocker"] or "Verification incomplete"
+            tasks[key]["next_action"] = ("preserve pending progress and inspect verification"
+                                         if pending["operation"] == "progress" else
+                                         "reconcile and repeat verification before saving progress")
+    return dict(tasks=tasks, eligible=list(eligible), mode=binding["mode"],
+                target=binding["target"], hold=state.get("hold"), pending=state.get("pending"))
+
+
+def focus(store, task=None):
+    record = store.read()
+    view = status(store)
+    if task is None:
+        return dict(view, focus=None)
+    if not record or task not in record["state"].get("workers", {}) or store.read() != record:
+        raise ValueError("Refresh status before focusing on this worker")
+    return dict(view, focus=task, detail=record["state"]["workers"][task])
+
+
+def transfer(store, record, task, owner, *, inactive):
+    _require_mutable(record, task)
+    state = record["state"]
+    worker = state["workers"][task]
+    if (_paused(state, task) or not owner or task not in state["owners"] or owner in state["owners"].values()
+            or worker["stage"] in ("integrated", "blocked", "reassess")
+            or worker.get("destination", owner) != owner):
+        raise ValueError("Check the current owner and pending transfer")
+    if inactive is not True:
+        waiting = dict(worker, stage="transferring", destination=owner, blocker="Confirm prior writer stopped")
+        return _assign(store, record, verify={task}, workers={**state["workers"], task: waiting})
+    updated = dict(worker, stage="manual" if owner == "developer" else "running",
+                   recheck=True, blocker=None)
+    if updated.get("question"):
+        updated["stage"] = "waiting"
+    updated.pop("destination", None)
+    if "proof" in updated:
+        updated["previous_proof"] = updated.pop("proof")
+    return _assign(store, record, verify={task}, workers={**state["workers"], task: updated},
+                 owners={**state["owners"], task: owner})
+
+
+def stop(store, record, task=None, *, inactive):
+    state = record["state"]
+    workers = dict(state.get("workers", {}))
+    stopped = set(state.get("paused", ()))
+    for key in state["selected"] if task is None else [task]:
+        if key not in state["selected"]:
+            raise ValueError("Task outside this batch")
+        item = workers.get(key)
+        if item and item["stage"] == "integrated":
+            continue
+        stopped.add(key)
+        if item:
+            workers[key] = dict(item, before_stop=item.get("before_stop", item["stage"]),
+                                stage="stopped" if key in inactive else "stopping")
+    return _save(store, record, workers=workers, paused=sorted(stopped),
+                 stopped=task is None or state.get("stopped", False),
+                 hold=state.get("hold") or "Stopped work")
+
+
+def resume(store, record, binding, owners, task=None, *, verified):
+    state = record["state"]
+    if (verified is not True or binding != record["binding"] or store.read() != record
+            or state.get("pending") or (task and task not in state["selected"])):
+        raise ValueError("Reconcile ownership, pending operations and current inputs first")
+    paused = set(state.get("paused", ()))
+    targets = paused if task is None else paused.intersection([task])
+    if not targets:
+        return record
+    workers = dict(state.get("workers", {}))
+    current = dict(state["owners"])
+    for key in targets:
+        if key in state.get("deferred", {}):
+            _launch_destination(store, record, key)
+        if key not in workers:
+            continue
+        item = dict(workers[key])
+        if item["stage"] != "stopped":
+            raise ValueError(f"Confirm inactivity of {key}")
+        info = item["checkout"]
+        root = Path(info["code"])
+        if not root.is_dir():
+            raise ValueError(f"Missing worktree for {key}: {root}")
+        revision = _git(root, "rev-parse", "HEAD")
+        verify_checkout(info, root, revision, verified)
+        stage = item.pop("before_stop")
+        if stage == "ready" and _evidence_issue(item):
+            raise ValueError(f"Stale proof for {key}. Recheck the worker result.")
+        if stage in ("running", "waiting"):
+            if not owners.get(key) or owners[key] in current.values():
+                raise ValueError(f"Confirm a fresh owner for {key}")
+            current[key] = owners[key]
+        workers[key] = dict(item, stage=stage)
+    remaining = paused - targets
+    hold = state.get("hold")
+    if not remaining and hold == "Stopped work":
+        hold = None
+    return _assign(store, record, verify=targets, workers=workers, owners=current, paused=sorted(remaining),
+                 stopped=bool(remaining and state.get("stopped")), hold=hold)
+
+
+def choose(record, ids=(), *, automatic=False, approved, requires=None, integrated=()):
+    """Read-only eligibility. The coordinator supplies current scope decisions."""
+    state, binding = record["state"], record["binding"]
+    ready, blockers = [], {}
+    done = set(integrated)
+    for task in state["selected"]:
+        worker = state.get("workers", {}).get(task, {})
+        stage = worker.get("stage", "reserved")
+        if stage == "integrated":
+            done.add(task)
+            continue
+        if _paused(state, task):
+            blockers[task] = "stopped"
+            continue
+        if stage != "ready":
+            blockers[task] = stage
+            continue
+        issue = _evidence_issue(worker)
+        if issue:
+            blockers[task] = issue
+        elif task not in approved:
+            blockers[task] = "approval required"
+        else:
+            ready.append(task)
+
+    def ordered(tasks):
+        result = []
+        remaining = list(tasks)
+        while remaining:
+            current = [t for t in remaining if t in ready
+                       and set((requires or {}).get(t, ())) <= done.union(result)]
+            if not current:
+                break
+            result.extend(current)
+            remaining = [t for t in remaining if t not in current]
+        return result
+
+    eligible = ordered(ready)
+    for task in ready:
+        if task not in eligible:
+            blockers[task] = "unmet prerequisites"
+    selected = []
+    if automatic:
+        if binding["mode"] == "auto" and not blockers and not state.get("hold") and not state.get("pending"):
+            selected = eligible
+    elif ids:
+        if len(set(ids)) != len(ids) or any(t not in state["selected"] for t in ids):
+            raise ValueError("Choose distinct tasks from this batch")
+        wanted = [t for t in ids if t not in done]
+        selected = ordered(wanted)
+        if len(selected) != len(wanted):
+            subset = selected or eligible
+            option = "/anchor parallel integrate " + " ".join(subset) if subset else "/anchor parallel status"
+            raise ValueError(f"Check prerequisites and blockers {blockers}. Try {option}")
+    return dict(target=binding["target"], ready=eligible, selected=selected, blockers=blockers)
+
+
+def _verify_combined(record, candidate):
+    if candidate["project"] == candidate["code"] and candidate["project_commit"] != candidate["revision"]:
+        raise ValueError("Recheck the standalone combined revision")
+    checkout = dict(candidate, roots=record["roots"], branch="")
+    verify_checkout(checkout, checkout["code"], checkout["revision"], True)
+    _require_clean_pair(checkout)
+
+
+def combine(record, project, team, parent, ids, check, *, approved, requires, integrated):
+    """Run a trusted check callback on the combined worktree. Leave the target alone."""
+    from pr_candidate import snapshot_roots, team_repo
+    project, team, parent = map(Path, (project, team, parent))
+    binding = record["binding"]
+    selected = choose(record, ids, approved=approved, requires=requires,
+                      integrated=integrated)["selected"]
+    if (not selected or parent.resolve() != parent or within(parent, project) or within(parent, team)
+            or team_repo(project) != team or _git(team, "branch", "--show-current") != binding["target"]):
+        raise ValueError("Check the selected tasks, roots and destination")
+    for root, identity in zip((project, team), record["roots"]):
+        info = Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
+        if [info.st_dev, info.st_ino] != identity:
+            raise ValueError("Different repository")
+    base = _git(team, "rev-parse", "HEAD")
+    project_base = _git(project, "rev-parse", "HEAD")
+    if subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor",
+                        binding["code_commit"], base]).returncode:
+        raise ValueError("Destination history changed")
+    pair, code = snapshot_roots((project, team), parent)
+    parent.mkdir(mode=0o700)
+    if project != team:
+        pair.parent.mkdir(parents=True, exist_ok=True)
+        _git(project, "worktree", "add", "-q", "--detach", pair, project_base)
+    code.parent.mkdir(parents=True, exist_ok=True)
+    _git(team, "worktree", "add", "-q", "--detach", code, base)
+    registrations = _registrations(dict(project=str(pair), code=str(code)), record["roots"])
+    for task in selected:
+        tip = record["state"]["workers"][task]["proof"]["revision"]
+        try:
+            _git(code, "merge", "--no-edit", "--ff", tip)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"Cannot combine {task}. Inspect {code}") from error
+    revision = _git(code, "rev-parse", "HEAD")
+    project_commit = project_base if project != team else revision
+    candidate = dict(base=base, revision=revision, project_commit=project_commit, registrations=registrations,
+                     selected=selected, code=str(code), project=str(pair),
+                     target=binding["target"], source=record["checksum"],
+                     live_roots=[str(project.resolve()), str(team.resolve())])
+    _verify_combined(record, candidate)
+    report = check(pair, code, revision, tuple(selected))
+    _check_results(report.get("checks"), revision)
+    if report.get("project_commit") != project_commit:
+        raise ValueError("Combined inputs changed or wrong project revision")
+    _verify_combined(record, candidate)
+    return dict(candidate, report=report)
+
+
+def _progress_files(original, current, selected, feature):
+    """Apply only the selected task sections. Accept exact replay after a partial save."""
+    tasks, plan, pointer = current
+    for key, worker in selected.items():
+        proof = worker["proof"]
+        pattern = rf"(?ms)^## {key}: ([^\n]+)\n.*?(?=^## |\Z)"
+        match = re.search(pattern, original[0])
+        active = re.search(pattern, tasks)
+        if not match or not active or "- Done: no" not in match[0].splitlines():
+            raise ValueError(f"Check original task {key}")
+        updated = re.sub(r"(?m)^- Done: no$", "- Done: yes", match[0])
+        test = proof.get("test")
+        if test:
+            recorded = re.findall(r"(?m)^- Test commit: (.*)$", updated)
+            if recorded and recorded not in (["none"], ["pending"], [test]):
+                raise ValueError(f"Keep the original test commit for {key}")
+            updated = re.sub(r"(?m)^- Test commit: (?:none|pending)$", "- Test commit: " + test, updated)
+            if "- Test commit:" not in updated:
+                updated = updated.replace("- Done: yes", f"- Test commit: {test}\n- Done: yes")
+        fixes = proof.get("fixes")
+        if fixes:
+            line = "- Test fixes: " + json.dumps(fixes, ensure_ascii=False)
+            recorded = re.findall(r"(?m)^- Test fixes: .*$", updated)
+            if recorded and recorded not in (["- Test fixes: none"], [line]):
+                raise ValueError(f"Keep the existing test corrections for {key}")
+            if recorded:
+                updated = updated.replace(recorded[0], line)
+            else:
+                updated = updated.replace("- Done: yes", line + "\n- Done: yes")
+        if active[0] not in (match[0], updated):
+            raise ValueError(f"Concurrent edit to {key}")
+        tasks = tasks[:active.start()] + updated + tasks[active.end():]
+        if not proof.get("sequence"):
+            continue
+        title = f"### {key}: {match[1]}"
+        sequence = proof["sequence"].strip()
+        if sequence.startswith("sequenceDiagram"):
+            sequence = "```mermaid\n" + sequence + "\n```"
+        diagram = f"{title}\n\nImplemented behavior\n\n{sequence}"
+        before, label, rest = plan.partition("## Task sequences\n")
+        if not label:
+            before, label = plan.rstrip() + "\n\n", "## Task sequences\n"
+        body, suffix, tail = rest.partition("\n## ")
+        section = rf"(?ms)^### {key}: .*?(?=^### |\Z)"
+        entry = re.search(section, body)
+        if entry:
+            prior = re.search(section, original[1].partition(label)[2].partition("\n## ")[0])
+            if entry[0].rstrip() != diagram and (not prior or prior[0] != entry[0]):
+                raise ValueError(f"Concurrent sequence edit to {key}")
+            body = body[:entry.start()] + diagram + "\n\n" + body[entry.end():]
+        else:
+            body = body.rstrip() + "\n\n" + diagram
+        plan = before + label + body.rstrip() + "\n" + suffix + tail
+
+    pending = [task for task, body in re.findall(
+        r"(?ms)^## (T\d+): (.*?)(?=^## |\Z)", tasks.partition("\n## Reviews")[0])
+        if "- Done: no" in body.splitlines()]
+    next_task = pending[0] if pending else "none"
+    command = f"build {next_task}" if pending else f"review {feature}"
+    prefix, marker, rest = pointer.partition("## Current work\n")
+    body, suffix, tail = rest.partition("\n## ")
+    for key in selected:
+        if f"- Task: {key}" in body.splitlines():
+            body = re.sub(rf"(?m)^- Task: {key}$", f"- Task: {next_task}", body)
+            body = re.sub(rf"(?m)^- Next: /anchor build {key}$", f"- Next: /anchor {command}", body)
+    return tasks, plan, prefix + marker + body + suffix + tail
+
+
+def _progress_commit(project, branch, head, paths, planned, message, store, record):
+    """Commit only generated bytes. Keep unrelated work and the normal index separate."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory) / "index"))
+        def stage(*args, data=None):
+            return subprocess.check_output(["git", "-C", project, *args], input=data, env=env)
+        stage("read-tree", head)
+        modes = {entry.split("\t")[1]: entry.split()[0] for entry in _progress_entries(project, head, paths)}
+        for path, text in zip(paths, planned):
+            blob = stage("hash-object", "-w", "--stdin", data=text.encode()).decode().strip()
+            stage("update-index", "--cacheinfo", modes[path], blob, path)
+        tree = stage("write-tree").decode().strip()
+        # commit-tree lets us supply the verified parent. Run the commit hooks
+        # explicitly against the generated index before publishing its tree.
+        note = Path(directory) / "message"
+        note.write_bytes(message.encode())
+        stage("hook", "run", "--ignore-missing", "pre-commit")
+        stage("hook", "run", "--ignore-missing", "prepare-commit-msg", "--", str(note), "message")
+        stage("hook", "run", "--ignore-missing", "commit-msg", "--", str(note))
+        if note.read_bytes().strip() != message.encode() or stage("write-tree").decode().strip() != tree:
+            raise ValueError("Commit hook changed progress evidence")
+        signing = _git(project, "config", "--bool", "--default=false", "commit.gpgSign")
+        flags = ["-S"] if signing == "true" else []
+        revision = stage("commit-tree", tree, "-p", head, *flags, "-F", str(note)).decode().strip()
+        if store.read() != record:
+            raise ValueError("Check ownership before committing progress")
+        _destination_default(store, record, record["binding"]["target"])
+        if _git(project, "symbolic-ref", "-q", "HEAD") != branch:
+            raise ValueError("Project branch changed before progress save")
+        try:
+            _git(project, "update-ref", "-m", "Record integrated task progress", branch, revision, head)
+        except subprocess.CalledProcessError as error:
+            raise ValueError("Progress update refused. Recheck the branch and pending work") from error
+        subprocess.run(["git", "-C", project, "hook", "run", "--ignore-missing", "post-commit"], env=env)
+        return revision
+
+
+def _progress_entries(project, revision, paths):
+    """Match Git's index format, including file mode and merge stage."""
+    return _git(project, "ls-tree", "-r", "--format=%(objectmode) %(objectname) 0%x09%(path)",
+                revision, "--", *paths).splitlines()
+
+
+def _progress_text(value, *, diagram=False):
+    """Reject ambiguous host paths rather than guessing how to redact required proof."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Supply nonempty text for permanent evidence")
+    text = value.replace("\n", " ") if diagram else value
+    if (not text.isprintable() or "\\" in text
+            or re.search(r"(?<![\w.-])/|//|\.\./|~/|%[0-9a-fA-F]{2}|\$[{(]?(?:HOME|TMPDIR|PWD)\b", text)
+            or re.search(r"(?<![\w.-])-{1,2}[A-Za-z][\w.-]*/", text)
+            or re.search(r"/(?:Users|home|private|tmp|var|Volumes)/", text)):
+        raise ValueError("Supply safe project-relative evidence before recording progress")
+    return value
+
+
+def _progress_checks(checks, revision, root):
+    _check_results(checks, revision)
+    result = []
+    for check in checks:
+        command = check["command"]
+        if not isinstance(command, str) or type(check["status"]) is not int:
+            raise ValueError("Supply a reproducible command and numeric status")
+        # Only a complete path prefix from this check's code checkout is portable.
+        prefix = r"(?<![\w./-])" + re.escape(str(root)) + r"(?=/|$|[\s'\"])"
+        command = re.sub(prefix, ".", command)
+        result.append(dict(command=_progress_text(command), revision=revision,
+                           count=check["count"], status=check["status"]))
+    return result
+
+
+def _progress_evidence(team, key, item, revision):
+    """Project private results into the fields used by both files and commit messages."""
+    proof = item["proof"]
+    commits = _test_history(team, item, proof)
+    tip = proof["revision"]
+    checkout = item["checkout"]
+    changes = _git(team, "diff", "--no-renames", "--name-only", "-z", checkout["base"], tip)
+    paths = list(filter(None, changes.split("\0")))
+    if (not re.fullmatch(r"T[1-9]\d*", key) or proof.get("task") != key
+            or commits != item["commits"] or paths != item["changes"]
+            or subprocess.run(protected_git(team, "merge-base", "--is-ancestor", tip, revision)).returncode):
+        raise ValueError("Recheck task identity, history and changed paths")
+    decisions = proof.get("decisions")
+    if not isinstance(decisions, list) or not decisions:
+        raise ValueError("Supply approved decision summaries")
+    public = dict(task=key, kind=proof["kind"], revision=tip, test=proof.get("test"),
+                  decisions=[_progress_text(value) for value in decisions],
+                  checks=_progress_checks(proof["checks"], tip, checkout["code"]))
+    if proof.get("sequence"):
+        public["sequence"] = _progress_text(proof["sequence"], diagram=True)
+    if proof.get("fixes"):
+        public["fixes"] = [
+            dict(commit=fix["commit"], reason=_progress_text(fix.get("reason")))
+            if isinstance(fix, dict) else fix for fix in proof["fixes"]]
+    # Only the exact list obtained from Git above is authoritative. A directory
+    # named home or tmp inside a tracked path is not a host path.
+    if any(not path.isprintable() or Path(path).is_absolute() or ".." in Path(path).parts
+           or "\\" in path for path in paths):
+        raise ValueError("Recheck tracked paths before recording progress")
+    return dict(changes=paths, commits=commits, proof=public)
+
+
+def _verification_attempt(record):
+    """Bind completion to the original candidate, including its source record checksum."""
+    state = record["state"]
+    pending = state["pending"]
+    # Stops and the advance-to-progress transition must preserve this identity.
+    inputs = {k: v for k, v in pending.items() if k not in ("operation", "verified_attempt")}
+    workers = state["workers"]
+    selected = [(state["owners"].get(key), workers[key]["checkout"], workers[key].get("proof"))
+                for key in pending["selected"]]
+    return digest([record["roots"], record["binding"], inputs, selected])
+
+
+def _verification_pending(record):
+    pending = record["state"]["pending"]
+    if not pending.get("base"):
+        return True
+    if pending["base"] != pending["revision"]:
+        return "verified_attempt" in pending
+    return not pending.get("verified_attempt") or pending["verified_attempt"] != _verification_attempt(record)
+
+
+def save_progress(store, record, project, team):
+    """Repair missing bookkeeping after a verified branch update."""
+    from pr_candidate import team_repo
+    state = record["state"]
+    pending = state.get("pending")
+    if store.read() != record:
+        raise ValueError("Refresh saved progress")
+    if not pending:
+        return record
+    feature = record["binding"]["feature"]
+    if (pending.get("operation") != "progress" or state.get("stopped")
+            or team_repo(project) != team or Recovery(store.path.parent, project, team).identities != record["roots"]
+            or _git(team, "branch", "--show-current") != record["binding"]["target"]
+            or project != team and _git(project, "branch", "--show-current") != "main"
+            or not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", feature)):
+        raise ValueError("Verify the pending progress, branches and roots")
+    if _verification_pending(record):
+        raise ValueError("Missing verification for this attempt. Preserve progress and recheck.")
+    _destination_default(store, record, pending["target"])
+    revision = pending["revision"]
+    if not isinstance(revision, str) or not re.fullmatch(HASH, revision):
+        raise ValueError("Recheck the integrated revision")
+    selected = {key: state["workers"][key] for key in pending["selected"]}
+    evidence = {key: _progress_evidence(team, key, item, revision) for key, item in selected.items()}
+    checks = _progress_checks(pending["report"]["checks"], revision, pending["code"])
+    message = ("Record integrated task progress\n\n" + json.dumps(
+        dict(revision=revision, tasks=evidence, checks=checks), sort_keys=True, ensure_ascii=False))
+    paths = (feature + "/tasks.md", feature + "/plan.md", "CLAUDE.md")
+    head = _git(project, "rev-parse", "HEAD")
+    saved = _git(project, "log", "-1", "--format=%B") == message
+    parent = _git(project, "rev-parse", "HEAD^") if saved else head
+    if ((parent if project == team else _git(team, "rev-parse", "HEAD")) != revision
+            or parent != pending["project_commit"]):
+        raise ValueError("Recheck project and team inputs before saving progress")
+
+    def contents(commit):
+        return tuple(subprocess.check_output(["git", "-C", project, "show",
+                                              commit + ":" + path]).decode() for path in paths)
+    original = contents(parent)
+    working = []
+    for path in paths:
+        location = project / path
+        if location.resolve() != location or not location.is_file():
+            raise ValueError("Unexpected progress path")
+        working.append(location.read_bytes().decode())
+    approved_tasks(project)
+    if f"- Spec: {feature}" not in working[2].partition("## Current work\n")[2].partition("\n## ")[0].splitlines():
+        raise ValueError("Active feature changed during progress save")
+    planned = _progress_files(original, original, evidence, feature)
+    updates = _progress_files(original, working, evidence, feature)
+    branch = "refs/heads/" + (record["binding"]["target"] if project == team else "main")
+    index = Path(_git(project, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+    lock = index.with_name("index.lock")
+    try:
+        stream = lock.open("xb")
+    except FileExistsError as error:
+        raise ValueError("Index busy. Keep progress pending and retry after the other writer") from error
+    try:
+        with stream:
+            stream.write(index.read_bytes())
+        # Work on the locked copy. Never replace individual entries in the live index.
+        env = dict(os.environ, GIT_INDEX_FILE=str(lock))
+        staged = subprocess.check_output(["git", "-C", project, "ls-files", "--stage", "--", *paths],
+                                         env=env, text=True).splitlines()
+        allowed = set(_progress_entries(project, parent, paths))
+        if saved:
+            if contents(head) != planned:
+                raise ValueError("Inconsistent progress commit")
+            allowed.update(_progress_entries(project, head, paths))
+        if len(staged) != len(paths) or not set(staged).issubset(allowed):
+            raise ValueError("Preserve staged progress edits. Reconcile the index before retrying")
+        _destination_default(store, record, pending["target"])
+        if not saved:
+            for path, prior, updated in zip(paths, working, updates):
+                if updated != prior:
+                    atomic_save(project / path, updated.encode(), prior.encode())
+            head = _progress_commit(project, branch, parent, paths, planned, message, store, record)
+        entries = _progress_entries(project, head, paths)
+        subprocess.check_output(["git", "-C", project, "update-index", "--index-info"],
+                                input="".join(line + "\n" for line in entries), text=True, env=env)
+        if (_git(project, "symbolic-ref", "-q", "HEAD") != branch
+                or _git(project, "rev-parse", "HEAD") != head or store.read() != record):
+            raise ValueError("Reconcile the progress commit and ownership before repairing the index")
+        os.replace(lock, index)
+    except BaseException:
+        lock.unlink(missing_ok=True)
+        raise
+    workers = dict(state["workers"])
+    owners = dict(state["owners"])
+    for key, item in selected.items():
+        workers[key] = dict(item, stage="integrated", integrated_revision=revision,
+                            progress_commit=head, combined=pending)
+        owners.pop(key, None)
+    return _save(store, record, workers=workers, owners=owners, pending=None)
+
+
+def _destination_default(store, record, target):
+    """Compare the actual team ref with the private reservation, including on retry."""
+    binding = record["binding"]
+    default = record["state"].get("default_branch")
+    if (not isinstance(default, str) or not default or default.startswith(("-", "refs/"))
+            or default != binding.get("default_branch", "main")
+            or target != binding["target"] or target in ("main", "master", default)
+            or _git(store.team, "symbolic-ref", "-q", "HEAD") != "refs/heads/" + target):
+        raise ValueError("Verify the reserved default and the live feature branch")
+    if store.project != store.team:
+        rules = _git(store.project, "show", binding["project_commit"] + ":docs/adopted-repo.md")
+        names = re.findall(r"(?m)^- Default branch:[ \t]*(.*)$", rules)
+        if names:
+            name = names[0].strip()
+            quoted = re.fullmatch(r"`([^`\s]+)`(?:\.(?:[ \t]+[^`]+)?)?", name)
+            if len(names) != 1 or (quoted[1] if quoted else name) != default:
+                raise ValueError("Recheck the approved team default branch")
+    return default
+
+
+def _guard_target(team, target, base, revision):
+    if (_git(team, "symbolic-ref", "-q", "HEAD") != "refs/heads/" + target
+            or _git(team, "rev-parse", "HEAD") != base):
+        raise ValueError("The destination moved")
+    gitdir = Path(_git(team, "rev-parse", "--absolute-git-dir"))
+    if any((gitdir / marker).exists() for marker in (
+            "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge",
+            "rebase-apply", "sequencer", "index.lock")):
+        raise ValueError("Finish the current Git operation first")
+    _require_clean(team, "Destination", untracked="no")
+    # Check every new path, including ignored entries and dangling symlinks.
+    paths = subprocess.check_output(["git", "-C", team, "diff", "-z", "--name-only",
+                                     "--no-renames", "--diff-filter=A", base, revision, "--"])
+    for name in paths.split(b"\0"):
+        if not name:
+            continue
+        path = Path(team)
+        for part in Path(os.fsdecode(name)).parts:
+            path /= part
+            if path.is_symlink() or path.exists() and not path.is_dir():
+                raise ValueError(f"Local path blocks integration: {path}")
+        if path.exists():
+            raise ValueError(f"Local directory blocks integration: {path}")
+
+
+@contextmanager
+def _prepared_ref(root, command, refusal):
+    """Keep Git's ref lock until the caller commits or leaves the block."""
+    with subprocess.Popen(["git", "-C", root, "update-ref", "--stdin"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as txn:
+        txn.stdin.write(f"start\n{command}\nprepare\n")
+        txn.stdin.flush()
+        if txn.stdout.readline() != "start: ok\n" or txn.stdout.readline() != "prepare: ok\n":
+            raise ValueError(refusal)
+        try:
+            yield txn
+        finally:
+            if txn.poll() is None:
+                txn.communicate("abort\n")
+
+
+def _approval_scope(name, text, selected):
+    """Exclude independent progress and task sequences from the approval check."""
+    header = text.partition("\n## ")[0]
+    approvals = re.findall(r"^Approval: (.*)$", header, re.M)
+    if approvals and (len(approvals) != 1 or not re.fullmatch(r"user|rule .+", approvals[0])):
+        raise ValueError(f"Recheck approval in {name}")
+    if name == "plan.md":
+        return text.partition("\n## Task sequences")[0].rstrip()
+    if name == "tasks.md":
+        sections = text.split("\n## ")[1:]
+        return [header] + [section.rstrip() for section in sections if section.partition(":")[0] in selected]
+    return text
+
+
+def _check_companion(store, record, candidate):
+    """Verify the live inputs after Git has prepared the team update."""
+    from pr_candidate import team_repo
+
+    project = store.project
+    tested = candidate["project_commit"]
+    if (_git(project, "branch", "--show-current") != "main"
+            or _git(project, "rev-parse", "HEAD") != tested or team_repo(project) != store.team
+            or Recovery(store.path.parent, project, store.team).identities != record["roots"]):
+        raise ValueError("Live companion branch, revision or repository pair changed")
+
+    feature = record["binding"]["feature"]
+    current = (project / "CLAUDE.md").read_text().partition("## Current work\n")[2].partition("\n## ")[0]
+    if f"- Spec: {feature}" not in current.splitlines():
+        raise ValueError("Active companion feature changed")
+    tasks = approved_tasks(project)
+    selected = candidate["selected"]
+    if not selected or any(task not in tasks or tasks[task][0] for task in selected):
+        raise ValueError("Recheck the current task selection")
+
+    # Compare actual files even when Git flags hide edits. Allow independent
+    # progress in other task sections and in the sequence history.
+    for name in ("spec.md", "plan.md", "tasks.md"):
+        path = feature + "/" + name
+        expected = _git(project, "show", tested + ":" + path)
+        actual = (project / path).read_text().strip()
+        if _approval_scope(name, actual, selected) != _approval_scope(name, expected, selected):
+            raise ValueError(f"Companion requirements or approvals changed in {path}")
+    if _git(project, "diff", "--cached", "--name-only", tested, "--", feature, "CLAUDE.md"):
+        raise ValueError("Recheck staged companion inputs before integration")
+
+
+def _fast_forward(team, target, base, revision, recheck):
+    """Have Git lock the expected ref before touching the checked-out tree."""
+    command = f"update refs/heads/{target} {revision} {base}"
+    with _prepared_ref(team, command, "Git refused the expected branch update") as txn:
+        _guard_target(team, target, base, revision)
+        recheck()
+        _git(team, "read-tree", "-m", "-u", base, revision)
+        result, _ = txn.communicate("commit\n")
+        if txn.returncode or result != "commit: ok\n":
+            raise ValueError("Check the actual branch, index and files before retrying")
+
+
+def advance(store, record, team, candidate, *, default, approved):
+    import fcntl
+    team = Path(team).resolve(strict=True)
+    if team != store.team or candidate.get("live_roots") != [str(store.project), str(team)]:
+        raise ValueError("Recombine and check the candidate in the original live roots")
+    target = candidate["target"]
+    base, revision = candidate["base"], candidate["revision"]
+    if (approved is not True or default != _destination_default(store, record, target)
+            or record["state"].get("pending") or candidate["source"] != record["checksum"]
+            or not all(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", x)
+                       for x in (base, revision, candidate["project_commit"]))):
+        raise ValueError("Verify destination, authorization and current selection")
+    if "verified_attempt" in candidate:
+        raise ValueError("Start a fresh attempt without prior completion evidence")
+    if candidate["report"].get("project_commit") != candidate["project_commit"]:
+        raise ValueError("Combined proof belongs to a different project revision")
+    _check_results(candidate["report"]["checks"], revision)
+    common = Path(_git(team, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
+    if ([common.st_dev, common.st_ino] != record["roots"][1]
+            or subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor", base, revision]).returncode):
+        raise ValueError("Recheck the combined candidate")
+    _verify_combined(record, candidate)
+    _guard_target(team, target, base, revision)
+    pending = _save(store, record, pending=dict(candidate, operation="advance"))
+    directory = os.open(store.path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if store.read() != pending:
+            raise ValueError("Stop or record change before integration")
+        _guard_target(team, target, base, revision)
+        guard = nullcontext()
+        if store.project != team:
+            guard = _prepared_ref(store.project, "verify refs/heads/main " + candidate["project_commit"],
+                                  "Cannot hold companion main at the tested revision. Recheck approvals")
+
+        def recheck():
+            if store.project != team:
+                _check_companion(store, record, candidate)
+            selected = candidate["selected"]
+            selection = choose(record, approved=set(selected))
+            if not selected or not set(selected).issubset(selection["ready"]):
+                raise ValueError(f"Recheck selected workers: {selection['blockers']}")
+            _verify_combined(record, candidate)
+            _guard_target(team, target, base, revision)
+            _destination_default(store, record, target)
+            if store.read() != pending:
+                raise ValueError("Refresh ownership before integration")
+
+        with guard:
+            if base == revision:
+                recheck()
+            else:
+                _fast_forward(team, target, base, revision, recheck)
+        if (_git(team, "rev-parse", "HEAD") != revision or
+                _git(team, "write-tree") != _git(team, "rev-parse", revision + "^{tree}")):
+            raise ValueError("Reconcile the branch and index before retrying")
+    finally:
+        os.close(directory)
+
+    if base == revision:
+        # Recovery.save acquires the same directory lock. Its compare-and-replace
+        # rejects a stop or competing recovery between the checks and this save.
+        verified = dict(pending["state"]["pending"], verified_attempt=_verification_attempt(pending))
+        return _save(store, pending, pending=verified)
+    return pending
+
+
+def reconcile(store, record, team, *, continuing=False):
+    """Report the actual outcome. Only an explicit continuation advances recovery."""
+    state = record["state"]
+    pending = state.get("pending") or {}
+    operation = pending.get("operation")
+    if operation not in ("advance", "progress") or store.read() != record:
+        raise ValueError("Refresh pending integration before proceeding")
+    common = Path(_git(team, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
+    if ([common.st_dev, common.st_ino] != record["roots"][1]
+            or _git(team, "branch", "--show-current") != pending["target"]):
+        raise ValueError("Return to the recorded destination")
+    _destination_default(store, record, pending["target"])
+    actual = _git(team, "rev-parse", "HEAD")
+    unverified = _verification_pending(record)
+    landed = actual == pending["revision"] and not unverified
+    if operation == "progress":
+        if unverified:
+            raise ValueError("Missing verification for this attempt. Preserve progress and recheck.")
+        # A standalone progress commit may already follow the integrated code.
+        landed = not subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor",
+                                     pending["revision"], actual]).returncode
+    if not landed and (operation == "progress" or actual != pending["base"]):
+        raise ValueError(f"Unexpected destination {actual}. Inspect before retrying.")
+    if operation == "advance":
+        _guard_target(team, pending["target"], actual, pending["revision"])
+    if continuing and (operation == "advance" or state.get("stopped") or state.get("paused")):
+        next_op = dict(pending, operation="progress") if landed else None
+        changes = {}
+        if landed:
+            remaining = sorted(set(state.get("paused", [])) - set(pending["selected"]))
+            changes.update(paused=remaining, stopped=False)
+            if not remaining and state.get("hold") == "Stopped work":
+                changes["hold"] = None
+        record = _save(store, record, pending=next_op, **changes)
+    done = [key for key in state["selected"] if state["workers"].get(key, {}).get("stage") == "integrated"
+            or landed and key in pending["selected"]]
+    return dict(record=record, revision=actual, landed=done,
+                remaining=[key for key in state["selected"] if key not in done])
+
+
+def _retire_checkout(root, path, revision, branch, *, registration=None):
+    """Remove a registered, unchanged worktree without forcing removal."""
+    path = Path(path)
+    if path.is_symlink() or path == root or path.resolve() != path:
+        return False
+    if not path.exists():
+        return True
+    if not (path / ".git").is_file() or (path / ".git").is_symlink():
+        return False
+    listing = _git(root, "worktree", "list", "--porcelain", "-z").split("\0")
+    if "worktree " + str(path) not in listing:
+        return False
+    try:
+        if (_git(path, "branch", "--show-current") != branch
+                or _git(path, "rev-parse", "HEAD") != revision):
+            return False
+        _require_clean(path, "Cleanup", ignored=True)
+        if registration is not None:
+            common, expected = registration
+            if not expected or _registration(path, common) != expected:
+                return False
+        _git(root, "worktree", "remove", str(path))
+        return True
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return False
+
+
+def complete(store, record, project, team, analysis):
+    state = record["state"]
+    if (store.read() != record or state.get("pending")
+            or Recovery(store.path.parent, project, team).identities != record["roots"]
+            or _git(team, "branch", "--show-current") != record["binding"]["target"]):
+        raise ValueError("Reconcile outstanding updates and verify the destination first")
+    integrated, retained = {}, []
+    cleaned = set(state.get("cleaned", []))
+    tasks = approved_tasks(project)
+    for task, worker in state.get("workers", {}).items():
+        if worker["stage"] != "integrated":
+            continue
+        revision = worker["integrated_revision"]
+        for root, commit in [(team, revision), (project, worker["progress_commit"])]:
+            if (not tasks[task][0] or subprocess.run(
+                    ["git", "-C", root, "merge-base", "--is-ancestor", commit, "HEAD"]).returncode):
+                raise ValueError(f"Missing integration or progress for {task}")
+        integrated[task] = dict(revision=revision, checks=worker["combined"]["report"]["checks"],
+                                progress=worker["progress_commit"])
+        info = worker["checkout"]
+        for pair, commit, branch in [(info, worker["proof"]["revision"], info["branch"]),
+                                     (worker["combined"], revision, "")]:
+            copies = [(team, pair["code"], commit, branch)]
+            if team != project:
+                copies.append((project, pair["project"], pair["project_commit"], ""))
+            for root, path, tip, name in copies:
+                if path in cleaned or path in retained:
+                    continue
+                import fcntl
+                directory = os.open(store.path.parent, os.O_RDONLY)
+                try:
+                    fcntl.flock(directory, fcntl.LOCK_EX)
+                    if store.read() != record:
+                        raise ValueError("Refresh ownership before cleanup")
+                    common = record["roots"][int(root == team)]
+                    expected = pair.get("registrations", {}).get(path)
+                    if _retire_checkout(root, path, tip, name, registration=(common, expected)):
+                        cleaned.add(path)
+                    else:
+                        retained.append(path)
+                finally:
+                    os.close(directory)
+    if cleaned != set(state.get("cleaned", [])):
+        record = _save(store, record, cleaned=sorted(cleaned))
+    remaining = [task for task in state["selected"] if task not in integrated]
+    options = discover(project, **dict(analysis, owners={**analysis["owners"], **state["owners"]}))
+    eligible = [task for task, (done, _) in tasks.items() if not done and task not in options["blockers"]]
+    commands = options["commands"]
+    if remaining:
+        ready = choose(record, approved=set(remaining), integrated=integrated,
+                       requires={t: analysis["assessments"].get(t, {}).get("requires", [])
+                                 for t in remaining})["ready"]
+        commands = ["/anchor parallel status"] + ["/anchor parallel integrate " + t for t in ready]
+    return dict(target=record["binding"]["target"], integrated=integrated, remaining=remaining,
+                retained=retained, eligible=eligible, commands=commands)
+
+
+def parse_request(request):
+    """Validate the entire action before calling a host or touching Git."""
+    words = request.split()
+    if not words or words[0] not in ("parallel", "build-parallel"):
+        raise ValueError("Expected parallel or build-parallel")
+    if len(words) == 1:
+        return "discover", [], False
+    operation, ids = words[1], words[2:]
+    manual = operation == "start" and "--manual-integration" in ids
+    if manual:
+        ids.remove("--manual-integration")
+    valid = {"status": (0,), "unfocus": (0,), "focus": (1,), "takeover": (1,),
+             "resume": (0, 1), "stop": (0, 1)}
+    if (operation not in ("start", "integrate") and len(ids) not in valid.get(operation, ())
+            or operation == "start" and len(ids) == 1 or len(ids) != len(set(ids))
+            or any(not re.fullmatch(r"T[1-9][0-9]*", task) for task in ids)):
+        raise ValueError("Invalid parallel request. See /anchor help parallel")
+    return operation, ids, manual

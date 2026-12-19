@@ -21,6 +21,7 @@ for f in \
   docs/workflow.md docs/permissions.md docs/lessons-learned.md \
   docs/decisions/0000-template.md docs/handoff.md docs/interviews.md \
   .githooks/pre-commit tests/README.md .claude/settings.json scripts/run-checks.sh \
+  scripts/anchor_parallel.py scripts/test_parallel.py \
   scripts/anchor_local.py scripts/anchor_worker.py scripts/anchor_git.py scripts/pr_candidate.py scripts/test_anchor_local.py scripts/test_pr_candidate.py scripts/merge_check.py \
   .claude/skills/anchor/SKILL.md .claude/skills/anchor/help.md \
   .claude/skills/anchor/diagrams.md .claude/skills/anchor/adopted-repo.md \
@@ -29,7 +30,7 @@ do
   [ -f "$f" ] || fail "missing file: $f"
 done
 # Each /anchor action has instructions, a line in the menu and detailed help.
-for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build \
+for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build build-parallel/parallel \
   test-feature/test spec-review/review security-review/security \
   diagnose/investigate feedback/triage-feedback explain/explain-me lesson-learned/log retro/debrief handoff/relay \
   open-pr/pr create-release/release upgrade/upgrade-starter help/-h
@@ -245,6 +246,8 @@ EOF
 /.claude/settings.json
 /.githooks/**
 /scripts/check-starter.sh
+/scripts/anchor_parallel.py
+/scripts/test_parallel.py
 /scripts/anchor_local.py
 /scripts/anchor_worker.py
 /scripts/anchor_git.py

@@ -58,6 +58,8 @@ jobs:
           PY
       - name: Test PR candidate verification
         run: python3 scripts/test_pr_candidate.py
+      - name: Test parallel task coordination
+        run: python3 scripts/test_parallel.py
       - name: Test the risk reporter
         run: python3 scripts/test_risk.py
       - name: Test the merge check

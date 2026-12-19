@@ -322,6 +322,36 @@ companion() {
 s|^@docs/handoff.md$|&\
 @docs/adopted-repo.md|'
 }
+# Render the same rules file that adoption supplies to the companion.
+render_known_failures() {
+  python3 -I - "$1" <<'PY'
+from pathlib import Path
+import sys
+
+rules = Path(".claude/skills/anchor/adopted-repo.md").read_text()
+failures = [f"- Test {n} fails on main" for n in range(1, int(sys.argv[1]) + 1)]
+answers = {
+    "CODE_REPO": "../team", "DEFAULT_BRANCH": "main", "BRANCH_NAMES": "feat/*",
+    "COMMIT_MESSAGES": "Imperative", "TEST_NAMES": "Behavior", "AI_POLICY": "Allowed",
+    "KNOWN_FAILURES": "\n".join(failures) or "None",
+}
+for key, value in answers.items():
+    rules = rules.replace("{{" + key + "}}", value)
+path = Path("docs/adopted-repo.md")
+path.write_text(rules)
+rendered = path.read_text()
+records = rendered.split("## Known failures\n")[1].split("\n## Rules")[0].strip().splitlines()
+assert records == (failures or ["None"])
+assert "@docs/adopted-repo.md" in Path("CLAUDE.md").read_text().splitlines()
+assert "pair each team worktree with its own companion copy" in rendered
+assert "Save progress once on companion main" in rendered
+PY
+}
+
+run_case "known failures from none to two" pass \
+  'companion && render_known_failures 0 && scripts/check-starter.sh && render_known_failures 2'
+run_case "known failures from one to three" pass \
+  'companion && render_known_failures 1 && scripts/check-starter.sh && render_known_failures 3'
 run_case "a finished companion, with the hook off" pass 'companion'
 run_case "the repo's path has a space" pass 'companion "../team repo"'
 run_case "CLAUDE.md doesn't load the rules" \

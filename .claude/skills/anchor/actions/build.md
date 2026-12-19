@@ -11,6 +11,14 @@ lint for the changed files. Run each command directly and report the cases and
 exit status. An empty selection cannot pass. For an unexplained failure, offer
 `/anchor diagnose <failed check and symptom>` with the observed result.
 
+## Parallel worker
+
+For a reserved parallel task follow the same build checks and approval
+stops. Return decisions, diagrams and proof to the main agent instead of
+editing shared progress, pointers or the handoff. Commit only authorized
+task files. Leave verification-only code unchanged. Do not start a review,
+publish or integrate. See [Collect results](parallel.md#collect-results).
+
 ## Start
 Before step 1, match any linked review finding and apply the
 [round 3 stop](chart.md#round-3-stop). Do this on every start and resume,
@@ -30,6 +38,14 @@ here without repeating the decision.
    approval order and that every criterion has a task. If it fails, stop and
    say why.
    Preserve earlier review entries, including finding details and decisions.
+   Before editing or resuming, check task ownership with the parallel helper.
+   Use the same private recovery directory and repository identities on
+   every worktree. For a direct build, call `reserve` with `direct=True`,
+   the one task ID, current approvals and assessment, and a unique request
+   ID. Reuse that ID only for the same confirmed writer and request. Hold
+   on uncertain ownership. A worker with a verified reservation keeps it.
+   Call `release` only after confirming the current writer stopped. Keep
+   these checks on both resume shortcuts.
 2. On either brief path, if the approved task only runs existing checks
    on unchanged code and adds no tests, follow "Verification only" below.
    Before either resume shortcut, read the actual tests, including any

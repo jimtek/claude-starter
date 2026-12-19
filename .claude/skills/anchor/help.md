@@ -100,6 +100,41 @@ change of approach before edits or a build referral. Anchor reuses that
 agreement on resume. Targeting an optional finding such as D1 or running
 only the check for an Unconfirmed finding skips this stop.
 
+## build-parallel / parallel
+Coordinate one batch of independent tasks from the active feature.
+Use one conversation in Claude Code or Codex. Run `/anchor parallel`
+to see compatible groups, blockers and next commands without starting work.
+
+    /anchor parallel
+    /anchor parallel start
+    /anchor parallel start T8 T3
+    /anchor parallel start --manual-integration
+    /anchor parallel start T8 T3 --manual-integration
+    /anchor parallel status
+    /anchor parallel focus T8
+    /anchor parallel unfocus
+    /anchor parallel takeover T8
+    /anchor parallel stop
+    /anchor parallel stop T8
+    /anchor parallel resume
+    /anchor parallel resume T8
+    /anchor parallel integrate
+    /anchor parallel integrate T8
+    /anchor parallel integrate T8 T3
+
+Start chooses up to three available workers by default. Tell Anchor your
+limit before starting. A named start runs all requested tasks or none.
+If isolation is unavailable, Anchor offers a single-task build.
+Workers have separate branches and worktrees. Decisions stay here.
+Status only reads. Focus directs questions. Takeover waits for the current
+writer to stop. Stop keeps edits. Resume checks saved work in this or a
+new conversation on the same host.
+
+Automatic integration waits for the entire batch and combined checks.
+Use the manual option to hold the results. Integrate alone shows choices.
+Name tasks to integrate selected ready results. Both paths check the same
+approvals and update only the local feature branch. No publication follows.
+
 ## build-feature / build
 Build one task. Run the required checks without starting a reviewer.
 If tasks remain, continue with the next build. After the last task,

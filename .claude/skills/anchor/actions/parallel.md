@@ -249,6 +249,8 @@ project or companion. Leave other edits, reviews and handoff notes alone.
 
 Use a list of approved, single-line decision summaries. Provide relative
 check commands, verified file names and safe test correction reasons.
+Check attached options as well as separate command arguments for private
+paths. Compare relative filenames with Git's exact list of changed paths.
 Only the exact code checkout prefix in a command can become a relative
 path. Keep raw logs and extra report fields in private recovery storage.
 Inspect the permanent fields for sensitive text, including diagrams and

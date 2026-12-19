@@ -1082,6 +1082,7 @@ def _progress_text(value, *, diagram=False):
     text = value.replace("\n", " ") if diagram else value
     if (not text.isprintable() or "\\" in text
             or re.search(r"(?<![\w.-])/|//|\.\./|~/|%[0-9a-fA-F]{2}|\$[{(]?(?:HOME|TMPDIR|PWD)\b", text)
+            or re.search(r"(?<![\w.-])-{1,2}[A-Za-z][\w.-]*/", text)
             or re.search(r"/(?:Users|home|private|tmp|var|Volumes)/", text)):
         raise ValueError("Supply safe project-relative evidence before recording progress")
     return value
@@ -1126,7 +1127,12 @@ def _progress_evidence(team, key, item, revision):
         public["fixes"] = [
             dict(commit=fix["commit"], reason=_progress_text(fix.get("reason")))
             if isinstance(fix, dict) else fix for fix in proof["fixes"]]
-    return dict(changes=[_progress_text(path) for path in paths], commits=commits, proof=public)
+    # Only the exact list obtained from Git above is authoritative. A directory
+    # named home or tmp inside a tracked path is not a host path.
+    if any(not path.isprintable() or Path(path).is_absolute() or ".." in Path(path).parts
+           or "\\" in path for path in paths):
+        raise ValueError("Recheck tracked paths before recording progress")
+    return dict(changes=paths, commits=commits, proof=public)
 
 
 def _verification_attempt(record):

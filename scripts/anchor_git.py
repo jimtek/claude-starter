@@ -47,6 +47,11 @@ def check_config(repo):
                 "unsupported hook directory")
 
 
+def protected_branch(name, default):
+    # Some file systems store Main and main as one ref.
+    return name.casefold() in {x.casefold() for x in ("main", "master", default)}
+
+
 def live_inputs(repo, roots, request, argv, *, private_review=False):
     for root in set(roots):
         check_config(root)
@@ -57,7 +62,7 @@ def live_inputs(repo, roots, request, argv, *, private_review=False):
         state = Path(read(repo, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD"
         require(not os.path.lexists(state), "unexpected merge in progress")
     if not (private_review and repo == roots[0] != roots[1] and branch == "main"):
-        require(branch not in ("main", "master", request["default"]), "protected default branch")
+        require(not protected_branch(branch, request["default"]), "protected default branch")
     if private_review:
         read(repo, "diff-index", "--cached", "--quiet", "HEAD", "--")
     actual = dict(repository=str(repo), argv=argv, branch=branch,

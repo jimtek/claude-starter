@@ -3504,5 +3504,65 @@ class DefaultRecordTests(IntegrationFixture):
         self.exercise("trunk", "trunk")
 
 
+class DeferredAdvanceTests(IntegrationFixture):
+    def exercise(self, paired, mode):
+        import anchor_parallel as a
+        self.binding["mode"] = mode
+        self.layout(paired)
+        ids = ["T3", "T2"] if paired else ["T3"]
+        r = self.reserve([*ids, "T8"])
+        for key in ids:
+            r = a.confirm_launch(self.store, self.stage(r, key), key, key)
+            r = a.collect(self.store, r, key, key, self.proof(r, key, key+".txt"), approved=True)
+        staged = self.stage(r, "T8")
+        r = a.stop(self.store, staged, "T8", inactive=set())
+        r = a.recover_launch(self.store, r, "first", staged["state"]["pending"],
+                             outcome="absent", protected=True)
+        info = r["state"]["deferred"]["T8"]
+        for key in ids:
+            c = self.candidate(r, [key], "combined"+key)
+            pending = a.advance(self.store, r, self.team, c, default="main", approved=True)
+            with self.assertRaises(ValueError):
+                a.resume(self.store, pending, self.binding, {}, "T8", verified=True)
+            progress = a.reconcile(self.store, pending, self.team, continuing=True)["record"]
+            r = a.save_progress(self.store, progress, self.repo, self.team)
+        heads = [git(root, "rev-parse", "HEAD") for root in (self.repo, self.team)]
+        r = a.resume(self.store, self.restart(), self.binding, {}, "T8", verified=True)
+        def launch():
+            return a.stage_launch(self.store, r, "T8", info, True, available=1)
+        git(self.team, "commit", "--allow-empty", "-qm", "Unrelated")
+        with self.assertRaises(ValueError):
+            launch()
+        git(self.team, "update-ref", "HEAD", heads[1], git(self.team, "rev-parse", "HEAD"))
+        with self.assertRaises(ValueError):
+            a.stage_launch(self.store, r, "T8", info, False, available=1)
+        self.assertEqual(self.restart(), r)
+        retry = launch()
+        with self.assertRaises(ValueError):
+            launch()
+        pending = retry["state"]["pending"]
+        active = a.recover_launch(self.store, self.restart(), "first", pending,
+                                  outcome="existing", worker="one", protected=True)
+        self.assertEqual(active["state"]["owners"], {"T8": "one"})
+        self.assertEqual([git(root, "rev-parse", "HEAD") for root in (self.repo, self.team)], heads)
+        ready = a.collect(self.store, active, "T8", "one", self.proof(active, "T8", "T8.txt"), approved=True)
+        combined = self.candidate(ready, ["T8"], "final")
+        self.assertEqual(combined["base"], heads[1])
+        for key in ids:
+            self.assertEqual((Path(combined["code"]) / (key+".txt")).read_text(), key)
+
+    def test_ac6_standalone(self):
+        self.exercise(False, "auto")
+
+    def test_ac7_paired(self):
+        self.exercise(True, "manual")
+
+    def test_ac7_standalone(self):
+        self.exercise(False, "manual")
+
+    def test_ac6_paired(self):
+        self.exercise(True, "auto")
+
+
 if __name__ == "__main__":
     unittest.main()

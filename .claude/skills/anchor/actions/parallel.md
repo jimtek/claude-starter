@@ -50,6 +50,13 @@ the same canonical private directory on each invocation. Default to
 `~/.local/state/anchor/parallel` outside the checkouts. Respect an existing
 host-approved location. Bind feature (full specs path), target (short
 branch name), mode, policy pin as policy, project_commit and code_commit.
+Set default_branch in the binding from the host-approved setup before
+reservation. Use the short team branch name. For existing starter calls
+that omit this field the setup default is main. Never infer a custom
+default from the candidate. On restart, check the saved default against
+the trusted setup again. If the authority is missing or changed, hold
+the batch. Protect main, master and the approved default in both modes.
+Keep companion progress on companion main.
 Check branch and policy identities against Git. Use the latest returned
 record for every operation. On stale data, read again before acting.
 

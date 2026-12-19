@@ -226,7 +226,10 @@ def reserve(store, project, binding, request, ids, *, direct=False, **analysis):
     if not valid:
         raise ValueError(f"Unavailable selection: {result['blockers']}. "
                          + " ".join(result["commands"]))
+    # Existing starter requests use the setup default. A custom default
+    # must come from the approved host binding before workers start.
     return store.save(prior, binding, dict(intent=intent, selected=selected,
+                                          default_branch=binding.get("default_branch", "main"),
                                           owners={t: request for t in selected}))
 
 
@@ -912,6 +915,7 @@ def _progress_commit(project, branch, head, paths, planned, message, store, reco
         revision = stage("commit-tree", tree, "-p", head, *flags, "-F", str(note)).decode().strip()
         if store.read() != record:
             raise ValueError("Check ownership before committing progress")
+        _destination_default(store, record, record["binding"]["target"])
         if _git(project, "symbolic-ref", "-q", "HEAD") != branch:
             raise ValueError("Project branch changed before progress save")
         try:
@@ -944,6 +948,7 @@ def save_progress(store, record, project, team):
             or project != team and _git(project, "branch", "--show-current") != "main"
             or not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", feature)):
         raise ValueError("Verify the pending progress, branches and roots")
+    _destination_default(store, record, pending["target"])
     revision = pending["revision"]
     selected = {key: state["workers"][key] for key in pending["selected"]}
     evidence = {}
@@ -1002,6 +1007,7 @@ def save_progress(store, record, project, team):
             allowed.update(_progress_entries(project, head, paths))
         if len(staged) != len(paths) or not set(staged).issubset(allowed):
             raise ValueError("Preserve staged progress edits. Reconcile the index before retrying")
+        _destination_default(store, record, pending["target"])
         if not saved:
             for path, prior, updated in zip(paths, working, updates):
                 if updated != prior:
@@ -1024,6 +1030,23 @@ def save_progress(store, record, project, team):
                             progress_commit=head, combined=pending)
         owners.pop(key, None)
     return _save(store, record, workers=workers, owners=owners, pending=None)
+
+
+def _destination_default(store, record, target):
+    """Compare the actual team ref with the private reservation, including on retry."""
+    binding = record["binding"]
+    default = record["state"].get("default_branch")
+    if (not isinstance(default, str) or not default or default.startswith(("-", "refs/"))
+            or default != binding.get("default_branch", "main")
+            or target != binding["target"] or target in ("main", "master", default)
+            or _git(store.team, "symbolic-ref", "-q", "HEAD") != "refs/heads/" + target):
+        raise ValueError("Verify the reserved default and the live feature branch")
+    if store.project != store.team:
+        rules = _git(store.project, "show", binding["project_commit"] + ":docs/adopted-repo.md")
+        names = re.findall(r"(?m)^- Default branch:[ \t]*(.*)$", rules)
+        if names and (len(names) != 1 or names[0].strip().strip("`") != default):
+            raise ValueError("Recheck the approved team default branch")
+    return default
 
 
 def _guard_target(team, target, base, revision):
@@ -1137,7 +1160,7 @@ def advance(store, record, team, candidate, *, default, approved):
         raise ValueError("Recombine and check the candidate in the original live roots")
     target = candidate["target"]
     base, revision = candidate["base"], candidate["revision"]
-    if (approved is not True or not default or target == default or target != record["binding"]["target"]
+    if (approved is not True or default != _destination_default(store, record, target)
             or record["state"].get("pending") or candidate["source"] != record["checksum"]
             or not all(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", x)
                        for x in (base, revision, candidate["project_commit"]))):
@@ -1167,6 +1190,7 @@ def advance(store, record, team, candidate, *, default, approved):
         def recheck():
             if store.project != team:
                 _check_companion(store, record, candidate)
+            _destination_default(store, record, target)
             if store.read() != pending:
                 raise ValueError("Refresh ownership before integration")
 
@@ -1194,6 +1218,7 @@ def reconcile(store, record, team, *, continuing=False):
     if ([common.st_dev, common.st_ino] != record["roots"][1]
             or _git(team, "branch", "--show-current") != pending["target"]):
         raise ValueError("Return to the recorded destination")
+    _destination_default(store, record, pending["target"])
     actual = _git(team, "rev-parse", "HEAD")
     landed = actual == pending["revision"]
     if operation == "progress":

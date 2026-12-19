@@ -3718,5 +3718,190 @@ class DestinationFlagTests(IntegrationFixture):
         self.exercise(True, "auto")
 
 
+class OlderRecordTests(IntegrationFixture):
+    """A record saved without registration identities proves no ownership."""
+
+    @staticmethod
+    def older(item):
+        return {key: value for key, value in item.items() if key != "registrations"}
+
+    def save_older(self, record, tasks):
+        import anchor_parallel as a
+        workers = dict(record["state"]["workers"])
+        for task in tasks:
+            workers[task] = {key: self.older(value) if key in ("checkout", "combined") else value
+                             for key, value in workers[task].items()}
+            self.assertNotIn("registrations", workers[task]["checkout"])
+        return a._save(self.store, record, workers=workers)
+
+    def observed(self):
+        roots = sorted({self.repo, self.team})
+        return (self.store.path.read_bytes(), [git(root, "show-ref") for root in roots],
+                [git(root, "worktree", "list", "--porcelain") for root in roots])
+
+    def refused(self, action, *args, **kwargs):
+        before = self.observed()
+        with self.assertRaises(ValueError):
+            action(*args, **kwargs)
+        self.assertEqual(self.observed(), before)
+
+    def cleanup(self, paired):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        self.binding["mode"] = "manual" if paired else "auto"
+        r = self.ready_tasks(paired, ["T3", "T8"])
+        c = self.candidate(r, ["T3", "T8"], "combined")
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        current = self.save_landed(c)
+        paths = {c["code"]}
+        for task in ("T3", "T8"):
+            checkout = current["state"]["workers"][task]["checkout"]
+            paths.add(checkout["code"])
+            if paired:
+                paths.update((checkout["project"], c["project"]))
+        self.assertEqual(len(paths), 6 if paired else 3)
+        removals = []
+        real = a._git
+        def spy(root, *args):
+            if args[:2] == ("worktree", "remove"):
+                removals.append(args[2])
+            return real(root, *args)
+        def finish():
+            with patch.object(a, "_git", spy):
+                return a.complete(self.store, self.restart(), self.repo, self.team, self.analysis)
+
+        old = self.save_older(current, ["T3", "T8"])
+        before = self.observed(), {path: (git(path, "branch", "--show-current"),
+                                          git(path, "rev-parse", "HEAD")) for path in paths}
+        self.assertCountEqual(finish()["retained"], paths)
+        self.assertEqual(removals, [])
+        self.assertEqual((self.observed(), {path: (git(path, "branch", "--show-current"),
+                                                   git(path, "rev-parse", "HEAD")) for path in paths}), before)
+        self.assertFalse(self.store.read()["state"].get("cleaned"))
+
+        a._save(self.store, old, workers=current["state"]["workers"])
+        self.assertFalse(finish()["retained"])
+        self.assertCountEqual(removals, paths)
+        self.assertFalse(any(Path(path).exists() for path in paths))
+        self.assertCountEqual(self.store.read()["state"]["cleaned"], paths)
+        self.assertFalse(finish()["retained"])
+        self.assertEqual(len(removals), len(paths))
+
+    def test_ac6_standalone_cleanup_retains_worker_and_combined_checkouts(self):
+        self.cleanup(False)
+
+    def test_ac7_paired_cleanup_retains_worker_and_combined_checkouts(self):
+        self.cleanup(True)
+
+    def ready(self, paired):
+        import anchor_parallel as a
+        self.binding["mode"] = "manual" if paired else "auto"
+        r = self.save_older(self.ready_tasks(paired, ["T3", "T8"]), ["T8"])
+        before = self.observed()
+        view = a.status(self.store)["tasks"]
+        self.assertEqual(a.focus(self.store, "T8")["tasks"], view)
+        self.assertTrue(view["T8"]["stale"])
+        self.assertIn("recheck", view["T8"]["next_action"])
+        self.assertFalse(view["T3"]["stale"])
+        picker = a.choose(r, approved={"T3", "T8"})
+        self.assertEqual(picker["ready"], ["T3"])
+        self.assertEqual(picker["blockers"]["T8"], view["T8"]["blocker"])
+        self.assertEqual(self.observed(), before)
+        self.refused(self.candidate, r, ["T8"], "older")
+        self.assertFalse((self.root / "older").exists())
+
+    def test_ac6_standalone_ready_record_is_stale_and_not_selectable(self):
+        self.ready(False)
+
+    def test_ac7_paired_ready_record_is_stale_and_not_selectable(self):
+        self.ready(True)
+
+    def resume(self, paired):
+        import anchor_parallel as a
+        self.binding["mode"] = "manual" if paired else "auto"
+        valid = self.ready_tasks(paired, ["T3", "T8"])
+        r = self.save_older(valid, ["T8"])
+        stopped = a.stop(self.store, r, "T8", inactive={"T8"})
+        self.refused(a.resume, self.store, stopped, self.binding, {}, "T8", verified=True)
+        workers = dict(stopped["state"]["workers"])
+        workers["T8"] = dict(workers["T8"], checkout=valid["state"]["workers"]["T8"]["checkout"])
+        restored = a._save(self.store, stopped, workers=workers)
+        resumed = a.resume(self.store, restored, self.binding, {}, "T8", verified=True)
+        self.assertEqual(resumed["state"]["workers"]["T8"]["stage"], "ready")
+
+    def test_ac6_standalone_resume_holds_the_older_record(self):
+        self.resume(False)
+
+    def test_ac7_paired_resume_holds_the_older_record(self):
+        self.resume(True)
+
+    def collection(self, paired):
+        import anchor_parallel as a
+        self.layout(paired)
+        r = self.reserve(["T3", "T8"])
+        for task in ("T3", "T8"):
+            r = a.confirm_launch(self.store, self.stage(r, task), task, "host-" + task)
+        valid = r["state"]["workers"]["T8"]["checkout"]
+        r = self.save_older(r, ["T8"])
+        view = a.status(self.store)["tasks"]
+        self.assertTrue(view["T8"]["stale"])
+        self.assertFalse(view["T3"]["stale"])
+        proof = self.proof(r, "T8", "T8.txt")
+        self.refused(a.collect, self.store, r, "T8", "host-T8", proof, approved=True)
+        r = a.collect(self.store, r, "T3", "host-T3", self.proof(r, "T3", "T3.txt"), approved=True)
+        workers = dict(r["state"]["workers"])
+        workers["T8"] = dict(workers["T8"], checkout=valid)
+        r = a.collect(self.store, a._save(self.store, r, workers=workers), "T8", "host-T8", proof, approved=True)
+        self.assertEqual(r["state"]["workers"]["T8"]["stage"], "ready")
+
+    def test_ac6_standalone_collection_refuses_the_older_record(self):
+        self.collection(False)
+
+    def test_ac7_paired_collection_refuses_the_older_record(self):
+        self.collection(True)
+
+    def launch_retry(self, paired):
+        import anchor_parallel as a
+        self.layout(paired)
+        r = self.reserve(["T3", "T8"])
+        info = a.prepare_checkout(self.store, r, "T3", self.repo, self.team, self.root / "T3")
+        self.refused(a.stage_launch, self.store, r, "T3", self.older(info), True, available=1)
+        staged = a.stage_launch(self.store, r, "T3", info, True, available=1)
+        pending = staged["state"]["pending"]
+        old = a._save(self.store, staged, pending=dict(pending, checkout=self.older(info)))
+        for outcome, worker in (("absent", None), ("existing", "host-T3")):
+            self.refused(a.recover_launch, self.store, old, "first", old["state"]["pending"],
+                         outcome=outcome, worker=worker, protected=True, available=1)
+        self.assertNotIn("T3", self.store.read()["state"].get("workers", {}))
+        restored = a._save(self.store, old, pending=pending)
+        retry = a.recover_launch(self.store, restored, "first", pending,
+                                 outcome="absent", protected=True, available=1)
+        self.assertEqual(retry["state"]["pending"]["checkout"], info)
+
+    def test_ac6_standalone_launch_and_retry_refuse_the_older_record(self):
+        self.launch_retry(False)
+
+    def test_ac7_paired_launch_and_retry_refuse_the_older_record(self):
+        self.launch_retry(True)
+
+    def combined(self, paired):
+        import anchor_parallel as a
+        self.binding["mode"] = "manual" if paired else "auto"
+        r = self.ready_tasks(paired, ["T3", "T8"])
+        c = self.candidate(r, ["T3"], "combined")
+        tip = git(self.team, "rev-parse", "HEAD")
+        self.refused(a.advance, self.store, r, self.team, self.older(c), default="main", approved=True)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), tip)
+        self.assertEqual(self.store.read(), r)
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        self.save_landed(c)
+
+    def test_ac6_standalone_advance_refuses_the_older_combined_record(self):
+        self.combined(False)
+
+    def test_ac7_paired_advance_refuses_the_older_combined_record(self):
+        self.combined(True)
+
+
 if __name__ == "__main__":
     unittest.main()

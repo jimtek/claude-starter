@@ -146,7 +146,9 @@ For build and tests-only results, supply test as the full first test
 commit ID after the worker base. A build needs a later implementation
 commit. A tests-only result may end at its test commit. Supply fixes in
 order as full commit IDs or records with commit and reason. Keep the
-original test ID on a retry. For documentation, setup and verification
+original test ID after questions, reassessment, transfer and restart.
+Append only authorized corrections with their reasons. Never substitute
+a later test or drop a prior correction. For documentation, setup and verification
 omit test or use null and provide no fixes. Recheck history before
 reuse and progress. Hold a result if the recorded history disagrees.
 

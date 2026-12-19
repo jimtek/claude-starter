@@ -573,11 +573,16 @@ def _test_history(code, worker, proof):
     commits = _git(code, "rev-list", base + ".." + tip).splitlines()
     kind, test = proof.get("kind"), proof.get("test")
     fixes = proof.get("fixes", [])
-    first = worker.get("previous_proof", {}).get("test")
-    if first is not None and test != first:
-        raise ValueError("Keep the original test commit")
     if not isinstance(fixes, list):
         raise ValueError("Expected an ordered list of test fixes")
+    # Older records may only have the current proof or the proof before transfer.
+    for earlier in (worker.get("test_history", {}), worker.get("proof", {}),
+                    worker.get("previous_proof", {})):
+        if earlier.get("test") is not None and earlier["test"] != test:
+            raise ValueError("Keep the original test commit")
+        prior = earlier.get("fixes", [])
+        if fixes[:len(prior)] != prior:
+            raise ValueError("Keep the approved test corrections in order")
     if kind in ("documentation", "setup", "verification"):
         if test is not None or fixes:
             raise ValueError("This task kind cannot supply test commits")
@@ -624,6 +629,7 @@ def collect(store, record, task, owner, proof, *, approved):
     commits = _test_history(code, worker, proof)
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
+                          test_history=dict(test=proof.get("test"), fixes=proof.get("fixes", [])),
                           changes=list(filter(None, changes)), commits=commits)
 
 
@@ -1034,7 +1040,13 @@ def _progress_files(original, current, selected, feature):
         fixes = proof.get("fixes")
         if fixes:
             line = "- Test fixes: " + json.dumps(fixes, ensure_ascii=False)
-            updated = updated.replace("- Test fixes: none", line)
+            recorded = re.findall(r"(?m)^- Test fixes: .*$", updated)
+            if recorded and recorded not in (["- Test fixes: none"], [line]):
+                raise ValueError(f"Keep the existing test corrections for {key}")
+            if recorded:
+                updated = updated.replace(recorded[0], line)
+            else:
+                updated = updated.replace("- Done: yes", line + "\n- Done: yes")
         if active[0] not in (match[0], updated):
             raise ValueError(f"Concurrent edit to {key}")
         tasks = tasks[:active.start()] + updated + tasks[active.end():]

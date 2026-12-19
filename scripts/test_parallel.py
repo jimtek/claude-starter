@@ -4187,5 +4187,92 @@ class AssignmentIdentityTests(CheckoutStateFixture):
         self.exercise(True, "return")
 
 
+class CheckoutRefusalTests(CheckoutStateFixture):
+    """Replay the older fixtures with all linked indexes and files under observation."""
+    older = staticmethod(OlderRecordTests.older)
+    save_older = OlderRecordTests.save_older
+    observed = CheckoutStateFixture.snapshot_roots
+
+    def refused(self, action, *args, **kwargs):
+        self.unchanged(lambda: action(*args, **kwargs), "registration")
+
+    def selection(self, paired):
+        import anchor_parallel as a
+        self.binding["mode"] = "manual" if paired else "auto"
+        valid = self.ready_tasks(paired, ["T3", "T8"])
+        old = self.save_older(valid, ["T8"])
+        before = self.snapshot_roots()
+        view = a.status(self.store)["tasks"]
+        self.assertEqual(a.focus(self.store, "T8")["tasks"], view)
+        self.assertTrue(view["T8"]["stale"])
+        self.assertEqual(a.choose(old, approved={"T3", "T8"})["ready"], ["T3"])
+        self.assertEqual(self.snapshot_roots(), before)
+        self.refused(a.choose, old, ["T8"], approved={"T8"})
+        checks = []
+
+        def check(project, code, revision, selected):
+            self.assertEqual(git(code, "rev-parse", "HEAD"), revision)
+            self.assertEqual((code / "T8.txt").read_text(), "T8")
+            checks.append((selected, revision))
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="read T8.txt", revision=revision, count=1, status=0)])
+
+        def combine(record):
+            return a.combine(record, self.repo, self.team, self.root / "retry", ["T8"], check,
+                             approved={"T8"}, requires={}, integrated=())
+
+        self.refused(combine, old)
+        self.assertEqual(checks, [])
+        self.assertFalse((self.root / "retry").exists())
+        restored = a._save(self.store, old, workers=valid["state"]["workers"])
+        self.assertFalse(a.status(self.store)["tasks"]["T8"]["stale"])
+        self.assertFalse(a.focus(self.store, "T8")["tasks"]["T8"]["stale"])
+        self.assertEqual(a.choose(restored, ["T8"], approved={"T8"})["selected"], ["T8"])
+        result = combine(restored)
+        self.assertEqual(checks, [(("T8",), result["revision"])])
+
+    def test_ac6_standalone_launch_retry(self):
+        OlderRecordTests.launch_retry(self, False)
+
+    def test_ac7_paired_launch_retry(self):
+        OlderRecordTests.launch_retry(self, True)
+
+    def test_ac6_standalone_collection(self):
+        OlderRecordTests.collection(self, False)
+
+    def test_ac7_paired_collection(self):
+        OlderRecordTests.collection(self, True)
+
+    def test_ac6_standalone_reassessment(self):
+        OlderRecordTests.reassessment(self, False)
+
+    def test_ac7_paired_reassessment(self):
+        OlderRecordTests.reassessment(self, True)
+
+    def test_ac6_standalone_resume(self):
+        OlderRecordTests.resume(self, False)
+
+    def test_ac7_paired_resume(self):
+        OlderRecordTests.resume(self, True)
+
+    def test_ac6_standalone_running_resume(self):
+        OlderRecordTests.running_resume(self, False)
+
+    def test_ac7_paired_running_resume(self):
+        OlderRecordTests.running_resume(self, True)
+
+    def test_ac6_standalone_selection(self):
+        self.selection(False)
+
+    def test_ac7_paired_selection(self):
+        self.selection(True)
+
+    def test_ac6_standalone_combined(self):
+        OlderRecordTests.combined(self, False)
+
+    def test_ac7_paired_combined(self):
+        OlderRecordTests.combined(self, True)
+
+
 if __name__ == "__main__":
     unittest.main()

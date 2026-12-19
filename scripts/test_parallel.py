@@ -3622,5 +3622,46 @@ class PendingOwnershipTests(WorkflowFixture):
         self.exercise(True, ["T8"], False)
 
 
+class FirstTestContinuityTests(IntegrationFixture):
+    def exercise(self, paired):
+        import anchor_parallel as a
+        self.binding["mode"] = "manual" if paired else "auto"
+        r = self.ready_tasks(paired, ["T3", "T8"])
+        first = r["state"]["workers"]["T3"]["proof"]["test"]
+        r = a.ask(self.store, r, ["T3"], "Approve extra check?", "extra")
+        r = a.answer(self.store, self.restart(), {"T3": ("extra", "approve")})
+        root = Path(r["state"]["workers"]["T3"]["checkout"]["code"])
+        (root / "test_T3").write_text("new check")
+        git(root, "commit", "-qam", "Correct test")
+        fix = git(root, "rev-parse", "HEAD")
+        (root / "other").write_text("follow up")
+        git(root, "add", "other")
+        git(root, "commit", "-qm", "Apply follow up")
+        proof = dict(self.proof(r, "T3"), kind="build", test=fix)
+        with self.assertRaises(ValueError):
+            a.collect(self.store, r, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(self.restart(), r)
+        corrected = dict(proof, test=first, fixes=[dict(commit=fix, reason="Extra check")])
+        ready = a.collect(self.store, r, "T3", "host-T3", corrected, approved=True)
+        moved = a.transfer(self.store, ready, "T3", "next", inactive=True)
+        for wrong in (proof, dict(corrected, fixes=[])):
+            with self.assertRaises(ValueError):
+                a.collect(self.store, moved, "T3", "next", wrong, approved=True)
+        r = a.collect(self.store, self.restart(), "T3", "next", corrected, approved=True)
+        c = self.candidate(r, ["T3"], "combined")
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        self.save_landed(c)
+        tasks = (self.repo / self.feature / "tasks.md").read_text()
+        self.assertIn("- Test commit: " + first, tasks)
+        self.assertIn(fix, tasks.split("- Test fixes: ")[1].splitlines()[0])
+        self.assertEqual(git(self.team, "show", first + ":test_T3"), "test")
+
+    def test_ac6_question_then_transfer(self):
+        self.exercise(False)
+
+    def test_ac7_companion_question_then_transfer(self):
+        self.exercise(True)
+
+
 if __name__ == "__main__":
     unittest.main()

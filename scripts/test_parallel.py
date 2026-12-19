@@ -3737,6 +3737,8 @@ class OlderRecordTests(IntegrationFixture):
     def observed(self):
         roots = sorted({self.repo, self.team})
         return (self.store.path.read_bytes(), [git(root, "show-ref") for root in roots],
+                [((root / ".git/index").read_bytes(),
+                  git(root, "--no-optional-locks", "status", "--porcelain")) for root in roots],
                 [git(root, "worktree", "list", "--porcelain") for root in roots])
 
     def refused(self, action, *args, **kwargs):
@@ -3775,6 +3777,7 @@ class OlderRecordTests(IntegrationFixture):
                                           git(path, "rev-parse", "HEAD")) for path in paths}
         self.assertCountEqual(finish()["retained"], paths)
         self.assertEqual(removals, [])
+        self.assertTrue(all(Path(path).is_dir() for path in paths))
         self.assertEqual((self.observed(), {path: (git(path, "branch", "--show-current"),
                                                    git(path, "rev-parse", "HEAD")) for path in paths}), before)
         self.assertFalse(self.store.read()["state"].get("cleaned"))
@@ -3877,6 +3880,9 @@ class OlderRecordTests(IntegrationFixture):
         retry = a.recover_launch(self.store, restored, "first", pending,
                                  outcome="absent", protected=True, available=1)
         self.assertEqual(retry["state"]["pending"]["checkout"], info)
+        active = a.recover_launch(self.store, retry, "first", retry["state"]["pending"],
+                                  outcome="existing", worker="host-T3", protected=True)
+        self.assertEqual(active["state"]["owners"]["T3"], "host-T3")
 
     def test_ac6_standalone_launch_and_retry_refuse_the_older_record(self):
         self.launch_retry(False)

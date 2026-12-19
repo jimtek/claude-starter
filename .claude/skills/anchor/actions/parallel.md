@@ -294,13 +294,21 @@ same record. Verify that the returned record has a pending progress
 operation. Pass that returned record to save_progress with the original
 roots. Confirm the saved progress before cleanup.
 
+When the base and tested revision match, the branch tip cannot prove
+completion. Only advance records verified_attempt after the guarded
+checks finish. Require that evidence for this selection and attempt
+during reconciliation and progress repair. Never supply it on a retry.
+
 After a stop or lost reply, call reconcile with the latest saved record.
 Show the actual revision, landed tasks and remaining work. During a stop
 make no further changes. On authorized continuation use continuing=True.
-For an unchanged destination recheck the selection and inputs before a
-fresh attempt. For a landed update finish only missing progress. If the
-checkout disagrees with the ref or index, preserve it and inspect the
-differences with the developer. Never reset, repeat a merge or infer success.
+For unverified advance intent, keep the tasks pending. On authorized
+continuation clear the intent, recheck the inputs and run a fresh attempt.
+If an older progress record lacks matching proof for an unchanged tip,
+preserve it and stop for inspection. For a verified result finish only
+missing progress. If the checkout disagrees with the ref or index,
+preserve it and inspect the differences with the developer. Never reset,
+repeat a merge or infer success.
 
 
 ## Finish

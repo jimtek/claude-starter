@@ -667,6 +667,13 @@ def status(store, eligible=()):
                                "integrated": "check progress", "stopped": "resume",
                                "stopping": "confirm inactivity"
                            }.get(stage, "inspect worker"))
+    pending = state.get("pending") or {}
+    if pending.get("operation") in ("advance", "progress") and _verification_pending(record):
+        for key in pending["selected"]:
+            tasks[key]["blocker"] = tasks[key]["blocker"] or "Verification incomplete"
+            tasks[key]["next_action"] = ("preserve pending progress and inspect verification"
+                                         if pending["operation"] == "progress" else
+                                         "reconcile and repeat verification before saving progress")
     return dict(tasks=tasks, eligible=list(eligible), mode=binding["mode"],
                 target=binding["target"], hold=state.get("hold"), pending=state.get("pending"))
 
@@ -1032,6 +1039,27 @@ def _progress_evidence(team, key, item, revision):
     return dict(changes=[_progress_text(path) for path in paths], commits=commits, proof=public)
 
 
+def _verification_attempt(record):
+    """Bind completion to the original candidate, including its source record checksum."""
+    state = record["state"]
+    pending = state["pending"]
+    # Stops and the advance-to-progress transition must preserve this identity.
+    inputs = {k: v for k, v in pending.items() if k not in ("operation", "verified_attempt")}
+    workers = state["workers"]
+    selected = [(state["owners"].get(key), workers[key]["checkout"], workers[key].get("proof"))
+                for key in pending["selected"]]
+    return digest([record["roots"], record["binding"], inputs, selected])
+
+
+def _verification_pending(record):
+    pending = record["state"]["pending"]
+    if not pending.get("base"):
+        return True
+    if pending["base"] != pending["revision"]:
+        return "verified_attempt" in pending
+    return not pending.get("verified_attempt") or pending["verified_attempt"] != _verification_attempt(record)
+
+
 def save_progress(store, record, project, team):
     """Repair missing bookkeeping after a verified branch update."""
     from pr_candidate import team_repo
@@ -1048,6 +1076,8 @@ def save_progress(store, record, project, team):
             or project != team and _git(project, "branch", "--show-current") != "main"
             or not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", feature)):
         raise ValueError("Verify the pending progress, branches and roots")
+    if _verification_pending(record):
+        raise ValueError("Missing verification for this attempt. Preserve progress and recheck.")
     _destination_default(store, record, pending["target"])
     revision = pending["revision"]
     if not isinstance(revision, str) or not re.fullmatch(HASH, revision):
@@ -1254,6 +1284,8 @@ def advance(store, record, team, candidate, *, default, approved):
             or not all(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", x)
                        for x in (base, revision, candidate["project_commit"]))):
         raise ValueError("Verify destination, authorization and current selection")
+    if "verified_attempt" in candidate:
+        raise ValueError("Start a fresh attempt without prior completion evidence")
     if candidate["report"].get("project_commit") != candidate["project_commit"]:
         raise ValueError("Combined proof belongs to a different project revision")
     _check_results(candidate["report"]["checks"], revision)
@@ -1296,9 +1328,15 @@ def advance(store, record, team, candidate, *, default, approved):
         if (_git(team, "rev-parse", "HEAD") != revision or
                 _git(team, "write-tree") != _git(team, "rev-parse", revision + "^{tree}")):
             raise ValueError("Reconcile the branch and index before retrying")
-        return pending
     finally:
         os.close(directory)
+
+    if base == revision:
+        # Recovery.save acquires the same directory lock. Its compare-and-replace
+        # rejects a stop or competing recovery between the checks and this save.
+        verified = dict(pending["state"]["pending"], verified_attempt=_verification_attempt(pending))
+        return _save(store, pending, pending=verified)
+    return pending
 
 
 def reconcile(store, record, team, *, continuing=False):
@@ -1314,8 +1352,11 @@ def reconcile(store, record, team, *, continuing=False):
         raise ValueError("Return to the recorded destination")
     _destination_default(store, record, pending["target"])
     actual = _git(team, "rev-parse", "HEAD")
-    landed = actual == pending["revision"]
+    unverified = _verification_pending(record)
+    landed = actual == pending["revision"] and not unverified
     if operation == "progress":
+        if unverified:
+            raise ValueError("Missing verification for this attempt. Preserve progress and recheck.")
         # A standalone progress commit may already follow the integrated code.
         landed = not subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor",
                                      pending["revision"], actual]).returncode

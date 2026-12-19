@@ -4274,5 +4274,131 @@ class CheckoutRefusalTests(CheckoutStateFixture):
         OlderRecordTests.combined(self, True)
 
 
+class ProgressRepairRaceTests(WorkflowFixture):
+    prepare = VerificationRecoveryTests.prepare
+    candidate = VerificationRecoveryTests.candidate
+    advance = VerificationRecoveryTests.advance
+
+    def exercise(self, paired, mode, kind):
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import patch
+        import anchor_parallel as a
+
+        selected = ["T3", "T8"] if kind == "mixed" else ["T8"]
+        record = self.prepare(paired, mode, mixed=kind != "unchanged")
+        workers = record["state"]["workers"]
+        base = git(self.team, "rev-parse", "HEAD")
+        for key, worker in workers.items():
+            tip = git(worker["checkout"]["code"], "rev-parse", "HEAD")
+            self.assertEqual(tip, worker["proof"]["revision"])
+            self.assertEqual(tip == base, key == "T3" or kind == "unchanged")
+        combined = self.candidate(record, selected, "combined")
+        self.advance(record, combined)
+        landed = git(self.team, "rev-parse", "HEAD")
+        self.assertEqual(landed, combined["revision"])
+        self.assertEqual(landed == base, kind == "unchanged")
+        pending = a.reconcile(self.store, self.restart(), self.team, continuing=True)["record"]
+        self.assertEqual(pending["state"]["pending"]["operation"], "progress")
+        index = Path(git(self.repo, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+        prior = index.read_bytes()
+        replace = os.replace
+        repairing, proceed = Event(), Event()
+
+        def interrupt(src, dst):
+            if Path(dst) == index:
+                raise OSError("lost progress reply")
+            return replace(src, dst)
+
+        with patch("os.replace", interrupt), self.assertRaisesRegex(OSError, "lost progress reply"):
+            a.save_progress(self.store, pending, self.repo, self.team)
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD^"), combined["project_commit"])
+        self.assertEqual(self.restart(), pending)
+        self.assertEqual(index.read_bytes(), prior)
+        self.assertTrue(git(self.repo, "diff", "--cached", "--name-only"))
+
+        def pause(src, dst):
+            if Path(dst) == index:
+                repairing.set()
+                self.assertTrue(proceed.wait(30))
+            return replace(src, dst)
+
+        with patch("os.replace", pause), ThreadPoolExecutor(1) as pool:
+            repair = pool.submit(a.save_progress, self.store, pending, self.repo, self.team)
+            try:
+                self.assertTrue(repairing.wait(30))
+                observer = a.Recovery(self.home, self.repo, self.team)
+                for key in selected:
+                    current = observer.read()
+                    with self.assertRaisesRegex(ValueError, "repair progress"):
+                        a.transfer(observer, current, key, "developer", inactive=True)
+                    self.assertEqual(observer.read(), pending)
+                self.assertFalse(repair.done())
+                self.assertEqual(index.read_bytes(), prior)
+            finally:
+                proceed.set()
+            saved = repair.result()
+
+        self.assertEqual(a.save_progress(self.store, self.restart(), self.repo, self.team), saved)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), landed if paired else head)
+        self.assertFalse(git(self.repo, "--no-optional-locks", "status", "--porcelain"))
+        self.assertIsNone(saved["state"]["pending"])
+        message = json.loads(git(self.repo, "log", "-1", "--format=%B").split("\n\n", 1)[1])
+        self.assertEqual(message["revision"], landed)
+        self.assertCountEqual(message["tasks"], selected)
+        tasks = (self.repo / self.binding["feature"] / "tasks.md").read_text()
+        for key in selected:
+            item = saved["state"]["workers"][key]
+            self.assertEqual(item["stage"], "integrated")
+            self.assertEqual(item["proof"], workers[key]["proof"])
+            self.assertEqual(message["tasks"][key]["proof"]["revision"], item["proof"]["revision"])
+            self.assertEqual(message["tasks"][key]["proof"]["decisions"], item["proof"]["decisions"])
+            self.assertEqual(tasks.split("## " + key + ":")[1].split("## ")[0].count("- Done: yes"), 1)
+            with self.assertRaises(ValueError):
+                a.transfer(self.store, saved, key, "developer", inactive=True)
+        if "T3" not in selected:
+            moved = a.transfer(self.store, saved, "T3", "developer", inactive=True)
+            self.assertEqual(moved["state"]["owners"], {"T3": "developer"})
+
+    def test_ac6_standalone_unchanged(self):
+        self.exercise(False, "auto", "unchanged")
+
+    def test_ac6_paired_unchanged(self):
+        self.exercise(True, "auto", "unchanged")
+
+    def test_ac7_standalone_unchanged(self):
+        self.exercise(False, "manual", "unchanged")
+
+    def test_ac7_paired_unchanged(self):
+        self.exercise(True, "manual", "unchanged")
+
+    def test_ac6_standalone_mixed(self):
+        self.exercise(False, "auto", "mixed")
+
+    def test_ac6_paired_mixed(self):
+        self.exercise(True, "auto", "mixed")
+
+    def test_ac7_standalone_mixed(self):
+        self.exercise(False, "manual", "mixed")
+
+    def test_ac7_paired_mixed(self):
+        self.exercise(True, "manual", "mixed")
+
+    def test_ac6_standalone_changed(self):
+        self.exercise(False, "auto", "changed")
+
+    def test_ac6_paired_changed(self):
+        self.exercise(True, "auto", "changed")
+
+    def test_ac7_standalone_changed(self):
+        self.exercise(False, "manual", "changed")
+
+    def test_ac7_paired_changed(self):
+        self.exercise(True, "manual", "changed")
+
+
 if __name__ == "__main__":
     unittest.main()

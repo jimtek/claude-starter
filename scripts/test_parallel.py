@@ -1774,6 +1774,108 @@ class ProgressTests(CandidateFixture):
         self.assertEqual(self.store.read(), record)
 
 
+class TestHistoryTests(WorkflowFixture):
+    prepared = ProgressTests.prepared
+    ready = ReadyFixture.ready
+    combine = CandidateFixture.combine
+    passing_checks = CandidateFixture.passing_checks
+
+    def start_worker(self, companion):
+        from anchor_parallel import confirm_launch
+        self.layout(companion)
+        return confirm_launch(self.store, self.stage(self.reserve(), "T3"), "T3", "writer")
+
+    def submit(self, record, proof):
+        from anchor_parallel import collect
+        return collect(self.store, record, "T3", "writer", proof, approved=True)
+
+    def test_tests_only_requires_a_real_task_commit_and_accepts_the_tip(self):
+        record = self.start_worker(True)
+        root = Path(record["state"]["workers"]["T3"]["checkout"]["code"])
+        (root / "test_feature").write_text("test")
+        git(root, "add", "test_feature")
+        git(root, "commit", "-qm", "Test feature")
+        proof = dict(self.proof(record, "T3"), kind="tests-only")
+        tip = proof["revision"]
+        unrelated = git(root, "commit-tree", "HEAD^{tree}", "-m", "Unrelated")
+        for value in (None, "", tip[:12], "HEAD", "--all", tip + "\n", "0" * len(tip),
+                      git(root, "rev-parse", "HEAD^{tree}"), unrelated, self.binding["code_commit"]):
+            with self.assertRaises(ValueError):
+                self.submit(record, dict(proof, test=value))
+            self.assertEqual(self.store.read(), record)
+        self.submit(record, dict(proof, test=tip))
+        self.assertEqual(self.restart()["state"]["workers"]["T3"]["proof"]["test"], tip)
+
+    def test_tasks_without_test_history_reject_test_fields(self):
+        record = self.start_worker(False)
+        proof = self.proof(record, "T3")
+        for kind in ("documentation", "setup", "verification"):
+            for fields in (dict(test=proof["revision"]), dict(fixes=[proof["revision"]])):
+                with self.assertRaises(ValueError):
+                    self.submit(record, dict(proof, kind=kind, **fields))
+                self.assertEqual(self.store.read(), record)
+        self.submit(record, proof)
+
+    def test_corrections_must_follow_the_first_test_and_survive_restart(self):
+        from anchor_parallel import choose, status, transfer
+        record = self.start_worker(False)
+        proof = self.proof(record, "T3", "change")
+        root = Path(proof["cwd"])
+        for fixes in (["HEAD"], [proof["test"]], [self.binding["code_commit"]],
+                      [{"commit": "--all", "reason": "bad"}], "bad"):
+            with self.assertRaises(ValueError):
+                self.submit(record, dict(proof, fixes=fixes))
+            self.assertEqual(self.store.read(), record)
+        (root / "test_T3").write_text("corrected test")
+        git(root, "commit", "-qam", "Correct test")
+        fix = git(root, "rev-parse", "HEAD")
+        current = dict(self.proof(record, "T3"), kind="build", test=proof["test"],
+                       fixes=[dict(commit=fix, reason="Correct the fixture")])
+        self.submit(record, current)
+        ready = self.restart()
+        self.assertEqual(choose(ready, approved={"T3"})["ready"], ["T3"])
+        changed = transfer(self.store, ready, "T3", "new", inactive=True)
+        with self.assertRaises(ValueError):
+            from anchor_parallel import collect
+            collect(self.store, changed, "T3", "new", dict(current, test=proof["revision"]),
+                    approved=True)
+        self.assertEqual(status(self.store)["tasks"]["T3"]["stage"], "running")
+
+    def test_saved_proof_is_checked_again_before_selection(self):
+        from anchor_parallel import choose, status
+        record = self.ready_tasks(True, ["T3", "T8"])
+        state = json.loads(json.dumps(record["state"]))
+        state["workers"]["T3"]["proof"]["test"] = "HEAD"
+        self.store.save(record, record["binding"], state)
+        stale = self.restart()
+        self.assertTrue(status(self.store)["tasks"]["T3"]["stale"])
+        self.assertEqual(choose(stale, approved={"T3", "T8"})["ready"], ["T8"])
+        self.assertEqual(self.store.read(), stale)
+
+    def test_progress_refuses_stale_test_references_before_git_or_file_writes(self):
+        from anchor_parallel import save_progress
+        from unittest.mock import patch
+        self.binding["mode"] = "manual"
+        record = self.prepared(companion=True)
+        before = self.tasks.read_bytes(), self.plan.read_bytes(), git(self.project, "rev-parse", "HEAD")
+        state = json.loads(json.dumps(record["state"]))
+        state["workers"]["T3"]["proof"]["test"] = "HEAD"
+        stale = self.store.save(record, record["binding"], state)
+        with patch("subprocess.run", wraps=subprocess.run) as commands:
+            with self.assertRaises(ValueError):
+                save_progress(self.store, stale, self.project, self.repo)
+            for call in commands.call_args_list:
+                if "merge-base" in call.args[0]:
+                    self.assertNotIn("HEAD", call.args[0])
+        self.assertEqual(self.store.read(), stale)
+        self.assertEqual(before, (self.tasks.read_bytes(), self.plan.read_bytes(),
+                                  git(self.project, "rev-parse", "HEAD")))
+        restored = self.store.save(stale, record["binding"], record["state"])
+        saved = save_progress(self.store, restored, self.project, self.repo)
+        self.assertEqual(save_progress(self.store, saved, self.project, self.repo), saved)
+        self.assertIn(record["state"]["workers"]["T3"]["proof"]["test"], self.tasks.read_text())
+
+
 class ProgressRaceTests(CandidateFixture):
     prepared = ProgressTests.prepared
 

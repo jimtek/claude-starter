@@ -3564,5 +3564,63 @@ class DeferredAdvanceTests(IntegrationFixture):
         self.exercise(True, "auto")
 
 
+class PendingOwnershipTests(WorkflowFixture):
+    prepare = VerificationRecoveryTests.prepare
+    candidate = VerificationRecoveryTests.candidate
+    advance = VerificationRecoveryTests.advance
+
+    def exercise(self, paired, ids, changed):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        r = self.prepare(paired, "manual" if paired else "auto", mixed=changed)
+        candidate = self.candidate(r, ids, "combined")
+        self.advance(r, candidate)
+        def held(saved):
+            for task in ids:
+                for inactive in (True, False):
+                    with self.assertRaises(ValueError):
+                        a.transfer(self.store, saved, task, "developer", inactive=inactive)
+                with self.assertRaises(ValueError):
+                    a.release(self.store, saved, task, inactive=True)
+                with self.assertRaises(ValueError):
+                    a.ask(self.store, saved, [task], "New question?", "new")
+            self.assertEqual(self.restart(), saved)
+        pending = self.restart()
+        held(pending)
+        r = a.reconcile(self.store, pending, self.team, continuing=True)["record"]
+        held(r)
+        if len(ids) == 1:
+            r = a.ask(self.store, r, ["T3"], "Check?", "independent")
+            self.assertEqual(r["state"]["workers"]["T3"]["stage"], "waiting")
+        def interrupt(*args):
+            held(self.restart())
+            raise OSError("lost reply")
+        with patch.object(self.store, "save", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "lost reply"):
+                a.save_progress(self.store, r, self.repo, self.team)
+        head = git(self.repo, "rev-parse", "HEAD")
+        held(self.restart())
+        saved = a.save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
+        self.assertEqual(a.save_progress(self.store, saved, self.repo, self.team), saved)
+        with self.assertRaises(ValueError):
+            a.transfer(self.store, saved, "T8", "developer", inactive=True)
+        if len(ids) == 1:
+            moved = a.transfer(self.store, saved, "T3", "developer", inactive=True)
+            self.assertEqual(moved["state"]["owners"], {"T3": "developer"})
+
+    def test_ac5_unchanged_tip(self):
+        self.exercise(False, ["T8"], False)
+
+    def test_ac6_mixed_tips(self):
+        self.exercise(False, ["T3", "T8"], True)
+
+    def test_ac7_changed_tip(self):
+        self.exercise(True, ["T8"], True)
+
+    def test_ac7_unchanged_tip(self):
+        self.exercise(True, ["T8"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

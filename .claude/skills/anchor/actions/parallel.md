@@ -84,7 +84,10 @@ to make a candidate pass.
 
 For each reserved task use prepare_checkout at a fresh private path.
 Verify both roots, actual runner paths, base, branch, hooks and permissions.
-Call stage_launch before requesting a worker. Give it fresh context, its
+Call stage_launch before requesting a worker. For a new or retried
+launch, require clean worker roots with ordinary index entries. On
+uncertain contact, preserve the current writer's edits and confirm
+ownership before deciding whether a retry is safe. Give it fresh context, its
 task, approved inputs, decisions and the verified paths. On Codex use
 spawn_agent with fork_turns=none. On Claude Code use the Agent tool in
 the background. Keep the inherited model. Start the next task while
@@ -261,6 +264,11 @@ all required checks and confirmations. Keep the Git protections enabled.
 
 For automatic and explicit integration, use the recovery store opened on
 the original live roots. Recombine older candidates that lack those roots.
+Check the detached combined roots before and after the check callback.
+Under the update guard, recheck every selected worker, both combined
+roots and the destination even when the tip stays the same. If index
+flags can hide edits or inspection fails, preserve work and repeat
+verification after resolving the affected checkout.
 Advance holds companion main at the tested revision through the team
 update. It rechecks live approvals, requirements and selected workers
 before synchronizing the team checkout. On refusal, report the changed

@@ -288,7 +288,11 @@ def verify_checkout(checkout, cwd, revision, protected):
     detail = f"Expected {code} with {project}, tested {cwd} at {revision}"
     if protected is not True or cwd != code or code.resolve() != code or project.resolve() != project:
         raise ValueError(detail)
+    if len(checkout["roots"]) != 2:
+        raise ValueError(detail)
     for path, identity in zip((project, code), checkout["roots"]):
+        if Path(_git(path, "rev-parse", "--show-toplevel")) != path:
+            raise ValueError(detail)
         info = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
         if [info.st_dev, info.st_ino] != identity:
             raise ValueError(detail)
@@ -296,7 +300,8 @@ def verify_checkout(checkout, cwd, revision, protected):
         raise ValueError(f"Worker branch changed. {detail}")
     if _git(code, "rev-parse", "HEAD") != revision:
         raise ValueError(f"Worker revision changed. {detail}")
-    if project != code and _git(project, "rev-parse", "HEAD") != checkout["project_commit"]:
+    if project != code and (_git(project, "branch", "--show-current")
+                            or _git(project, "rev-parse", "HEAD") != checkout["project_commit"]):
         raise ValueError(f"Companion revision changed. {detail}")
     if (team_repo(project) != code
             or subprocess.run(["git", "-C", code, "merge-base", "--is-ancestor",
@@ -329,11 +334,10 @@ def _verify_launch_retry(store, binding, checkout, protected, available):
         raise ValueError("Confirm a free worker slot before retrying")
     code = checkout["code"]
     verify_checkout(checkout, code, binding["code_commit"], protected)
+    _require_clean_pair(checkout)
     if (_git(store.team, "branch", "--show-current") != binding["target"]
             or _git(store.team, "rev-parse", "HEAD") != binding["code_commit"]
-            or _git(store.project, "rev-parse", "HEAD") != binding["project_commit"]
-            or any(_git(path, "--no-optional-locks", "status", "--porcelain", "--ignore-submodules=none")
-                   for path in {code, checkout["project"]})):
+            or _git(store.project, "rev-parse", "HEAD") != binding["project_commit"]):
         raise ValueError("Recheck changed inputs before retrying the launch")
 
 
@@ -344,7 +348,8 @@ def stage_launch(store, record, task, checkout, protected, *, available=0):
             or task in state.get("workers", {}) or state["intent"]["direct"]):
         raise ValueError("Inspect current ownership and pending operations")
     expected = record["binding"]["code_commit"]
-    if checkout["roots"] != record["roots"] or checkout["base"] != expected:
+    if (checkout["roots"] != record["roots"] or checkout["base"] != expected
+            or checkout["project_commit"] != record["binding"]["project_commit"]):
         raise ValueError("Wrong worker base or repository")
     pending = dict(operation="launch", task=task, checkout=checkout)
     deferred = dict(state.get("deferred", {}))
@@ -355,6 +360,7 @@ def stage_launch(store, record, task, checkout, protected, *, available=0):
         pending["attempt"] = record["generation"] + 1
         return _save(store, record, pending=pending, deferred=deferred)
     verify_checkout(checkout, checkout["code"], expected, protected)
+    _require_clean_pair(checkout)
     return _save(store, record, pending=pending)
 
 
@@ -487,9 +493,7 @@ def collect(store, record, task, owner, proof, *, approved):
     _check_results(proof.get("checks"), revision)
     code = checkout["code"]
     base = checkout["base"]
-    issue = _worker_edits(checkout)
-    if issue:
-        raise ValueError(issue)
+    _require_clean_pair(checkout)
     commits = _test_history(code, worker, proof)
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
@@ -550,8 +554,8 @@ def reassess(store, record, tasks, previous, question, scope, *, project_commit,
         checkout = dict(item["checkout"], project_commit=project_commit)
         tip = _git(checkout["code"], "rev-parse", "HEAD")
         verify_checkout(checkout, checkout["code"], tip, approved)
-        if project != team and _git(checkout["project"], "--no-optional-locks", "status", "--porcelain"):
-            raise ValueError(f"Recheck companion edits for {key}")
+        if project != team:
+            _require_clean(checkout["project"], "Companion")
         if project == team and subprocess.run(
                 ["git", "-C", checkout["code"], "merge-base", "--is-ancestor", project_commit, tip]).returncode:
             raise ValueError(f"Apply the approved revision to {key} before reassessment")
@@ -597,18 +601,23 @@ def _ordinary_index(path):
     return not entries.pop() and all(entry.startswith(b"H ") and len(entry) > 2 for entry in entries)
 
 
-def _worker_edits(checkout):
-    for path in dict.fromkeys((checkout["code"], checkout["project"])):
-        label = "Worker" if path == checkout["code"] else "Companion"
-        try:
-            if not _ordinary_index(path):
-                return f"{label} index may hide edits in {path}. Recheck the worker result."
-            if _git(path, "--no-optional-locks", "status", "--porcelain",
-                    "--untracked-files=all", "--ignore-submodules=none"):
-                return f"{label} edits after checks in {path}"
-        except (OSError, subprocess.CalledProcessError) as error:
-            return f"Cannot verify {label} edits in {path}: {error}. Recheck the worker result."
-    return None
+def _require_clean(path, label, *, untracked="all", ignored=False):
+    """Read the checkout's own index without refreshing it or clearing flags."""
+    try:
+        if not _ordinary_index(path):
+            raise ValueError(f"{label} index may hide edits in {path}. Recheck the checkout.")
+        options = ["--ignored"] if ignored else []
+        if _git(path, "--no-optional-locks", "status", "--porcelain", *options,
+                "--untracked-files=" + untracked, "--ignore-submodules=none"):
+            raise ValueError(f"{label} edits in {path}. Recheck the checkout.")
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"Cannot inspect {label} at {path}. Recheck the checkout.") from error
+
+
+def _require_clean_pair(checkout):
+    _require_clean(checkout["code"], "Worker")
+    if checkout["project"] != checkout["code"]:
+        _require_clean(checkout["project"], "Companion")
 
 
 def _evidence_issue(worker):
@@ -625,7 +634,8 @@ def _evidence_issue(worker):
         verify_checkout(info, proof["cwd"], proof["revision"], True)
         _check_results(proof["checks"], proof["revision"])
         _test_history(info["code"], worker, proof)
-        return _worker_edits(info)
+        _require_clean_pair(info)
+        return None
     except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         return f"Cannot verify worker evidence: {error}"
 
@@ -807,6 +817,14 @@ def choose(record, ids=(), *, automatic=False, approved, requires=None, integrat
     return dict(target=binding["target"], ready=eligible, selected=selected, blockers=blockers)
 
 
+def _verify_combined(record, candidate):
+    if candidate["project"] == candidate["code"] and candidate["project_commit"] != candidate["revision"]:
+        raise ValueError("Recheck the standalone combined revision")
+    checkout = dict(candidate, roots=record["roots"], branch="")
+    verify_checkout(checkout, checkout["code"], checkout["revision"], True)
+    _require_clean_pair(checkout)
+
+
 def combine(record, project, team, parent, ids, check, *, approved, requires, integrated):
     """Run a trusted check callback on the combined worktree. Leave the target alone."""
     from pr_candidate import snapshot_roots, team_repo
@@ -841,20 +859,17 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
             raise ValueError(f"Cannot combine {task}. Inspect {code}") from error
     revision = _git(code, "rev-parse", "HEAD")
     project_commit = project_base if project != team else revision
-    if team_repo(pair) != code:
-        raise ValueError("Check combined runner location")
+    candidate = dict(base=base, revision=revision, project_commit=project_commit,
+                     selected=selected, code=str(code), project=str(pair),
+                     target=binding["target"], source=record["checksum"],
+                     live_roots=[str(project.resolve()), str(team.resolve())])
+    _verify_combined(record, candidate)
     report = check(pair, code, revision, tuple(selected))
     _check_results(report.get("checks"), revision)
-    if (report.get("project_commit") != project_commit
-            or _git(pair, "rev-parse", "HEAD") != project_commit
-            or _git(code, "rev-parse", "HEAD") != revision
-            or any(_git(path, "status", "--porcelain", "--ignore-submodules=none")
-                   for path in {pair, code})):
+    if report.get("project_commit") != project_commit:
         raise ValueError("Combined inputs changed or wrong project revision")
-    return dict(base=base, revision=revision, project_commit=project_commit,
-                selected=selected, report=report, code=str(code), project=str(pair),
-                target=binding["target"], source=record["checksum"],
-                live_roots=[str(project.resolve()), str(team.resolve())])
+    _verify_combined(record, candidate)
+    return dict(candidate, report=report)
 
 
 def _progress_files(original, current, selected, feature):
@@ -1090,9 +1105,7 @@ def _guard_target(team, target, base, revision):
             "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge",
             "rebase-apply", "sequencer", "index.lock")):
         raise ValueError("Finish the current Git operation first")
-    if _git(team, "--no-optional-locks", "status", "--porcelain",
-            "--untracked-files=no", "--ignore-submodules=none"):
-        raise ValueError("Protect staged and unstaged work before integration")
+    _require_clean(team, "Destination", untracked="no")
     # Check every new path, including ignored entries and dangling symlinks.
     paths = subprocess.check_output(["git", "-C", team, "diff", "-z", "--name-only",
                                      "--no-renames", "--diff-filter=A", base, revision, "--"])
@@ -1168,9 +1181,6 @@ def _check_companion(store, record, candidate):
             raise ValueError(f"Companion requirements or approvals changed in {path}")
     if _git(project, "diff", "--cached", "--name-only", tested, "--", feature, "CLAUDE.md"):
         raise ValueError("Recheck staged companion inputs before integration")
-    ready = choose(record, approved=set(selected))["ready"]
-    if not set(selected).issubset(ready):
-        raise ValueError("Selected worker inputs changed. Repeat the affected checks")
 
 
 def _fast_forward(team, target, base, revision, recheck):
@@ -1202,10 +1212,9 @@ def advance(store, record, team, candidate, *, default, approved):
     _check_results(candidate["report"]["checks"], revision)
     common = Path(_git(team, "rev-parse", "--path-format=absolute", "--git-common-dir")).stat()
     if ([common.st_dev, common.st_ino] != record["roots"][1]
-            or _git(candidate["code"], "rev-parse", "HEAD") != revision
-            or _git(candidate["project"], "rev-parse", "HEAD") != candidate["project_commit"]
             or subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor", base, revision]).returncode):
         raise ValueError("Recheck the combined candidate")
+    _verify_combined(record, candidate)
     _guard_target(team, target, base, revision)
     pending = _save(store, record, pending=dict(candidate, operation="advance"))
     directory = os.open(store.path.parent, os.O_RDONLY)
@@ -1222,6 +1231,12 @@ def advance(store, record, team, candidate, *, default, approved):
         def recheck():
             if store.project != team:
                 _check_companion(store, record, candidate)
+            selected = candidate["selected"]
+            selection = choose(record, approved=set(selected))
+            if not selected or not set(selected).issubset(selection["ready"]):
+                raise ValueError(f"Recheck selected workers: {selection['blockers']}")
+            _verify_combined(record, candidate)
+            _guard_target(team, target, base, revision)
             _destination_default(store, record, target)
             if store.read() != pending:
                 raise ValueError("Refresh ownership before integration")
@@ -1290,15 +1305,12 @@ def _retire_checkout(root, path, revision, branch):
         return False
     try:
         if (_git(path, "branch", "--show-current") != branch
-                or _git(path, "rev-parse", "HEAD") != revision
-                or _git(path, "status", "--porcelain", "--ignored", "--untracked-files=all",
-                        "--ignore-submodules=none")):
+                or _git(path, "rev-parse", "HEAD") != revision):
             return False
-        if not _ordinary_index(path):
-            return False
+        _require_clean(path, "Cleanup", ignored=True)
         _git(root, "worktree", "remove", str(path))
         return True
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, ValueError, subprocess.CalledProcessError):
         return False
 
 

@@ -3663,5 +3663,60 @@ class FirstTestContinuityTests(IntegrationFixture):
         self.exercise(True)
 
 
+class DestinationFlagTests(IntegrationFixture):
+    hidden = CheckoutValidationTests.hidden
+
+    def exercise(self, paired, mode):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        import anchor_parallel as a
+        self.binding["mode"] = mode
+        r = self.ready_tasks(paired, ["T3", "T8"])
+        ids = ["T3", "T8"] if mode == "auto" else ["T3"]
+        original = a._prepared_ref
+        def snapshot():
+            return (git(self.team, "rev-parse", "HEAD"), git(self.team, "ls-files", "-v", "--stage"),
+                    (self.team / ".git/index").read_bytes(), (self.team / "CLAUDE.md").read_bytes(),
+                    (self.team / "T3.txt").exists(), (self.team / "T8.txt").exists(),
+                    (self.repo / self.feature / "tasks.md").read_bytes())
+        for flags, edit in itertools.product(CheckoutValidationTests.flags, (False, True)):
+            c = self.candidate(r, ids, "candidate" + str(r["generation"]))
+            @contextmanager
+            def change(root, command, refusal):
+                with original(root, command, refusal) as txn:
+                    if not command.startswith("update "):
+                        yield txn
+                        return
+                    with self.hidden(self.team, flags, edit=edit):
+                        before = snapshot()
+                        try:
+                            yield txn
+                        finally:
+                            self.assertEqual(snapshot(), before)
+            with patch.object(a, "_prepared_ref", change), self.assertRaisesRegex(
+                    ValueError, "Destination index may hide edits"):
+                a.advance(self.store, r, self.team, c, default="main", approved=True)
+            latest = self.restart()
+            self.assertEqual(latest["state"]["workers"], r["state"]["workers"])
+            self.assertEqual(latest["state"]["pending"]["operation"], "advance")
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), c["base"])
+            r = a.reconcile(self.store, latest, self.team, continuing=True)["record"]
+        c = self.candidate(r, ids, "clean")
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        self.save_landed(c)
+
+    def test_ac6_standalone(self):
+        self.exercise(False, "auto")
+
+    def test_ac7_paired(self):
+        self.exercise(True, "manual")
+
+    def test_ac7_standalone(self):
+        self.exercise(False, "manual")
+
+    def test_ac6_paired(self):
+        self.exercise(True, "auto")
+
+
 if __name__ == "__main__":
     unittest.main()

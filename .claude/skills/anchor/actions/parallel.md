@@ -235,6 +235,15 @@ changes, decisions and check evidence. Keep secrets and private host
 paths out of permanent proof. Commit only the selected progress in the
 project or companion. Leave other edits, reviews and handoff notes alone.
 
+Use a list of approved, single-line decision summaries. Provide relative
+check commands, verified file names and safe test correction reasons.
+Only the exact code checkout prefix in a command can become a relative
+path. Keep raw logs and extra report fields in private recovery storage.
+Inspect the permanent fields for sensitive text, including diagrams and
+embedded companion references. If any required field is unsafe, stop
+before writing. Obtain safe equivalent evidence and verify it against
+the original result. Preserve the pending record until repair succeeds.
+
 After an interrupted save, reread the record, branch, index and files.
 Retry this step only for verified missing progress. Never merge again.
 If inputs conflict, preserve the files and explain what changed. Verify

@@ -978,6 +978,60 @@ def _progress_entries(project, revision, paths):
                 revision, "--", *paths).splitlines()
 
 
+def _progress_text(value, *, diagram=False):
+    """Reject ambiguous host paths rather than guessing how to redact required proof."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Supply nonempty text for permanent evidence")
+    text = value.replace("\n", " ") if diagram else value
+    if (not text.isprintable() or "\\" in text
+            or re.search(r"(?<![\w.-])/|//|\.\./|~/|%[0-9a-fA-F]{2}|\$[{(]?(?:HOME|TMPDIR|PWD)\b", text)
+            or re.search(r"/(?:Users|home|private|tmp|var|Volumes)/", text)):
+        raise ValueError("Supply safe project-relative evidence before recording progress")
+    return value
+
+
+def _progress_checks(checks, revision, root):
+    _check_results(checks, revision)
+    result = []
+    for check in checks:
+        command = check["command"]
+        if not isinstance(command, str) or type(check["status"]) is not int:
+            raise ValueError("Supply a reproducible command and numeric status")
+        # Only a complete path prefix from this check's code checkout is portable.
+        prefix = r"(?<![\w./-])" + re.escape(str(root)) + r"(?=/|$|[\s'\"])"
+        command = re.sub(prefix, ".", command)
+        result.append(dict(command=_progress_text(command), revision=revision,
+                           count=check["count"], status=check["status"]))
+    return result
+
+
+def _progress_evidence(team, key, item, revision):
+    """Project private results into the fields used by both files and commit messages."""
+    proof = item["proof"]
+    commits = _test_history(team, item, proof)
+    tip = proof["revision"]
+    checkout = item["checkout"]
+    changes = _git(team, "diff", "--no-renames", "--name-only", "-z", checkout["base"], tip)
+    paths = list(filter(None, changes.split("\0")))
+    if (not re.fullmatch(r"T[1-9]\d*", key) or proof.get("task") != key
+            or commits != item["commits"] or paths != item["changes"]
+            or subprocess.run(protected_git(team, "merge-base", "--is-ancestor", tip, revision)).returncode):
+        raise ValueError("Recheck task identity, history and changed paths")
+    decisions = proof.get("decisions")
+    if not isinstance(decisions, list) or not decisions:
+        raise ValueError("Supply approved decision summaries")
+    public = dict(task=key, kind=proof["kind"], revision=tip, test=proof.get("test"),
+                  decisions=[_progress_text(value) for value in decisions],
+                  checks=_progress_checks(proof["checks"], tip, checkout["code"]))
+    if proof.get("sequence"):
+        public["sequence"] = _progress_text(proof["sequence"], diagram=True)
+    if proof.get("fixes"):
+        public["fixes"] = [
+            dict(commit=fix["commit"], reason=_progress_text(fix.get("reason")))
+            if isinstance(fix, dict) else fix for fix in proof["fixes"]]
+    return dict(changes=[_progress_text(path) for path in paths], commits=commits, proof=public)
+
+
 def save_progress(store, record, project, team):
     """Repair missing bookkeeping after a verified branch update."""
     from pr_candidate import team_repo
@@ -996,20 +1050,13 @@ def save_progress(store, record, project, team):
         raise ValueError("Verify the pending progress, branches and roots")
     _destination_default(store, record, pending["target"])
     revision = pending["revision"]
+    if not isinstance(revision, str) or not re.fullmatch(HASH, revision):
+        raise ValueError("Recheck the integrated revision")
     selected = {key: state["workers"][key] for key in pending["selected"]}
-    evidence = {}
-    for key, item in selected.items():
-        proof = item["proof"]
-        commits = _test_history(team, item, proof)
-        if (commits != item["commits"] or
-                subprocess.run(protected_git(team, "merge-base", "--is-ancestor",
-                                             proof["revision"], revision)).returncode):
-            raise ValueError(f"Missing task history for {key}")
-        evidence[key] = dict(changes=item["changes"], commits=item["commits"],
-                             proof={k: v for k, v in proof.items() if k != "cwd"})
+    evidence = {key: _progress_evidence(team, key, item, revision) for key, item in selected.items()}
+    checks = _progress_checks(pending["report"]["checks"], revision, pending["code"])
     message = ("Record integrated task progress\n\n" + json.dumps(
-        dict(revision=revision, tasks=evidence, checks=pending["report"]["checks"]),
-        sort_keys=True, ensure_ascii=False))
+        dict(revision=revision, tasks=evidence, checks=checks), sort_keys=True, ensure_ascii=False))
     paths = (feature + "/tasks.md", feature + "/plan.md", "CLAUDE.md")
     head = _git(project, "rev-parse", "HEAD")
     saved = _git(project, "log", "-1", "--format=%B") == message
@@ -1031,8 +1078,8 @@ def save_progress(store, record, project, team):
     approved_tasks(project)
     if f"- Spec: {feature}" not in working[2].partition("## Current work\n")[2].partition("\n## ")[0].splitlines():
         raise ValueError("Active feature changed during progress save")
-    planned = _progress_files(original, original, selected, feature)
-    updates = _progress_files(original, working, selected, feature)
+    planned = _progress_files(original, original, evidence, feature)
+    updates = _progress_files(original, working, evidence, feature)
     branch = "refs/heads/" + (record["binding"]["target"] if project == team else "main")
     index = Path(_git(project, "rev-parse", "--path-format=absolute", "--git-path", "index"))
     lock = index.with_name("index.lock")

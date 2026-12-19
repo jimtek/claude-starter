@@ -441,8 +441,9 @@ def collect(store, record, task, owner, proof, *, approved):
     _check_results(proof.get("checks"), revision)
     code = checkout["code"]
     base = checkout["base"]
-    if _git(code, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
-        raise ValueError("Worker has uncommitted changes")
+    issue = _worker_edits(checkout)
+    if issue:
+        raise ValueError(issue)
     commits = _git(code, "rev-list", base + ".." + revision).splitlines()
     kind = proof.get("kind")
     if kind == "verification":
@@ -551,6 +552,28 @@ def answer(store, record, choices):
     return record if workers == original else _save(store, record, workers=workers)
 
 
+def _ordinary_index(path):
+    # S marks skip-worktree and lowercase tags mark assume-unchanged.
+    # Only ordinary cached files are safe for status checks and removal.
+    listing = subprocess.check_output(["git", "-C", path, "ls-files", "-v", "-z"])
+    entries = listing.split(b"\0")
+    return not entries.pop() and all(entry.startswith(b"H ") and len(entry) > 2 for entry in entries)
+
+
+def _worker_edits(checkout):
+    for path in dict.fromkeys((checkout["code"], checkout["project"])):
+        label = "Worker" if path == checkout["code"] else "Companion"
+        try:
+            if not _ordinary_index(path):
+                return f"{label} index may hide edits in {path}. Recheck the worker result."
+            if _git(path, "--no-optional-locks", "status", "--porcelain",
+                    "--untracked-files=all", "--ignore-submodules=none"):
+                return f"{label} edits after checks in {path}"
+        except (OSError, subprocess.CalledProcessError) as error:
+            return f"Cannot verify {label} edits in {path}: {error}. Recheck the worker result."
+    return None
+
+
 def _evidence_issue(worker):
     """Check live inputs without refreshing either checkout's index."""
     try:
@@ -564,14 +587,9 @@ def _evidence_issue(worker):
             return None
         verify_checkout(info, proof["cwd"], proof["revision"], True)
         _check_results(proof["checks"], proof["revision"])
-        for path in dict.fromkeys((info["code"], info["project"])):
-            if _git(path, "--no-optional-locks", "status", "--porcelain",
-                    "--untracked-files=all", "--ignore-submodules=none"):
-                label = "Worker" if path == info["code"] else "Companion"
-                return f"{label} edits after checks in {path}"
+        return _worker_edits(info)
     except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         return f"Cannot verify worker evidence: {error}"
-    return None
 
 
 def status(store, eligible=()):
@@ -1212,11 +1230,7 @@ def _retire_checkout(root, path, revision, branch):
                 or _git(path, "status", "--porcelain", "--ignored", "--untracked-files=all",
                         "--ignore-submodules=none")):
             return False
-        # Only H marks an ordinary cached file. S means skip-worktree and
-        # lowercase tags mean assume-unchanged. Either can hide local edits.
-        listing = subprocess.check_output(["git", "-C", path, "ls-files", "-v", "-z"])
-        entries = listing.split(b"\0")
-        if entries.pop() or any(not entry.startswith(b"H ") or len(entry) <= 2 for entry in entries):
+        if not _ordinary_index(path):
             return False
         _git(root, "worktree", "remove", str(path))
         return True

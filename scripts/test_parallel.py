@@ -4052,5 +4052,140 @@ class DeferredOutcomeTests(IntegrationFixture):
         self.exercise(True)
 
 
+class CheckoutStateFixture(IntegrationFixture):
+    def snapshot_roots(self):
+        roots = sorted({self.repo, self.team})
+        lists = [git(root, "worktree", "list", "--porcelain", "-z") for root in roots]
+        paths = {Path(line[9:]) for listing in lists for line in listing.split("\0")
+                 if line.startswith("worktree ")}
+
+        def contents(root):
+            index = git(root, "rev-parse", "--path-format=absolute", "--git-path", "index")
+            files = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*")
+                     if ".git" not in p.relative_to(root).parts and p.is_file()}
+            return Path(index).read_bytes(), files
+
+        return (self.store.path.read_bytes(), [git(root, "show-ref") for root in roots],
+                lists, {root: contents(root) for root in paths})
+
+    def unchanged(self, operation, error):
+        before = self.snapshot_roots()
+        with self.assertRaisesRegex(ValueError, error):
+            operation()
+        self.assertEqual(self.snapshot_roots(), before)
+
+
+class AssignmentIdentityTests(CheckoutStateFixture):
+    def exercise(self, paired, operation):
+        import anchor_parallel as a
+        launch = operation in ("initial", "retry")
+        if launch:
+            self.layout(paired)
+            r = self.reserve(["T3", "T8"])
+            r = a.confirm_launch(self.store, self.stage(r, "T3"), "T3", "host-T3")
+            r = self.stage(r, "T8")
+            if operation == "retry":
+                r = a.recover_launch(self.store, r, "first", r["state"]["pending"],
+                                     outcome="absent", protected=True, available=1)
+            pending = r["state"]["pending"]
+            info = pending["checkout"]
+            owner = "host-T8"
+        else:
+            r = self.ready_tasks(paired, ["T3", "T8"])
+            owner = "developer"
+            if operation == "return":
+                r = a.transfer(self.store, r, "T8", owner, inactive=True)
+                owner = "new"
+            if operation == "waiting":
+                r = a.transfer(self.store, r, "T8", owner, inactive=False)
+            info = r["state"]["workers"]["T8"]["checkout"]
+        edit = Path(info["code"]) / "local"
+        edit.write_text("keep")
+
+        def replace(current, checkout):
+            if launch:
+                return a._save(self.store, current, pending=dict(pending, checkout=checkout))
+            workers = dict(current["state"]["workers"])
+            workers["T8"] = dict(workers["T8"], checkout=checkout)
+            return a._save(self.store, current, workers=workers)
+
+        def assign(record):
+            if launch:
+                return a.confirm_launch(self.store, record, "T8", owner, attempt=pending.get("attempt"))
+            return a.transfer(self.store, record, "T8", owner, inactive=True)
+
+        def variants():
+            yield OlderRecordTests.older(info)
+            saved = info["registrations"]
+            for path, identity in saved.items():
+                yield dict(info, registrations={k: v for k, v in saved.items() if k != path})
+                for field in (1, 3):
+                    wrong = identity.copy()
+                    wrong[field] += 1
+                    yield dict(info, registrations={**saved, path: wrong})
+
+        for invalid in variants():
+            r = replace(r, invalid)
+            self.unchanged(lambda: assign(r), "registration")
+        before = r["state"]
+        r = a.transfer(self.store, r, "T3", "other", inactive=True)
+        self.assertEqual(r["state"]["owners"]["T3"], "other")
+        self.assertEqual(r["state"]["owners"]["T8"], before["owners"]["T8"])
+        self.assertEqual(r["state"].get("pending"), before.get("pending"))
+        self.assertEqual(r["state"]["workers"].get("T8"), before["workers"].get("T8"))
+        replace(r, info)
+        valid = self.restart()
+        assigned = assign(valid)
+        self.assertEqual(assigned["state"]["owners"], {"T3": "other", "T8": owner})
+        self.assertIsNone(assigned["state"].get("pending"))
+        self.assertEqual(edit.read_text(), "keep")
+        with self.assertRaises(ValueError):
+            assign(valid)
+        self.assertEqual(self.restart(), assigned)
+        if operation == "return":
+            worker = assigned["state"]["workers"]["T8"]
+            self.assertTrue(worker["recheck"])
+            self.assertNotIn("proof", worker)
+            proof = dict(worker["previous_proof"])
+            git(edit.parent, "add", "local")
+            git(edit.parent, "commit", "-qm", "Keep manual edit")
+            with self.assertRaises(ValueError):
+                a.collect(self.store, assigned, "T8", owner, proof, approved=True)
+            proof["revision"] = git(edit.parent, "rev-parse", "HEAD")
+            proof["checks"] = [dict(command="check local", revision=proof["revision"], count=1, status=0)]
+            ready = a.collect(self.store, assigned, "T8", owner, proof, approved=True)
+            self.assertFalse(ready["state"]["workers"]["T8"]["recheck"])
+
+    def test_ac5_standalone_initial(self):
+        self.exercise(False, "initial")
+
+    def test_ac5_paired_initial(self):
+        self.exercise(True, "initial")
+
+    def test_ac5_standalone_retry(self):
+        self.exercise(False, "retry")
+
+    def test_ac5_paired_retry(self):
+        self.exercise(True, "retry")
+
+    def test_ac4_standalone_takeover(self):
+        self.exercise(False, "takeover")
+
+    def test_ac4_paired_takeover(self):
+        self.exercise(True, "takeover")
+
+    def test_ac4_standalone_waiting(self):
+        self.exercise(False, "waiting")
+
+    def test_ac4_paired_waiting(self):
+        self.exercise(True, "waiting")
+
+    def test_ac4_standalone_return(self):
+        self.exercise(False, "return")
+
+    def test_ac4_paired_return(self):
+        self.exercise(True, "return")
+
+
 if __name__ == "__main__":
     unittest.main()

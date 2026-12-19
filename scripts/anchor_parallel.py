@@ -10,7 +10,7 @@ import subprocess
 
 from anchor_git import command as protected_git
 from anchor_local import atomic_save, digest, read_reference
-from pr_candidate import within
+from pr_candidate import HASH, within
 
 
 def approved_tasks(project):
@@ -433,6 +433,42 @@ def _update_worker(store, record, task, **fields):
     return _save(store, record, workers=workers)
 
 
+def _test_history(code, worker, proof):
+    """Use Git's task history, never a worker-supplied revision expression."""
+    base, tip = worker["checkout"]["base"], proof["revision"]
+    if not all(isinstance(value, str) and re.fullmatch(HASH, value) for value in (base, tip)):
+        raise ValueError("Require full worker commit IDs")
+    commits = _git(code, "rev-list", base + ".." + tip).splitlines()
+    kind, test = proof.get("kind"), proof.get("test")
+    fixes = proof.get("fixes", [])
+    first = worker.get("previous_proof", {}).get("test")
+    if first is not None and test != first:
+        raise ValueError("Keep the original test commit")
+    if not isinstance(fixes, list):
+        raise ValueError("Expected an ordered list of test fixes")
+    if kind in ("documentation", "setup", "verification"):
+        if test is not None or fixes:
+            raise ValueError("This task kind cannot supply test commits")
+        if kind == "verification" and tip != base:
+            raise ValueError("Verification must leave code unchanged")
+        return commits
+    if kind not in ("build", "tests-only"):
+        raise ValueError("Unknown task kind")
+    if kind == "build" and (not proof.get("sequence") or test == tip):
+        raise ValueError("Require the sequence and separate test and implementation commits")
+
+    # Membership excludes tags, abbreviations, options and commits outside
+    # this task. Check ancestry too, since a merge can join parallel histories.
+    previous = base
+    corrections = [fix.get("commit") if isinstance(fix, dict) else fix for fix in fixes]
+    for commit in [test, *corrections]:
+        if (commit not in commits or commit == previous or
+                subprocess.run(protected_git(code, "merge-base", "--is-ancestor", previous, commit)).returncode):
+            raise ValueError("Require full test commit IDs in task history order")
+        previous = commit
+    return commits
+
+
 def collect(store, record, task, owner, proof, *, approved):
     """The main agent confirms the scope and effective controls before collection."""
     state = record["state"]
@@ -454,16 +490,7 @@ def collect(store, record, task, owner, proof, *, approved):
     issue = _worker_edits(checkout)
     if issue:
         raise ValueError(issue)
-    commits = _git(code, "rev-list", base + ".." + revision).splitlines()
-    kind = proof.get("kind")
-    if kind == "verification":
-        if commits or proof.get("test"):
-            raise ValueError("Verification must leave code unchanged")
-    elif kind == "build":
-        if not proof.get("sequence") or proof.get("test") not in commits[1:]:
-            raise ValueError("Require the sequence and separate test and implementation commits")
-    elif kind not in ("documentation", "setup", "tests-only"):
-        raise ValueError("Unknown task kind")
+    commits = _test_history(code, worker, proof)
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
                           changes=list(filter(None, changes)), commits=commits)
@@ -597,6 +624,7 @@ def _evidence_issue(worker):
             return None
         verify_checkout(info, proof["cwd"], proof["revision"], True)
         _check_results(proof["checks"], proof["revision"])
+        _test_history(info["code"], worker, proof)
         return _worker_edits(info)
     except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         return f"Cannot verify worker evidence: {error}"
@@ -842,7 +870,10 @@ def _progress_files(original, current, selected, feature):
         updated = re.sub(r"(?m)^- Done: no$", "- Done: yes", match[0])
         test = proof.get("test")
         if test:
-            updated = re.sub(r"(?m)^- Test commit: none$", "- Test commit: " + test, updated)
+            recorded = re.findall(r"(?m)^- Test commit: (.*)$", updated)
+            if recorded and recorded not in (["none"], ["pending"], [test]):
+                raise ValueError(f"Keep the original test commit for {key}")
+            updated = re.sub(r"(?m)^- Test commit: (?:none|pending)$", "- Test commit: " + test, updated)
             if "- Test commit:" not in updated:
                 updated = updated.replace("- Done: yes", f"- Test commit: {test}\n- Done: yes")
         fixes = proof.get("fixes")
@@ -954,10 +985,11 @@ def save_progress(store, record, project, team):
     evidence = {}
     for key, item in selected.items():
         proof = item["proof"]
-        for commit in (proof["revision"], proof.get("test")):
-            if commit and subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor",
-                                          commit, revision]).returncode:
-                raise ValueError(f"Missing task history for {key}")
+        commits = _test_history(team, item, proof)
+        if (commits != item["commits"] or
+                subprocess.run(protected_git(team, "merge-base", "--is-ancestor",
+                                             proof["revision"], revision)).returncode):
+            raise ValueError(f"Missing task history for {key}")
         evidence[key] = dict(changes=item["changes"], commits=item["commits"],
                              proof={k: v for k, v in proof.items() if k != "cwd"})
     message = ("Record integrated task progress\n\n" + json.dumps(

@@ -3418,5 +3418,58 @@ class CheckoutContinuityTests(IntegrationFixture):
         self.cleanup(True)
 
 
+class ProgressFieldTests(CandidateFixture):
+    prepared = ProgressTests.prepared
+    save = ProgressPrivacyTests.save
+    snapshot = ProgressPrivacyTests.snapshot
+
+    def proof(self, record, task, change=None):
+        code = Path(record["state"]["workers"][task]["checkout"]["code"])
+        if self.project != self.repo:
+            return super().proof(record, task, change)
+        page = code / "src/home/page.py"
+        page.parent.mkdir(parents=True)
+        page.write_text("page")
+        return super().proof(record, task, change)
+
+    def test_ac6_relative_filename_survives_repair(self):
+        from unittest.mock import patch
+        record = self.prepared()
+        with patch.object(self.store, "save", side_effect=OSError("lost reply")):
+            with self.assertRaises(OSError):
+                self.save(record)
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.assertIn("src/home/page.py", git(self.repo, "log", "-1", "--format=%B"))
+        self.assertIsNone(self.save(self.store.read())["state"]["pending"])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
+
+    def test_ac7_reject_attached_arguments_before_writing(self):
+        record = self.prepared(True)
+        original = record["state"]
+        before = self.snapshot()
+        for command in ("cc -I/opt/worker-marker/include", "cc -I /opt/worker-marker",
+                        'cc "-L/opt/worker-marker"', "cc --dir=/opt/worker-marker"):
+            for kind in ("worker", "combined", "decision", "sequence", "reason"):
+                state = json.loads(json.dumps(original))
+                proof = state["workers"]["T3"]["proof"]
+                if kind == "decision":
+                    proof["decisions"] = [command]
+                elif kind == "sequence":
+                    proof["sequence"] += command
+                elif kind == "reason":
+                    proof["fixes"] = [dict(commit=proof["revision"], reason=command)]
+                else:
+                    result = proof if kind == "worker" else state["pending"]["report"]
+                    result["checks"][0]["command"] = command
+                record = self.store.save(record, record["binding"], state)
+                with self.assertRaises(ValueError):
+                    self.save(record)
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(self.store.read(), record)
+        record = self.store.save(record, record["binding"], original)
+        self.assertIsNone(self.save(record)["state"]["pending"])
+        self.assertNotIn("worker-marker", git(self.project, "log", "-1", "--format=%B", "-p"))
+
+
 if __name__ == "__main__":
     unittest.main()

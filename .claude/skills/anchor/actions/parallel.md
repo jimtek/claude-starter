@@ -211,6 +211,9 @@ host confirms inactivity. Never assign a replacement during this wait.
 Keep uncertain launches pending. For confirmed absence use outcome="absent"
 to save the paused reservation without dispatch.
 
+Verify each intervening progress commit back to the reservation. Keep
+the original worker base and recheck the task against the updated target
+during combined verification. Hold unrelated movement for inspection.
 On explicit resume of a task in deferred, check its original checkout,
 capacity and protections again. Call stage_launch with the saved checkout
 and available slot count. Pass the returned attempt to the host and to

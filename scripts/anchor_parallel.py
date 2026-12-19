@@ -418,16 +418,46 @@ def _paused(state, task):
     return state.get("stopped", False)
 
 
-def _verify_launch_retry(store, binding, checkout, protected, available):
+def _launch_destination(store, record, task):
+    """Walk completed progress back to the original reservation, never infer a new base."""
+    binding = record["binding"]
+    project, team = store.project, store.team
+    history = {item["progress_commit"]: item["combined"]
+               for item in record["state"].get("workers", {}).values()
+               if item["stage"] == "integrated"}
+    current = _git(project, "rev-parse", "HEAD")
+    code = _git(team, "rev-parse", "HEAD")
+    if history:
+        _destination_default(store, record, binding["target"])
+        if project != team and _git(project, "branch", "--show-current") != "main":
+            raise ValueError("Return to the approved companion branch")
+        for name in ("spec.md", "plan.md", "tasks.md"):
+            path = binding["feature"] + "/" + name
+            original = _git(project, "show", binding["project_commit"] + ":" + path)
+            actual = (project / path).read_text().strip()
+            if _approval_scope(name, original, [task]) != _approval_scope(name, actual, [task]):
+                raise ValueError("Recheck deferred task approvals")
+    while history:
+        step = history.pop(current, None)
+        if (not step or step["target"] != binding["target"]
+                or code != (current if project == team else step["revision"])
+                or _git(project, "rev-parse", current + "^") != step["project_commit"]):
+            raise ValueError("Recheck intervening progress before dispatch")
+        code = step["base"]
+        current = code if project == team else step["project_commit"]
+    if (_git(team, "branch", "--show-current") != binding["target"]
+            or code != binding["code_commit"] or current != binding["project_commit"]):
+        raise ValueError("Recheck changed inputs before retrying the launch")
+
+
+def _verify_launch_retry(store, record, task, checkout, protected, available):
+    binding = record["binding"]
     if type(available) is not int or available < 1:
         raise ValueError("Confirm a free worker slot before retrying")
     code = checkout["code"]
     verify_checkout(checkout, code, binding["code_commit"], protected)
     _require_clean_pair(checkout)
-    if (_git(store.team, "branch", "--show-current") != binding["target"]
-            or _git(store.team, "rev-parse", "HEAD") != binding["code_commit"]
-            or _git(store.project, "rev-parse", "HEAD") != binding["project_commit"]):
-        raise ValueError("Recheck changed inputs before retrying the launch")
+    _launch_destination(store, record, task)
 
 
 def stage_launch(store, record, task, checkout, protected, *, available=0):
@@ -445,7 +475,7 @@ def stage_launch(store, record, task, checkout, protected, *, available=0):
     if task in deferred:
         if checkout != deferred.pop(task):
             raise ValueError("Return to the reserved launch checkout")
-        _verify_launch_retry(store, record["binding"], checkout, protected, available)
+        _verify_launch_retry(store, record, task, checkout, protected, available)
         pending["attempt"] = record["generation"] + 1
         return _assign(store, record, pending=pending, deferred=deferred)
     verify_checkout(checkout, checkout["code"], expected, protected)
@@ -508,7 +538,7 @@ def recover_launch(store, record, request, pending, *, outcome, worker=None, pro
         return _assign(store, record, pending=None, deferred=deferred, hold=hold)
     if hold not in (None, "Stopped work"):
         raise ValueError("Resolve the current hold before retrying this task")
-    _verify_launch_retry(store, binding, checkout, protected, available)
+    _verify_launch_retry(store, record, task, checkout, protected, available)
 
     # Only the caller that saves this new attempt may ask the host to start it.
     retry = dict(pending, attempt=record["generation"] + 1)
@@ -829,6 +859,8 @@ def resume(store, record, binding, owners, task=None, *, verified):
     workers = dict(state.get("workers", {}))
     current = dict(state["owners"])
     for key in targets:
+        if key in state.get("deferred", {}):
+            _launch_destination(store, record, key)
         if key not in workers:
             continue
         item = dict(workers[key])

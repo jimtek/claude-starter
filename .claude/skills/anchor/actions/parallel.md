@@ -83,6 +83,12 @@ Keep live branch and progress hooks enabled. Never change Git settings
 to make a candidate pass.
 
 For each reserved task use prepare_checkout at a fresh private path.
+Keep its returned branch, checkout and paired copy together. Never
+substitute a primary checkout or reuse another task's worktree. The
+branch identifies this reservation and both worktree registrations.
+On a missing or changed identity, hold the assignment and preserve
+edits. Inspect the original ownership before any new dispatch. Older
+records without this binding cannot authorize a new writer.
 Verify both roots, actual runner paths, base, branch, hooks and permissions.
 Call stage_launch before requesting a worker. For a new or retried
 launch, require clean worker roots with ordinary index entries. On
@@ -193,7 +199,8 @@ edits, worktrees, questions, decisions and evidence. Hold integration.
 
 If confirmation wins the race, reread the same batch and apply the stop
 to the recorded owner. If the stop wins, match the late reply to the
-original attempt with recover_launch. A late worker is stopping. Ask it
+original attempt with recover_launch. Check the saved checkout and
+its owner again after restart. A late worker is stopping. Ask it
 to stop and call stop again with its task in inactive only after the
 host confirms inactivity. Never assign a replacement during this wait.
 Keep uncertain launches pending. For confirmed absence use outcome="absent"

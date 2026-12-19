@@ -2032,6 +2032,114 @@ class TestHistoryTests(WorkflowFixture):
         self.assertIn(record["state"]["workers"]["T3"]["proof"]["test"], self.tasks.read_text())
 
 
+class ProgressPrivacyTests(CandidateFixture):
+    prepared = ProgressTests.prepared
+
+    def save(self, record):
+        from anchor_parallel import save_progress
+        return save_progress(self.store, record, self.project, self.repo)
+
+    def snapshot(self):
+        return [(git(root, "show-ref"), (root / ".git/index").read_bytes(),
+                 git(root, "diff", "HEAD")) for root in {self.repo, self.project}]
+
+    def exercise(self, companion):
+        from unittest.mock import patch
+        import anchor_parallel
+        self.binding["mode"] = "manual" if companion else "auto"
+        record = self.prepared(companion)
+        state = json.loads(json.dumps(record["state"]))
+        proof = state["workers"]["T3"]["proof"]
+        pending = state["pending"]
+        proof["extra"] = {"raw": "/private/worker-marker"}
+        proof["checks"][0].update(command="python3 " + proof["cwd"] + "/scripts/run.py",
+                                  log="/private/check-marker")
+        pending["report"]["checks"][0].update(command="check tests/example.py",
+                                              details={"path": "/private/combined-marker"})
+        record = self.store.save(record, record["binding"], state)
+        expected = git(self.project, "rev-parse", "HEAD")
+        original = anchor_parallel.atomic_save
+        def lost_reply(path, *args):
+            if path == self.store.path:
+                raise OSError("interrupted")
+            original(path, *args)
+        with patch("anchor_parallel.atomic_save", side_effect=lost_reply), self.assertRaises(OSError):
+            self.save(record)
+        self.assertEqual(self.store.read(), record)
+        saved = self.save(record)
+        self.assertEqual(self.save(saved), saved)
+        self.assertEqual(git(self.project, "rev-list", "--count", expected + "..HEAD"), "1")
+        for root in {self.repo, self.project}:
+            history = git(root, "log", "--all", "--format=%B", "-p")
+            for marker in ("worker-marker", "check-marker", "combined-marker", str(self.root)):
+                self.assertNotIn(marker, history)
+            self.assertEqual(git(root, "status", "--porcelain"), "")
+        message = git(self.project, "log", "-1", "--format=%B")
+        for value in ("python3 ./scripts/run.py", "check tests/example.py", "approved", proof["test"]):
+            self.assertIn(value, message)
+        self.assertEqual(saved["state"]["workers"]["T3"]["proof"]["extra"], proof["extra"])
+        if companion:
+            self.assertEqual(git(self.repo, "rev-parse", "HEAD"), pending["revision"])
+
+    def test_only_permitted_evidence_survives_standalone_repair(self):
+        self.exercise(False)
+
+    def test_only_permitted_evidence_survives_companion_repair(self):
+        self.exercise(True)
+
+    def test_unsafe_fields_stop_before_any_write(self):
+        record = self.prepared(True)
+        original = record["state"]
+        before = self.snapshot()
+        cases = [
+            ("worker", "python3 --log=/private/worker-marker"),
+            ("combined", r"check \/private\/escaped-marker"),
+            ("combined", "check %2Fprivate%2Fencoded-marker"),
+            ("combined", "check ../companion/tests"),
+            ("combined", r"check C:\Users\private\marker"),
+            ("decisions", ["approved\n/private/decision-marker"]),
+            ("decisions", [{"value": "/private/nested-marker"}]),
+            ("changes", ["../companion/plan.md"]),
+            ("sequence", "sequenceDiagram\n    A->>B: See ~/private-marker"),
+        ]
+        for field, value in cases:
+            state = json.loads(json.dumps(original))
+            item = state["workers"]["T3"]
+            if field == "worker":
+                item["proof"]["checks"][0]["command"] = value
+            elif field == "combined":
+                state["pending"]["report"]["checks"][0]["command"] = value
+            elif field == "changes":
+                item[field] = value
+            else:
+                item["proof"][field] = value
+            record = self.store.save(record, record["binding"], state)
+            with self.assertRaises(ValueError):
+                self.save(record)
+            self.assertEqual(self.store.read(), record)
+            self.assertEqual(self.snapshot(), before)
+        restored = self.store.save(record, record["binding"], original)
+        self.assertIsNone(self.save(restored)["state"]["pending"])
+
+    def test_private_fix_reason_cannot_enter_task_files(self):
+        record = self.prepared()
+        state = json.loads(json.dumps(record["state"]))
+        proof = state["workers"]["T3"]["proof"]
+        proof["fixes"] = [dict(commit=proof["revision"], reason="see /tmp/fix-marker",
+                               debug="/private/extra-marker")]
+        record = self.store.save(record, record["binding"], state)
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            self.save(record)
+        self.assertEqual(self.snapshot(), before)
+        state["workers"]["T3"]["proof"]["fixes"][0]["reason"] = "Correct fixture"
+        self.save(self.store.save(record, record["binding"], state))
+        self.assertIn("Correct fixture", self.tasks.read_text())
+        for content in (self.tasks.read_text(), git(self.repo, "show", ":" + self.feature + "/tasks.md"),
+                        git(self.repo, "log", "-1", "--format=%B", "-p")):
+            self.assertNotIn("extra-marker", content)
+
+
 class ProgressRaceTests(CandidateFixture):
     prepared = ProgressTests.prepared
 

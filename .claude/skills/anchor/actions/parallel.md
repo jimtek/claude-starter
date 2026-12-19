@@ -124,6 +124,11 @@ host again. Never reuse an earlier reply or restart the other workers.
 
 ## Collect results
 
+Keep the original directory and Git registration identities for every
+worker and combined checkout. Recheck them before using proof and before
+removal. Hold uncertain or older copies for inspection. Never adopt a
+replacement based on the path, branch and revision alone.
+
 Apply build.md in the worker's verified checkout. The main agent applies
 the round 3 and policy gates, presents the tests and diagram, records each
 decision and confirms the evidence against the approved task. Check the

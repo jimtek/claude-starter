@@ -256,7 +256,7 @@ def _linked_root(path, primary, common):
     """Identify a linked checkout by its own root and Git registration."""
     root = Path(path)
     marker = root / ".git"
-    if (root.resolve(strict=True) != root or root.samefile(primary)
+    if (root.resolve(strict=True) != root or (primary is not None and root.samefile(primary))
             or marker.is_symlink() or not marker.is_file()):
         raise ValueError(f"Expected a separate canonical worktree at {root}")
     admin = Path(_git(root, "rev-parse", "--absolute-git-dir"))
@@ -268,6 +268,19 @@ def _linked_root(path, primary, common):
         raise ValueError(f"Check the Git worktree registration at {root}")
     directory, registration = root.stat(), admin.stat()
     return (directory.st_dev, directory.st_ino), (registration.st_dev, registration.st_ino)
+
+
+def _registration(path, common):
+    try:
+        directory, admin = _linked_root(path, None, common)
+        return [*directory, *admin]
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"Recheck worktree registration at {path}") from error
+
+
+def _registrations(checkout, roots):
+    return {path: _registration(path, identity)
+            for path, identity in zip((checkout["project"], checkout["code"]), roots)}
 
 
 def _worker_branch(store, record, task, checkout, claimed):
@@ -352,7 +365,7 @@ def prepare_checkout(store, record, task, project, team, parent):
                     roots=record["roots"], project_commit=binding["project_commit"])
     branch = _worker_branch(store, record, task, checkout, set())
     _git(code, "switch", "-q", "-c", branch)
-    return dict(checkout, branch=branch)
+    return dict(checkout, branch=branch, registrations=_registrations(checkout, record['roots']))
 
 
 def verify_checkout(checkout, cwd, revision, protected):
@@ -363,7 +376,8 @@ def verify_checkout(checkout, cwd, revision, protected):
     detail = f"Expected {code} with {project}, tested {cwd} at {revision}"
     if protected is not True or cwd != code or code.resolve() != code or project.resolve() != project:
         raise ValueError(detail)
-    if len(checkout["roots"]) != 2:
+    if (len(checkout["roots"]) != 2 or
+            checkout.get("registrations") != _registrations(checkout, checkout["roots"])):
         raise ValueError(detail)
     for path, identity in zip((project, code), checkout["roots"]):
         if Path(_git(path, "rev-parse", "--show-toplevel")) != path:
@@ -933,6 +947,7 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
         _git(project, "worktree", "add", "-q", "--detach", pair, project_base)
     code.parent.mkdir(parents=True, exist_ok=True)
     _git(team, "worktree", "add", "-q", "--detach", code, base)
+    registrations = _registrations(dict(project=str(pair), code=str(code)), record["roots"])
     for task in selected:
         tip = record["state"]["workers"][task]["proof"]["revision"]
         try:
@@ -941,7 +956,7 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
             raise ValueError(f"Cannot combine {task}. Inspect {code}") from error
     revision = _git(code, "rev-parse", "HEAD")
     project_commit = project_base if project != team else revision
-    candidate = dict(base=base, revision=revision, project_commit=project_commit,
+    candidate = dict(base=base, revision=revision, project_commit=project_commit, registrations=registrations,
                      selected=selected, code=str(code), project=str(pair),
                      target=binding["target"], source=record["checksum"],
                      live_roots=[str(project.resolve()), str(team.resolve())])
@@ -1454,7 +1469,7 @@ def reconcile(store, record, team, *, continuing=False):
                 remaining=[key for key in state["selected"] if key not in done])
 
 
-def _retire_checkout(root, path, revision, branch):
+def _retire_checkout(root, path, revision, branch, *, registration=None):
     """Remove a registered, unchanged worktree without forcing removal."""
     path = Path(path)
     if path.is_symlink() or path == root or path.resolve() != path:
@@ -1471,6 +1486,10 @@ def _retire_checkout(root, path, revision, branch):
                 or _git(path, "rev-parse", "HEAD") != revision):
             return False
         _require_clean(path, "Cleanup", ignored=True)
+        if registration is not None:
+            common, expected = registration
+            if not expected or _registration(path, common) != expected:
+                return False
         _git(root, "worktree", "remove", str(path))
         return True
     except (OSError, ValueError, subprocess.CalledProcessError):
@@ -1505,12 +1524,20 @@ def complete(store, record, project, team, analysis):
             for root, path, tip, name in copies:
                 if path in cleaned or path in retained:
                     continue
-                if store.read() != record:
-                    raise ValueError("Refresh ownership before cleanup")
-                if _retire_checkout(root, path, tip, name):
-                    cleaned.add(path)
-                else:
-                    retained.append(path)
+                import fcntl
+                directory = os.open(store.path.parent, os.O_RDONLY)
+                try:
+                    fcntl.flock(directory, fcntl.LOCK_EX)
+                    if store.read() != record:
+                        raise ValueError("Refresh ownership before cleanup")
+                    common = record["roots"][int(root == team)]
+                    expected = pair.get("registrations", {}).get(path)
+                    if _retire_checkout(root, path, tip, name, registration=(common, expected)):
+                        cleaned.add(path)
+                    else:
+                        retained.append(path)
+                finally:
+                    os.close(directory)
     if cleaned != set(state.get("cleaned", [])):
         record = _save(store, record, cleaned=sorted(cleaned))
     remaining = [task for task in state["selected"] if task not in integrated]

@@ -280,8 +280,19 @@ first for adoption. Keep this order on every invocation.
    `anchor_worker.py`, `pr_candidate.py`, `merge_check.py`, their tests,
    the review and PR actions, reviewer skill, diagrams and workflow.
    Compare both links in `.agents/skills` to their counterparts under
-   `.claude/skills`. Retain the controller test command and its exported
-   script directory alongside every existing project check.
+   `.claude/skills`. Preserve the exported script directory and every project check.
+
+   **Before activation.** The application must run `scripts/run-checks.sh --controller`
+   unpiped in a disposable copy of that approved distribution. Check the source
+   revision and the suite result. Verify the project runner separately in its
+   own disposable layout. On a missing or failed suite, stop before invoking
+   the installer. Preserve the active version. Correct the failure, recheck
+   the approved inputs and repeat before retrying setup, adoption or upgrade.
+
+   The command reports the suite exit status. The installation checks enforce
+   source and policy restrictions and check the required local worker. They
+   do not establish that the application ran the regression suite. Confirm
+   the active pin, mode and required worker after activation and on retry.
 2. For local mode read the previously approved full image ID
    (`sha256:` and 64 lowercase hexadecimal digits) from the independent
    host profile. The image must include the project tools and dependencies,

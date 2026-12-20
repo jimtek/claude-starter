@@ -6,8 +6,10 @@ instead of this file if any of these is true:
 
 Follow “Local final reviews” in docs/workflow.md as part of this action.
 Preserve project checks and both Codex links. Include independent controls,
-worker image and policy in the approved scope. Test the approved distribution
-with disposable roots before installation. After the approved local change
+worker image and policy in the approved scope. Before activation, run
+`scripts/run-checks.sh --controller` on a disposable copy of the exact approved
+distribution as described there. Stop before installation if it fails or
+cannot run. Verify the project checks separately. After the approved local change
 run the private controller's `setup` installation step and verify `status`
 before reporting success, including on a resumed action. Reuse existing
 registrations. Keep explicit authentication requirements. Stop on a missing

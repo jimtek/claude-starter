@@ -8,6 +8,10 @@ From me: the arguments.
    - "Updated:" today's date and the branch.
    - Where things stand, including uncommitted files and whether checks pass,
      if known from this session. Say "not run" rather than guess.
+   - For a build, include the last verified result and the revision it
+     covers if known. Identify remaining work, blockers and the next safe
+     action. Distinguish uncommitted changes from verified results. Replace
+     stale claims. Link to the task for details instead of copying its log.
    - Decisions, failed attempts and open questions that no other file records.
      Move a lasting design decision to `docs/decisions/` only if I agree.
    - Next action: the first concrete thing to do.

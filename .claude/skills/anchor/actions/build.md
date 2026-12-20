@@ -19,6 +19,29 @@ editing shared progress, pointers or the handoff. Commit only authorized
 task files. Leave verification-only code unchanged. Do not start a review,
 publish or integrate. See [Collect results](parallel.md#collect-results).
 
+## Keep the developer oriented
+
+For a direct build, use the existing task list, Git state and check results.
+At start or resume, name the task, what it changes for the user and why.
+Give the completed count and what remains when the list is clear. If the
+handoff disagrees with current evidence, explain the difference and verify
+the affected work before relying on it. Say what is still unknown.
+
+Use the existing test and approval messages for updates. Explain expected
+versus observed behavior at red and what changed at green. For tasks without
+a red step, describe the actual proof. During long checks, report the last
+confirmed result and what is still running. Avoid guessed percentages or
+finish times. On a blocker, give its impact, any decision needed and the
+next safe action with the exact retry command when known.
+
+After a successful task commit, update the count and name the next step.
+After the last one, give a short walkthrough. Show how to try the feature,
+the expected result and how to recover from its main failure. Explain why
+the key choice matters. If an existing diagram helps, point out the relevant
+path in plain words. Separate verified results from pending checks. Say
+which delivery steps remain, including review, publication and merge.
+Keep the stops below. These updates grant no approval and need no extra file.
+
 ## Start
 Before step 1, match any linked review finding and apply the
 [round 3 stop](chart.md#round-3-stop). Do this on every start and resume,

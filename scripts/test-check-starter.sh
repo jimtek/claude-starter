@@ -454,6 +454,54 @@ for folder in .anchor .agents .github .github/workflows; do
   run_case "optional folder $folder without access blocks project checks" pass \
     "mkdir -p .agents/skills .github/workflows && unreachable_folder_blocks_project $folder 000"
 done
+# A link that cannot be followed is not an absent record. The retry needs
+# a link that can be followed again, or no link.
+unresolved_link_blocks_project() {
+  path=$1 cause=$2
+  edit scripts/run-checks.sh 's/{{TEST_COMMAND}}/touch project-ran/; /{{[A-Z_]*}}/d' &&
+    chmod +x scripts/run-checks.sh && filled_in approved &&
+    mkdir -p "$(dirname "$path")" || return 1
+  name=$(basename "$path")
+  if [ "$cause" = denied ]; then
+    mkdir "$path.hidden" && mv "$path" "$path.hidden/kept" &&
+      ln -s "$name.hidden/kept" "$path" && chmod 000 "$path.hidden" || return 1
+    if [ -e "$path" ]; then
+      echo "Run this case as a user who is denied by a mode 000 folder" >&2
+      return 1
+    fi
+  else
+    if [ -e "$path" ]; then mv "$path" "$path.kept" || return 1; fi
+    ln -s "$name.missing" "$path" || return 1
+  fi
+  result=0
+  scripts/run-checks.sh > "$tmp/project.out" 2>&1 || result=$?
+  if [ "$cause" = denied ]; then
+    chmod 755 "$path.hidden" || return 1
+  else
+    rm "$path" || return 1
+    if [ -e "$path.kept" ]; then ln -s "$name.kept" "$path" || return 1; fi
+  fi
+  if [ "$result" -ne 1 ] || [ -e project-ran ] ||
+      ! grep -Fq "unreadable link: $path" "$tmp/project.out" ||
+      ! grep -Fqx '== workflow exit code: 1' "$tmp/project.out"; then
+    cat "$tmp/project.out"
+    return 1
+  fi
+  scripts/run-checks.sh && [ -f project-ran ]
+}
+for path in .anchor .anchor/risk-policy.json .agents .agents/skills .github .github/workflows \
+  .github/workflows/starter-checks.yml docs/adopted-repo.md specs/998-linked \
+  specs/999-fixture specs/999-fixture/tasks.md .claude/skills/extra .claude/skills/extra/SKILL.md; do
+  run_case "link $path that cannot be followed blocks project checks" pass \
+    "feature approved approved approved AC1 AC2 && unresolved_link_blocks_project $path missing"
+done
+run_case "link .anchor into a folder without access blocks project checks" pass \
+  'unresolved_link_blocks_project .anchor denied'
+# The checks read every folder in the skill trees.
+for folder in .claude/skills/extra .claude/skills/extra/deep .agents/skills/other; do
+  run_case "skill folder $folder without search access blocks project checks" pass \
+    "mkdir -p .claude/skills/extra/deep .agents/skills/other && unreachable_folder_blocks_project $folder 600"
+done
 
 # Run inside a fresh case. The normal checker then verifies the clone result.
 portable_result() {

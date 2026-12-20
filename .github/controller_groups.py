@@ -44,6 +44,7 @@ GROUPS = [
         "test_adoption_metadata",
         "test_upgrade_keeps_authenticated_mode",
         "test_publication_refuses_the_default_branch_in_every_letter_case",
+        "test_commit_hook_blocks_main_when_a_tag_has_the_same_name",
     ],
     [
         "test_copied_marked_finding_stops_publication",

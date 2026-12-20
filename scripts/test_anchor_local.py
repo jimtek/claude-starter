@@ -3488,6 +3488,37 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
                 self.assertEqual("Blocked: never commit to main" in run.stderr, blocked)
                 self.assertEqual(git(repo, "rev-parse", "HEAD") == before, blocked)
 
+    def test_commit_hook_blocks_main_when_a_tag_has_the_same_name(self):
+        # AC5: Git shortens a branch name against other refs. The full ref has one form.
+        import subprocess
+        from test_pr_candidate import git, init, commit
+        repo = self.root / "hooked"
+        init(repo)
+        (repo / "app").write_text("old")
+        commit(repo)
+        git(repo, "config", "core.hooksPath", str(Path(__file__).resolve().parents[1] / ".githooks"))
+
+        def attempt(case, blocked):
+            with self.subTest(case=case):
+                before = git(repo, "rev-parse", "HEAD")
+                run = subprocess.run(["git", "-C", repo, "-c", "commit.gpgsign=false", "commit",
+                                      "--allow-empty", "-m", "Try"], capture_output=True, text=True)
+                self.assertEqual(run.returncode != 0, blocked, run.stderr)
+                self.assertEqual("Blocked: never commit to main" in run.stderr, blocked)
+                self.assertEqual(git(repo, "rev-parse", "HEAD") == before, blocked)
+
+        for branch, tag, blocked in (("main", "main", True), ("Main", "Main", True),
+                                     ("feat/work", "main", False), ("Maintenance", "Maintenance", False)):
+            git(repo, "branch", "-M", branch)
+            git(repo, "tag", tag)
+            self.assertEqual(git(repo, "symbolic-ref", "--short", "HEAD") != branch, branch == tag)
+            attempt(branch + " with tag " + tag, blocked)
+            git(repo, "tag", "-d", tag)
+        git(repo, "branch", "-M", "main")
+        git(repo, "tag", "main")
+        git(repo, "checkout", "-q", "--detach")
+        attempt("detached HEAD", False)
+
 
 if __name__ == "__main__":
     unittest.main()

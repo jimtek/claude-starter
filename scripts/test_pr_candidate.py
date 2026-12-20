@@ -2042,6 +2042,54 @@ if mode == "nonzero":
         self.assertFalse((clean / "lesson.txt").exists())
         self.assertIn(head, self.verify(True, clean).stdout)
 
+    def test_candidate_suite_alone_counts(self):
+        # 019-AC3, AC9: the same label can run either copy of the suite.
+        adopt = SCRIPT.parents[1] / ".claude/skills/anchor/actions/adopt.md"
+        [command] = [line.strip() for line in adopt.read_text().splitlines()
+                     if line.strip().startswith("check starter-controller ")]
+        checker = self.check.with_name("check-starter.sh")
+        checker.write_text('#!/bin/sh\n[ "$1" = --portable ] || exit 2\necho portable\n')
+        checker.chmod(0o755)
+        self.check.with_name("test_anchor_local.py").write_text("print('installed suite')\n")
+
+        def stock_only(result):
+            self.assertIn("installed suite", result.stdout.splitlines())
+            self.assertIn("== starter-controller exit code: 0", result.stdout)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("Verification incomplete", result.stderr)
+            self.assertNotIn("All checks passed", result.stdout)
+
+        stock_only(self.run_single_check(command))
+        team = self.root / "team repo"
+        init(team)
+        scripts = team / "scripts"
+        scripts.mkdir()
+        (scripts / "anchor_local.py").touch()
+        (scripts / "test_anchor_local.py").write_text(
+            "from pathlib import Path\nimport anchor_local\n"
+            "print('suite', Path(__file__).resolve())\n"
+            "print('control', Path(anchor_local.__file__).resolve())\n")
+        self.base = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team repo\n")
+        runner = self.check.read_text().replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")/../../team repo"')
+        installed = """check starter-controller 'python3 -B "$ANCHOR_SCRIPTS/test_anchor_local.py"'"""
+        self.check.write_text(runner.replace(command, installed))
+        stock_only(subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True))
+
+        self.check.write_text(runner)
+        self.record(companion=", companion " + commit(self.repo))
+        snapshot = self.invoke("snapshot", str(self.root / "trial"))
+        self.assertEqual(snapshot.returncode, 0, snapshot.stderr)
+        copies = json.loads(snapshot.stdout)
+        candidate = Path(copies["code"]).resolve() / "scripts"
+        result = self.verify(True, Path(copies["project"]))
+        lines = result.stdout.splitlines()
+        self.assertLess(lines.index("portable"), lines.index(f"suite {candidate / 'test_anchor_local.py'}"))
+        self.assertIn(f"control {candidate / 'anchor_local.py'}", lines)
+        self.assertNotIn("installed suite", lines)
+        self.assertIn("All checks passed", lines)
+
     def test_companion_cannot_mask_candidate_controller_failures(self):
         team = self.root / "starter"
         init(team)

@@ -1083,12 +1083,15 @@ os.execv(real, [real, *args])
 
     def check_cli_state(self, args, log):
         import os
+        import pwd
         from test_pr_candidate import git
         for repo in args[1:3]:
             self.assertEqual(git(repo, "status", "--porcelain", "--untracked-files=all", "--ignored"), "")
         lines = log.read_text().splitlines()
         self.assertTrue(lines, "the GitHub CLI did not run")
         home = str(args[0].resolve()) + os.sep
+        # The Git helper runs without HOME, even when the test runner sets it.
+        config_dir = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config" / "gh"
         for state, config, settings in zip(lines[::3], lines[1::3], lines[2::3]):
             self.assertTrue(state.startswith(home), state)
             # The controller removes the session folder, so the state must be inside it.
@@ -1096,7 +1099,7 @@ os.execv(real, [real, *args])
             self.assertTrue(session.startswith("session-") and rest == ["state", "gh"], state)
             for repo in args[1:3]:
                 self.assertFalse((state + os.sep).startswith(str(repo.resolve()) + os.sep), state)
-            self.assertEqual(config, str(Path.home() / ".config" / "gh"))
+            self.assertEqual(config, str(config_dir))
             self.assertTrue(str(Path(settings).resolve()).startswith(home), settings)
 
     def test_github_cli_state_stays_outside_checkout(self):

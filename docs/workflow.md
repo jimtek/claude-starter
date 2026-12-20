@@ -634,6 +634,26 @@ Use this check on both paths before closing the last task and again after
 the merge check for a final review. The second pass covers direct requests,
 resumed sessions and changes since build.
 
+**Changes to verification controls.** At build and again after the merge
+check, compare the actual feature inputs with their base. Include pending
+edits during build. Check both sides of renames and all removals. In a
+companion check the workflow checkout and the code under review. Use the
+installed Git policy for protected checks.
+
+If a controller distribution changes `scripts/anchor_local.py`,
+`scripts/pr_candidate.py`, `scripts/anchor_git.py`, `scripts/anchor_worker.py`
+or `scripts/merge_check.py`, require the complete controller suite on that
+revision. Use `scripts/run-checks.sh --controller` from the copied distribution
+or the equivalent full suite for that same candidate. Never activate candidate
+code to check it. An application-only change adds no maintenance run.
+
+The application selects the checks and verifies that the existing proof
+covers these inputs. The host checks isolation, revisions and the result
+of the commands it runs. A passing worker result alone cannot prove the
+selection was complete. For missing or stale proof use the existing readiness
+steps below. If the approved worker cannot run the required checks, stop
+before completion or dispatch. Restore coverage and retry on current inputs.
+
 1. Read the approved plan's Test strategy. Match each required check,
    including live scenarios, to its task, observed result and tested revision.
    Read task progress commits with `git log -p -- <feature>/tasks.md`.

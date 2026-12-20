@@ -11,6 +11,12 @@ lint for the changed files. Run each command directly and report the cases and
 exit status. An empty selection cannot pass. For an unexplained failure, offer
 `/anchor diagnose <failed check and symptom>` with the observed result.
 
+At baseline and before closing the task, apply “Changes to verification controls”
+under “Final review readiness” in docs/workflow.md to the actual changes.
+For changes affecting parallel work, run the focused cases in
+`scripts/test_parallel.py` that exercise the changed behavior. Record the
+selection and what it proves. Keep the full parallel suite in starter CI.
+
 ## Parallel worker
 
 For a reserved parallel task follow the same build checks and approval

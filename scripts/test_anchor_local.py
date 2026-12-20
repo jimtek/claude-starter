@@ -1091,6 +1091,9 @@ os.execv(real, [real, *args])
         home = str(args[0].resolve()) + os.sep
         for state, config, settings in zip(lines[::3], lines[1::3], lines[2::3]):
             self.assertTrue(state.startswith(home), state)
+            # The controller removes the session folder, so the state must be inside it.
+            session, *rest = Path(state).relative_to(args[0].resolve()).parts
+            self.assertTrue(session.startswith("session-") and rest == ["state", "gh"], state)
             for repo in args[1:3]:
                 self.assertFalse((state + os.sep).startswith(str(repo.resolve()) + os.sep), state)
             self.assertEqual(config, str(Path.home() / ".config" / "gh"))

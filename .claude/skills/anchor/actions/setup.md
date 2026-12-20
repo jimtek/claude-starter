@@ -6,8 +6,10 @@ instead of this file if any of these is true:
 
 Follow “Local final reviews” in docs/workflow.md as part of this action.
 Preserve project checks and both Codex links. Include independent controls,
-worker image and policy in the approved scope. Test the approved distribution
-with disposable roots before installation. After the approved local change
+worker image and policy in the approved scope. Before activation, run
+`scripts/run-checks.sh --controller` on a disposable copy of the exact approved
+distribution as described there. Stop before installation if it fails or
+cannot run. Verify the project checks separately. After the approved local change
 run the private controller's `setup` installation step and verify `status`
 before reporting success, including on a resumed action. Reuse existing
 registrations. Keep explicit authentication requirements. Stop on a missing
@@ -74,9 +76,11 @@ Read `docs/interviews.md` and follow it. The parts are:
 5. Add the stack's dependency, build, cache and tool output folders to
    `.gitignore`, and make the linter skip them too: some linters read folders
    Git ignores. Set up the test runner. If it fails when there are no tests,
-   add one test that only proves it runs. Fill in `scripts/run-checks.sh`,
-   deleting the line of any check that doesn't apply, and run it. Fix the setup
-   until it passes.
+   add one test that only proves it runs. This harness counts as a project
+   check. Report that it verifies the test infrastructure only. Each feature
+   still needs its own evidence. Fill in `scripts/run-checks.sh`, delete
+   inapplicable lines and run it. Keep at least one real project command.
+   Fix the setup until it passes.
    Replace `{{SMOKE_COMMAND}}` with one quoted command on the existing line,
    for example `check smoke 'python3 scripts/smoke.py'` for a Python project.
    Exercise the real entry point as a user or consumer would. Check

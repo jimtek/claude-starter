@@ -34,6 +34,7 @@ GROUPS = [
     [
         "test_companion_handoff_references_stop_before_pr_lookup",
         "test_private_records_without_feature_numbers_and_shared_paths",
+        "test_followup_requires_portable_validation_first",
         "test_followup_falls_back_on_uncertain_coverage",
         "test_copied_task_titles_and_public_issue_text",
         "test_draft_and_private_records_normalize_filenames_together",

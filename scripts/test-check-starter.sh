@@ -396,6 +396,160 @@ run_case "company notes can be pushed to the starter" \
 run_case "a companion without a starter remote" pass \
   'companion && git remote remove starter'
 
+section "Portable validation"
+# Exercise the real runner in a disposable project. A diagnostic failure also
+# exits nonzero, so check that the project command never started.
+unreadable_blocks_project() {
+  file=$1
+  edit scripts/run-checks.sh 's/{{TEST_COMMAND}}/touch project-ran/; /{{[A-Z_]*}}/d' &&
+    chmod +x scripts/run-checks.sh && filled_in approved && chmod 000 "$file" || return 1
+  if [ -r "$file" ]; then
+    echo "Run this case as a user who cannot read a mode 000 file" >&2
+    return 1
+  fi
+  result=0
+  scripts/run-checks.sh > "$tmp/project.out" 2>&1 || result=$?
+  chmod u+r "$file" || return 1
+  if [ "$result" -ne 1 ] || [ -e project-ran ] ||
+      ! grep -Fq "unreadable file: $file" "$tmp/project.out" ||
+      ! grep -Fqx '== workflow exit code: 1' "$tmp/project.out"; then
+    cat "$tmp/project.out"
+    return 1
+  fi
+  scripts/run-checks.sh && [ -f project-ran ]
+}
+
+run_case "unreadable feature tasks block project checks" pass \
+  'feature approved approved approved AC1 AC2 && unreadable_blocks_project "$d/tasks.md"'
+run_case "unreadable handoff blocks project checks" pass \
+  'unreadable_blocks_project docs/handoff.md'
+# A record in a folder that cannot be listed or searched is not absent.
+unreachable_folder_blocks_project() {
+  folder=$1 mode=$2
+  edit scripts/run-checks.sh 's/{{TEST_COMMAND}}/touch project-ran/; /{{[A-Z_]*}}/d' &&
+    chmod +x scripts/run-checks.sh && filled_in approved && chmod "$mode" "$folder" || return 1
+  if [ -r "$folder" ] && [ -x "$folder" ]; then
+    echo "Run this case as a user who is denied by a mode $mode folder" >&2
+    return 1
+  fi
+  result=0
+  scripts/run-checks.sh > "$tmp/project.out" 2>&1 || result=$?
+  chmod 755 "$folder" || return 1
+  if [ "$result" -ne 1 ] || [ -e project-ran ] ||
+      ! grep -Fq "unreadable folder: $folder" "$tmp/project.out" ||
+      ! grep -Fqx '== workflow exit code: 1' "$tmp/project.out"; then
+    cat "$tmp/project.out"
+    return 1
+  fi
+  scripts/run-checks.sh && [ -f project-ran ]
+}
+run_case "feature folder without access blocks project checks" pass \
+  'feature approved approved approved AC1 AC2 && unreachable_folder_blocks_project "$d" 000'
+run_case "feature folder without search access blocks project checks" pass \
+  'feature approved approved approved AC1 AC2 && unreachable_folder_blocks_project "$d" 600'
+run_case "unlisted specs folder blocks project checks" pass \
+  'feature approved approved approved AC1 AC2 && unreachable_folder_blocks_project specs 311'
+# The checker also looks for optional records in these folders.
+for folder in .anchor .agents .github .github/workflows; do
+  run_case "optional folder $folder without access blocks project checks" pass \
+    "mkdir -p .agents/skills .github/workflows && unreachable_folder_blocks_project $folder 000"
+done
+# A link that cannot be followed is not an absent record. The retry needs
+# a link that can be followed again, or no link.
+unresolved_link_blocks_project() {
+  path=$1 cause=$2
+  edit scripts/run-checks.sh 's/{{TEST_COMMAND}}/touch project-ran/; /{{[A-Z_]*}}/d' &&
+    chmod +x scripts/run-checks.sh && filled_in approved &&
+    mkdir -p "$(dirname "$path")" || return 1
+  name=$(basename "$path")
+  if [ "$cause" = denied ]; then
+    mkdir "$path.hidden" && mv "$path" "$path.hidden/kept" &&
+      ln -s "$name.hidden/kept" "$path" && chmod 000 "$path.hidden" || return 1
+    if [ -e "$path" ]; then
+      echo "Run this case as a user who is denied by a mode 000 folder" >&2
+      return 1
+    fi
+  else
+    if [ -e "$path" ]; then mv "$path" "$path.kept" || return 1; fi
+    ln -s "$name.missing" "$path" || return 1
+  fi
+  result=0
+  scripts/run-checks.sh > "$tmp/project.out" 2>&1 || result=$?
+  if [ "$cause" = denied ]; then
+    chmod 755 "$path.hidden" || return 1
+  else
+    rm "$path" || return 1
+    if [ -e "$path.kept" ]; then ln -s "$name.kept" "$path" || return 1; fi
+  fi
+  if [ "$result" -ne 1 ] || [ -e project-ran ] ||
+      ! grep -Fq "unreadable link: $path" "$tmp/project.out" ||
+      ! grep -Fqx '== workflow exit code: 1' "$tmp/project.out"; then
+    cat "$tmp/project.out"
+    return 1
+  fi
+  scripts/run-checks.sh && [ -f project-ran ]
+}
+for path in .anchor .anchor/risk-policy.json .agents .agents/skills .github .github/workflows \
+  .github/workflows/starter-checks.yml docs/adopted-repo.md specs/998-linked \
+  specs/999-fixture specs/999-fixture/tasks.md .claude/skills/extra .claude/skills/extra/SKILL.md; do
+  run_case "link $path that cannot be followed blocks project checks" pass \
+    "feature approved approved approved AC1 AC2 && unresolved_link_blocks_project $path missing"
+done
+run_case "link .anchor into a folder without access blocks project checks" pass \
+  'unresolved_link_blocks_project .anchor denied'
+# The checks read every folder in the skill trees.
+for folder in .claude/skills/extra .claude/skills/extra/deep .agents/skills/other; do
+  run_case "skill folder $folder without search access blocks project checks" pass \
+    "mkdir -p .claude/skills/extra/deep .agents/skills/other && unreachable_folder_blocks_project $folder 600"
+done
+# A linked folder hides its records in the same way as a real folder.
+for mode in 600 000; do
+  run_case "linked skill folder without access blocks project checks at mode $mode" pass \
+    "mkdir -p held/extra && ln -s ../../held/extra .claude/skills/extra &&
+     unreachable_folder_blocks_project .claude/skills/extra $mode"
+  run_case "linked feature folder without access blocks project checks at mode $mode" pass \
+    "feature approved approved approved AC1 AC2 && mv specs/999-fixture held-feature &&
+     ln -s ../held-feature specs/999-fixture && unreachable_folder_blocks_project specs/999-fixture $mode"
+done
+run_case "skill folder without any access blocks project checks" pass \
+  'mkdir -p .claude/skills/extra && unreachable_folder_blocks_project .claude/skills/extra 000'
+
+# Run inside a fresh case. The normal checker then verifies the clone result.
+portable_result() {
+  result=0
+  scripts/check-starter.sh --portable > "$tmp/portable.out" 2>&1 || result=$?
+  if [ "$result" != "$1" ] ||
+      { [ "$#" -gt 1 ] && ! grep -Fq "$2" "$tmp/portable.out"; }; then
+    printf 'Expected portable exit %s (%s), got %s\n' "$1" "${2-}" "$result"
+    cat "$tmp/portable.out"
+    return 1
+  fi
+}
+
+run_case "portable validation in a fresh clone" pass \
+  'git init -q . && git config core.hooksPath other && portable_result 0 &&
+   mv .githooks/pre-commit saved-hook && portable_result 1 "missing file: .githooks/pre-commit" &&
+   mv saved-hook .githooks/pre-commit && portable_result 0 &&
+   mv scripts/test_anchor_local.py saved-suite && portable_result 0 &&
+   mv saved-suite scripts/test_anchor_local.py && git config core.hooksPath .githooks'
+run_case "portable validation in a relocated companion" "stale path: //old/team" \
+  'companion && full_test_path "//old/team/e2e/**" &&
+   git remote set-url --push starter https://example.com/starter.git &&
+   portable_result 0 && grep -Fq "//old/team/e2e/**" CLAUDE.md &&
+   settings drop "Edit(//old/team/e2e/**)" && portable_result 1 "protected path:" &&
+   settings add ask "Edit(//old/team/e2e/**)" && portable_result 0 &&
+   mv ../team ../elsewhere && portable_result 1 "not a Git repo" &&
+   mv ../elsewhere ../team && portable_result 0'
+run_case "portable diagnostic status" pass \
+  'cp docs/handoff.md original && yes line | head -n 41 > docs/handoff.md &&
+   portable_result 3 "line limit: docs/handoff.md" &&
+   settings drop "Edit(/.githooks/**)" && portable_result 1 "protected path:" &&
+   settings add ask "Edit(/.githooks/**)" && portable_result 3 &&
+   feature draft approved draft AC1 && portable_result 1 "approval order:" &&
+   feature approved approved approved AC1 && portable_result 1 "criteria coverage:" &&
+   feature approved approved approved AC1 AC2 && portable_result 3 &&
+   mv original docs/handoff.md && portable_result 0'
+
 section "The /anchor command"
 # typed_commands: prints the name of every command this repo lets a user type.
 typed_commands() {

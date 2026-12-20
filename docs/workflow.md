@@ -280,8 +280,19 @@ first for adoption. Keep this order on every invocation.
    `anchor_worker.py`, `pr_candidate.py`, `merge_check.py`, their tests,
    the review and PR actions, reviewer skill, diagrams and workflow.
    Compare both links in `.agents/skills` to their counterparts under
-   `.claude/skills`. Retain the controller test command and its exported
-   script directory alongside every existing project check.
+   `.claude/skills`. Preserve the exported script directory and every project check.
+
+   **Before activation.** The application must run `scripts/run-checks.sh --controller`
+   unpiped in a disposable copy of that approved distribution. Check the source
+   revision and the suite result. Verify the project runner separately in its
+   own disposable layout. On a missing or failed suite, stop before invoking
+   the installer. Preserve the active version. Correct the failure, recheck
+   the approved inputs and repeat before retrying setup, adoption or upgrade.
+
+   The command reports the suite exit status. The installation checks enforce
+   source and policy restrictions and check the required local worker. They
+   do not establish that the application ran the regression suite. Confirm
+   the active pin, mode and required worker after activation and on retry.
 2. For local mode read the previously approved full image ID
    (`sha256:` and 64 lowercase hexadecimal digits) from the independent
    host profile. The image must include the project tools and dependencies,
@@ -394,6 +405,22 @@ refusal and retry the same action after restoring the prerequisite.
   `"timeout"` for an uncertain write and reconcile the remote before
   retrying. No approval covers a merge or a changed proposal.
 
+### Checking the starter as the team repo
+
+Only when the starter itself is the agreed code repo, keep the controller
+suite in the companion's full run as a team check. Use the command in
+`actions/adopt.md` from the copied code root. If the companion already
+uses a parallel test helper, preserve the approved helper and worker count.
+Pass it `"$PWD/scripts/test_anchor_local.py"` from that root. Check the
+test and imported control paths against the candidate. A failure in either
+blocks a clean result. Keep the independent verifier in charge.
+
+During migration, if the installed runner tests its own copy, require a
+separate isolated run of the candidate suite for the same two commits
+before review. Stop on missing or stale proof. A successful installation
+check covers only the distribution. Keep the full parallel coordination
+suite in starter CI and run focused local tests for affected behavior.
+
 ### Targeted local follow-up checks
 
 Reviewer coverage and test execution are separate. Standard reviews still
@@ -420,11 +447,11 @@ commands run from the project root inside the offline worker.
 {
   "runner_sha256": "<64 hexadecimal digits>",
   "commands": {
-    "controller": ["python3", "scripts/test_anchor_local.py"],
+    "portable": ["scripts/check-starter.sh", "--portable"],
     "team-tests": ["/bin/sh", "-ec", "cd ../team && python3 -m unittest discover"],
     "lint": ["/bin/sh", "-ec", "cd ../team && shellcheck scripts/*.sh"]
   },
-  "always": ["lint"],
+  "always": ["portable", "lint"],
   "affected": {
     "project/specs/": ["lint"],
     "team/src/": ["team-tests"],
@@ -432,6 +459,15 @@ commands run from the project root inside the offline worker.
   }
 }
 ```
+
+Put `["scripts/check-starter.sh", "--portable"]` first in `commands`
+and include its key in `always`. Commands run in declaration order.
+The controller compares the argument list directly. A matching name,
+a shell wrapper or an optional check cannot satisfy this rule.
+If the command is missing, different, optional or late, the controller
+uses the full isolated runner with no reuse and reports
+`no approved map or runtime`. Correct the private map and establish a
+fresh full baseline before relying on targeted checks.
 
 Use `project/` for a standalone checkout or the companion. Use `team/`
 only for the second checkout. A trailing slash matches a directory tree.
@@ -450,6 +486,7 @@ reuse. Older reports remain valid but cannot provide this evidence.
 
 Show `verification.ran`, `reused`, `source` when present, and `reason`
 from the controller. A failed or stale check stops before dispatch.
+A targeted run stops at the first failed command, so run the full checks for diagnostics.
 Restore the prerequisite and repeat the same review command. Never
 count a fallback, failed run or missing receipt as a targeted pass.
 
@@ -622,6 +659,26 @@ fresh inputs. Never use publication approval to waive a finding.
 Use this check on both paths before closing the last task and again after
 the merge check for a final review. The second pass covers direct requests,
 resumed sessions and changes since build.
+
+**Changes to verification controls.** At build and again after the merge
+check, compare the actual feature inputs with their base. Include pending
+edits during build. Check both sides of renames and all removals. In a
+companion check the workflow checkout and the code under review. Use the
+installed Git policy for protected checks.
+
+If a controller distribution changes `scripts/anchor_local.py`,
+`scripts/pr_candidate.py`, `scripts/anchor_git.py`, `scripts/anchor_worker.py`
+or `scripts/merge_check.py`, require the complete controller suite on that
+revision. Use `scripts/run-checks.sh --controller` from the copied distribution
+or the equivalent full suite for that same candidate. Never activate candidate
+code to check it. An application-only change adds no maintenance run.
+
+The application selects the checks and verifies that the existing proof
+covers these inputs. The host checks isolation, revisions and the result
+of the commands it runs. A passing worker result alone cannot prove the
+selection was complete. For missing or stale proof use the existing readiness
+steps below. If the approved worker cannot run the required checks, stop
+before completion or dispatch. Restore coverage and retry on current inputs.
 
 1. Read the approved plan's Test strategy. Match each required check,
    including live scenarios, to its task, observed result and tested revision.
@@ -943,6 +1000,28 @@ the full upstream commit together in `.anchor/starter.json`, for example:
   show candidate releases and differences and ask the user to identify the
   baseline. An unknown baseline requires an explicit manual comparison.
 
+### Upgrade the check runner
+
+Use the installed rules for the entire upgrade. Compare the old starter
+runner, the project's runner and the pinned incoming runner. Show the
+exact command diff in the existing preview. Preserve custom runners,
+working directories, quoted commands, stricter team checks, isolation,
+authentication and runtime choices. Stop on unclear ownership. Resolve the
+question and refresh the preview before applying anything.
+
+Move only the stock controller call out of the default run. Keep explicit
+team checks, even when they exercise the controller. For a starter companion,
+include any change to the custom helper's candidate path in the preview.
+Verify that the default run checks the workflow and project. Satisfy the
+old controller requirement separately on the approved distribution before
+activation. Older scripts ignore options. Confirm which tests actually ran
+before relying on `--controller` or `--portable`.
+
+On retry check the committed baseline, approved tree and active pin first.
+Keep an already verified activation if it matches the approved inputs.
+Resume only the missing steps. Preserve the prior installation on failure.
+Stop on inconsistent inputs and rebuild the preview. Keep review history.
+
 ### Manual comparison and application
 
 1. In a disposable clone, compare the baseline and pinned target with
@@ -957,8 +1036,9 @@ the full upstream commit together in `.anchor/starter.json`, for example:
    changes individually. For example, after comparing the checker **and** its
    tests, copy those files from the pinned target into the preview if their
    local behavior is preserved.
-3. Keep custom test paths, commands, permissions, CI choices and project
-   records. Apply spec-template changes under `specs/_template/`. Keep local
+3. Apply “Upgrade the check runner” above. Keep custom test paths, commands,
+   permissions, CI choices and project records. Apply spec-template changes
+   under `specs/_template/`. Keep local
    instructions from renamed or rewritten skills in their replacements and
    update obsolete command references. Respect setup's deleted starter CI
    and project README. Keep the team's repo separate from a companion.

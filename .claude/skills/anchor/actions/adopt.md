@@ -94,8 +94,10 @@ answers to parts 3 and 4, ask for them again before step 5.
      host, including its creation command with and without arguments.
 Follow “Local final reviews” in docs/workflow.md as part of this action.
 Preserve project checks and both Codex links. Include independent controls,
-worker image and policy in the approved scope. Test the approved distribution
-with disposable roots before installation. After the approved local change
+worker image and policy in the approved scope. Before activation, run
+`scripts/run-checks.sh --controller` on a disposable copy of the exact approved
+distribution as described there. Stop before installation if it fails or
+cannot run. Verify the project checks separately. After the approved local change
 run the private controller's `adopt` installation step and verify `status`
 before reporting success, including on a resumed action. Reuse existing
 registrations. Keep explicit authentication requirements. Stop on a missing
@@ -105,10 +107,24 @@ existing registration or failed worker. Report mode, pin and retry command.
    In the `cd` line, replace only the `/..` after the closing parenthesis with
    `/../<Code repo path>`, and leave the rest of the line as it is. For
    `../acme-api`, that part becomes `/../../acme-api`.
+   When the agreed team repo is the starter itself, include its controller
+   suite in part 4. After the runner changes to the team root, add this
+   required team check alongside the approved commands.
+
+       check starter-controller 'python3 -B scripts/test_anchor_local.py'
+
+   Verify that the tests and their imports come from the team revision.
+   Keep an approved parallel test helper when present, as described in
+   “Checking the starter as the team repo” in docs/workflow.md. Do not
+   add this check to an ordinary application.
+
    Use the commands I approved in part 4. Drop test, lint or build lines
    without a matching CI command. For smoke, use an existing team command
    that exercises the entry point locally and checks its result. Drop the
-   smoke line if the team has no such command. Ask me before installing
+   smoke line if the team has no such command. If no approved team command
+   remains, report incomplete verification. Return to part 4 for a team
+   command and rerun the checks. Never substitute a starter test or a
+   placeholder. Ask me before installing
    anything I didn't approve. Run the script, then `git -C <path> status --short`, and tell me if the run left new
    files. If something new fails, propose a narrower command
    that uses the tool's own options. Write what any narrower command leaves out

@@ -723,6 +723,10 @@ def review_map(home, project, revision):
     for names in (always, *affected.values()):
         if not isinstance(names, list) or not names or not set(names) <= commands.keys():
             raise ValueError("unknown or empty check group")
+    # Selection preserves command order, independent of the order in always.
+    first = next(iter(commands))
+    if first not in always or commands[first] != ["scripts/check-starter.sh", "--portable"]:
+        raise ValueError("require mandatory portable validation first")
     for key in affected:
         if (not key.startswith(("project/", "team/")) or not key.split("/", 1)[1].strip("/")
                 or any(part in ("", ".", "..") for part in key.rstrip("/").split("/"))):

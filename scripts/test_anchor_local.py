@@ -1083,12 +1083,15 @@ os.execv(real, [real, *args])
 
     def check_cli_state(self, args, log):
         import os
+        import pwd
         from test_pr_candidate import git
         for repo in args[1:3]:
             self.assertEqual(git(repo, "status", "--porcelain", "--untracked-files=all", "--ignored"), "")
         lines = log.read_text().splitlines()
         self.assertTrue(lines, "the GitHub CLI did not run")
         home = str(args[0].resolve()) + os.sep
+        # The Git helper runs without HOME, even when the test runner sets it.
+        config_dir = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config" / "gh"
         for state, config, settings in zip(lines[::3], lines[1::3], lines[2::3]):
             self.assertTrue(state.startswith(home), state)
             # The controller removes the session folder, so the state must be inside it.
@@ -1096,7 +1099,7 @@ os.execv(real, [real, *args])
             self.assertTrue(session.startswith("session-") and rest == ["state", "gh"], state)
             for repo in args[1:3]:
                 self.assertFalse((state + os.sep).startswith(str(repo.resolve()) + os.sep), state)
-            self.assertEqual(config, str(Path.home() / ".config" / "gh"))
+            self.assertEqual(config, str(config_dir))
             self.assertTrue(str(Path(settings).resolve()).startswith(home), settings)
 
     def test_github_cli_state_stays_outside_checkout(self):
@@ -2235,7 +2238,11 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
             home, project, team, feature = args
             runner = project / "scripts/run-checks.sh"
             runner.parent.mkdir(exist_ok=True)
-            runner.write_text("#!/bin/sh\nset -e\necho controller\necho app\necho lint\n")
+            checker = runner.with_name("check-starter.sh")
+            checker.write_text('#!/bin/sh\n[ "$1" = --portable ] || exit 1\necho portable\n')
+            checker.chmod(0o755)
+            runner.write_text("#!/bin/sh\nset -e\nscripts/check-starter.sh --portable\n"
+                              "echo controller\necho app\necho lint\n")
             runner.chmod(0o755)
             if project != team:
                 spec = tasks.with_name("spec.md")
@@ -2243,8 +2250,10 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
             commit(project)
             profile = {
                 "runner_sha256": hashlib.sha256(runner.read_bytes()).hexdigest(),
-                "commands": {name: ["echo", name] for name in ("controller", "app", "lint")},
-                "always": ["lint"],
+                "commands": {"portable": ["scripts/check-starter.sh", "--portable"],
+                             "controller": ["echo", "controller"], "app": ["echo", "app"],
+                             "lint": ["echo", "lint"]},
+                "always": ["portable", "lint"],
                 "affected": {"project/" + feature + "/tasks.md": ["lint"],
                              "project/app": ["app"], "team/app": ["app"],
                              "project/shared": ["app", "controller"]},
@@ -2306,7 +2315,7 @@ if q.get("argv", [None])[0] == "push":
                     commit(team)
                 report = review()
                 proof = report["verification"]
-                self.assertEqual(proof["ran"], ["app", "lint"] if followup else ["scripts/run-checks.sh"])
+                self.assertEqual(proof["ran"], ["portable", "app", "lint"] if followup else ["scripts/run-checks.sh"])
                 self.assertEqual(proof["reused"], ["controller"] if followup else [])
                 if followup:
                     commit(project)
@@ -2349,7 +2358,7 @@ if q.get("argv", [None])[0] == "push":
                 worker.assert_called_once_with(*args[:3], "verify", default_branch="main")
             source.write_bytes(saved)
         for path, change in ((runtime, lambda data: [dict(data[0], image="sha256:" + "b"*64)]),
-                             (profile, lambda data: dict(data, always=["app", "lint"]))):
+                             (profile, lambda data: dict(data, always=["portable", "app", "lint"]))):
             before = path.read_bytes()
             path.write_text(json.dumps(change(json.loads(before))))
             with patch.object(local, "run_checks", return_value={}) as worker:
@@ -2419,7 +2428,7 @@ if q.get("argv", [None])[0] == "push":
                                                        heads, active.pin, False)
                         return proof["ran"]
 
-                self.assertEqual(planned(), ["lint"])
+                self.assertEqual(planned(), ["portable", "lint"])
                 branch = "update-" + team.name
                 git(root, "checkout", "-qb", branch)
                 git(root, "update-index", "--cacheinfo", "160000", git(root, "rev-parse", "HEAD"), "dep")
@@ -2429,7 +2438,7 @@ if q.get("argv", [None])[0] == "push":
                 git(root, "update-index", "--cacheinfo", "160000", original, "dep")
                 git(root, "commit", "-qm", "Restore dependency")
                 with self.subTest(root=root.name, companion=team != project, mapped=True):
-                    self.assertEqual(planned(), ["app", "lint"])
+                    self.assertEqual(planned(), ["portable", "app", "lint"])
                 git(root, "update-index", "--cacheinfo", "160000", git(root, "rev-parse", "HEAD"), "unknown")
                 git(root, "commit", "-qm", "Advance unmapped dependency")
                 with self.subTest(root=root.name, companion=team != project, mapped=False):
@@ -2451,7 +2460,7 @@ if q.get("argv", [None])[0] == "push":
             store = local.LocalEvidence(home, project, team)
             key = report["key"]
             record = store.original(key)
-            record["verification"].update(ran=["lint"], reused=["controller", "app"])
+            record["verification"].update(ran=["portable", "lint"], reused=["controller", "app"])
             store.persist(key, record, store.path(key).read_bytes())
             commit(project)
             with self.subTest(companion=project != team), \
@@ -2537,11 +2546,11 @@ if q.get("argv", [None])[0] == "push":
 
                 def observe(request):
                     proof = request["verification"]
-                    self.assertEqual(proof["ran"], ["app", "lint"])
+                    self.assertEqual(proof["ran"], ["portable", "app", "lint"])
                     self.assertEqual(proof["reused"], ["controller"])
                     self.assertEqual(proof["source"], second["heads"])
                     self.assertEqual(worker.call_args.kwargs["selection"]["commands"],
-                                     [["echo", "app"], ["echo", "lint"]])
+                                     [["scripts/check-starter.sh", "--portable"], ["echo", "app"], ["echo", "lint"]])
                     return self.reply(request)
 
                 worker.side_effect = passed
@@ -2579,12 +2588,12 @@ if q.get("argv", [None])[0] == "push":
                     commit(args[2])
                     result = review()
                     self.assertIsNotNone(runs[-1][1], "contained follow-up ran the full suite")
-                    self.assertEqual(runs[-1][1]["commands"], [["echo", "app"], ["echo", "lint"]])
+                    self.assertEqual(runs[-1][1]["commands"], [["scripts/check-starter.sh", "--portable"], ["echo", "app"], ["echo", "lint"]])
                     self.assertEqual(requests[-1]["scope"], "full" if args[1] == args[2] else "focused eligible")
                     proof = requests[-1]["verification"]
                     self.assertEqual(proof["source"], first)
                     self.assertEqual(proof["reused"], ["controller"])
-                    self.assertEqual(proof["ran"], ["app", "lint"])
+                    self.assertEqual(proof["ran"], ["portable", "app", "lint"])
                     self.assertEqual(result["verification"], proof)
                     self.assertEqual(review(), result)
                     self.assertEqual(len(requests), 2)
@@ -2592,6 +2601,52 @@ if q.get("argv", [None])[0] == "push":
                     commit(args[1])
                     local.verify_local(*args, default_branch="main")
                     self.assertEqual(runs[-1], ("verify", None))
+
+    def test_followup_requires_portable_validation_first(self):
+        import json
+        from test_pr_candidate import commit
+
+        for args, tasks, profile, heads in self.mapped_reviews():
+            home, project, team, feature = args
+            store = local.LocalEvidence(*args[:3])
+            pin = local.installation(*args[:3]).pin
+            path = home / "review-checks.json"
+            others = dict(profile["commands"])
+            portable = others.pop("portable")
+            cases = {
+                "omitted": (others, ["lint"]),
+                "optional": (profile["commands"], ["lint"]),
+                "wrong command": ({"portable": ["echo", *portable], **others}, profile["always"]),
+                "late": ({**others, "portable": portable}, profile["always"]),
+                "valid": ({"workflow": portable, **others}, ["lint", "workflow"]),
+            }
+            for number, (case, (commands, always)) in enumerate(cases.items(), 1):
+                with self.subTest(layout=team.name, case=case):
+                    # Keep this map unchanged from a full run through its follow-up.
+                    path.write_text(json.dumps(dict(profile, commands=commands, always=always)))
+                    base, before = tasks.read_text(), heads()
+                    full, selection = local.review_checks(store, feature, base, before, pin, True)
+                    self.assertIsNone(selection)
+                    response = self.reply(dict(project=project, code=team, round=number,
+                                               heads=before, run_id="fixture"))
+                    key = store.capture(feature, before, base, response["response"],
+                                        response["entry"], verification=full)
+                    store.save(key, before)
+                    commit(project)
+                    (team / "app").write_text(case)
+                    commit(team)
+                    proof, selection = local.review_checks(store, feature, tasks.read_text(), heads(), pin, False)
+                    if case == "valid":
+                        self.assertEqual(proof["ran"], ["workflow", "app", "lint"])
+                        self.assertEqual(proof["reused"], ["controller"])
+                        self.assertEqual(selection["commands"], [portable, ["echo", "app"], ["echo", "lint"]])
+                    else:
+                        self.assertIsNone(selection)
+                        self.assertEqual(proof["ran"], ["scripts/run-checks.sh"])
+                        self.assertEqual(proof["reused"], [])
+                        self.assertEqual(proof["reason"], "no approved map or runtime")
+                        with self.assertRaises(ValueError):
+                            local.review_map(home, project, heads()[0])
 
     def test_followup_falls_back_on_uncertain_coverage(self):
         import json

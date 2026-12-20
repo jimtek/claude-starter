@@ -640,6 +640,139 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue(any("clone " in call for call in calls))
         self.assertTrue(any("checkout " in call for call in calls))
 
+    def test_empty_project_requires_a_project_command(self):
+        runner = SCRIPT.with_name("run-checks.sh").read_text()
+        checker = self.check.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        self.check.with_name("test_anchor_local.py").write_text("print('controller passed')\n")
+        for harness in (False, True):
+            with self.subTest(harness=harness):
+                configured = runner.replace("{{TEST_COMMAND}}", "echo harness ran") if harness else runner
+                self.check.write_text("".join(line for line in configured.splitlines(True) if "{{" not in line))
+                result = subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True)
+                if harness:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("harness ran", result.stdout.splitlines())
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertNotIn("All checks passed", result.stdout)
+                    self.assertIn("incomplete", result.stderr.lower())
+                    self.assertIn("check test '", result.stderr)
+                    self.assertIn("scripts/run-checks.sh", result.stderr)
+
+    def run_single_check(self, line):
+        template = SCRIPT.with_name("run-checks.sh").read_text()
+        configured = template.replace("check test '{{TEST_COMMAND}}'", line)
+        self.check.write_text("".join(row for row in configured.splitlines(True) if "{{" not in row))
+        return subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True)
+
+    def test_team_controller_label_counts(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        (tests / "test_controller.py").write_text("print('team test ran')\n")
+        result = self.run_single_check("check controller 'python3 -B tests/test_controller.py'")
+        self.assertIn("team test ran", result.stdout.splitlines())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("All checks passed", result.stdout)
+
+    def test_stock_controller_alone_is_incomplete(self):
+        self.check.with_name("test_anchor_local.py").write_text("print('stock suite ran')\n")
+        for label in ("controller", "test"):
+            for command in ('python3 "$ANCHOR_SCRIPTS/test_anchor_local.py"', 'python3 -B scripts/test_anchor_local.py'):
+                with self.subTest(label=label, command=command):
+                    result = self.run_single_check(f"check {label} '{command}'")
+                    self.assertIn("stock suite ran", result.stdout.splitlines())
+                    self.assertIn(f"== {label} exit code: 0", result.stdout)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Verification incomplete", result.stderr)
+                    self.assertNotIn("All checks passed", result.stdout)
+
+    def test_blank_command_exits_two(self):
+        for command in ("", "   ", " \t\n "):
+            with self.subTest(command=command):
+                result = self.run_single_check(f"check test '{command}'")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("test needs one quoted command", result.stderr)
+                self.assertNotIn("All checks passed", result.stdout)
+
+    def test_controller_mode_runs_only_the_source_suite(self):
+        template = SCRIPT.with_name("run-checks.sh").read_text()
+        suite = self.check.with_name("test_anchor_local.py")
+        self.check.with_name("anchor_local.py").touch()
+        marker = self.repo / "project-ran"
+
+        def maintenance():
+            return subprocess.run([self.check, "--controller"], cwd=self.root, text=True, capture_output=True)
+
+        self.check.write_text(template.replace("{{TEST_COMMAND}}", "touch project-ran"))
+        passed = 'from pathlib import Path\nassert Path("scripts/test_anchor_local.py").samefile(__file__)\nprint("suite ran")\n'
+        suite.write_text(passed)
+        result = maintenance()
+        self.assertFalse(marker.exists(), "maintenance executed a project command")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("suite ran", result.stdout.splitlines())
+        self.assertNotIn("All checks passed", result.stdout)
+        self.check.write_text(template)
+        suite.write_text("raise SystemExit('controller regression')\n")
+        failed = maintenance()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("controller regression", failed.stderr)
+        suite.unlink()
+        self.assertNotEqual(maintenance().returncode, 0)
+        suite.write_text(passed)
+        self.assertEqual(maintenance().returncode, 0)
+
+    def project_runner(self, team=False, test="echo project"):
+        runner = SCRIPT.with_name("run-checks.sh").read_text()
+        if team:
+            runner = runner.replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")/../../team repo"')
+        runner = runner.replace("{{TEST_COMMAND}}", test).replace("{{LINT_COMMAND}}", "echo lint")
+        self.check.write_text("".join(line for line in runner.splitlines(True) if "{{" not in line))
+        self.check.with_name("test_anchor_local.py").write_text("print('maintenance')\n")
+        self.check.with_name("anchor_local.py").touch()
+        checker = self.check.with_name("check-starter.sh")
+        checker.write_text('#!/bin/sh\n[ "$1" = --portable ] || exit 2\necho workflow\n'
+                           'exit "${VALIDATION_STATUS:-0}"\n')
+        checker.chmod(0o755)
+        return checker
+
+    def test_project_checks_use_the_workflow_root_and_code_root(self):
+        team = self.root / "team repo"
+        team.mkdir()
+        for root in (self.repo, team):
+            with self.subTest(root=root):
+                checker = self.project_runner(root == team, "pwd -P")
+                result = subprocess.run([self.check], cwd=self.root, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertNotIn("maintenance", lines)
+                self.assertIn("workflow", lines)
+                self.assertLess(lines.index("workflow"), lines.index(str(root.resolve())))
+                self.assertIn("lint", lines)
+                checker.unlink()
+                missing = subprocess.run([self.check], cwd=self.root, text=True, capture_output=True)
+                self.assertNotEqual(missing.returncode, 0)
+                self.assertNotIn(str(root.resolve()), missing.stdout.splitlines())
+
+    def test_workflow_failure_limits_project_execution(self):
+        import os
+        self.project_runner()
+        for status in (1, 2, 3, 42):
+            with self.subTest(status=status):
+                result = subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True,
+                                        env=dict(os.environ, VALIDATION_STATUS=str(status)))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("workflow", result.stdout.splitlines())
+                for marker in ("project", "lint"):
+                    self.assertEqual(marker in result.stdout.splitlines(), status == 3)
+                self.assertNotIn("All checks passed", result.stdout)
+        self.project_runner(test="exit 5")
+        failed = subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("test exit code: 5", failed.stdout)
+        self.assertIn("lint exit code: 0", failed.stdout)
+
     def configure_smoke(self, command):
         runner = SCRIPT.with_name("run-checks.sh").read_text()
         self.check.write_text(runner.replace("{{TEST_COMMAND}}", "python3 -B -m unittest")
@@ -1908,6 +2041,98 @@ if mode == "nonzero":
         clean = Path(json.loads(proc.stdout)["project"])
         self.assertFalse((clean / "lesson.txt").exists())
         self.assertIn(head, self.verify(True, clean).stdout)
+
+    def test_candidate_suite_alone_counts(self):
+        # 019-AC3, AC9: the same label can run either copy of the suite.
+        adopt = SCRIPT.parents[1] / ".claude/skills/anchor/actions/adopt.md"
+        [command] = [line.strip() for line in adopt.read_text().splitlines()
+                     if line.strip().startswith("check starter-controller ")]
+        checker = self.check.with_name("check-starter.sh")
+        checker.write_text('#!/bin/sh\n[ "$1" = --portable ] || exit 2\necho portable\n')
+        checker.chmod(0o755)
+        self.check.with_name("test_anchor_local.py").write_text("print('installed suite')\n")
+
+        def stock_only(result):
+            self.assertIn("installed suite", result.stdout.splitlines())
+            self.assertIn("== starter-controller exit code: 0", result.stdout)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("Verification incomplete", result.stderr)
+            self.assertNotIn("All checks passed", result.stdout)
+
+        stock_only(self.run_single_check(command))
+        team = self.root / "team repo"
+        init(team)
+        scripts = team / "scripts"
+        scripts.mkdir()
+        (scripts / "anchor_local.py").touch()
+        (scripts / "test_anchor_local.py").write_text(
+            "from pathlib import Path\nimport anchor_local\n"
+            "print('suite', Path(__file__).resolve())\n"
+            "print('control', Path(anchor_local.__file__).resolve())\n")
+        self.base = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team repo\n")
+        runner = self.check.read_text().replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")/../../team repo"')
+        installed = """check starter-controller 'python3 -B "$ANCHOR_SCRIPTS/test_anchor_local.py"'"""
+        self.check.write_text(runner.replace(command, installed))
+        stock_only(subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True))
+
+        self.check.write_text(runner)
+        self.record(companion=", companion " + commit(self.repo))
+        snapshot = self.invoke("snapshot", str(self.root / "trial"))
+        self.assertEqual(snapshot.returncode, 0, snapshot.stderr)
+        copies = json.loads(snapshot.stdout)
+        candidate = Path(copies["code"]).resolve() / "scripts"
+        result = self.verify(True, Path(copies["project"]))
+        lines = result.stdout.splitlines()
+        self.assertLess(lines.index("portable"), lines.index(f"suite {candidate / 'test_anchor_local.py'}"))
+        self.assertIn(f"control {candidate / 'anchor_local.py'}", lines)
+        self.assertNotIn("installed suite", lines)
+        self.assertIn("All checks passed", lines)
+
+    def test_companion_cannot_mask_candidate_controller_failures(self):
+        team = self.root / "starter"
+        init(team)
+        scripts = team / "scripts"
+        scripts.mkdir()
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../starter\n")
+        installed = self.check.parent
+        (installed / "anchor_local.py").write_text("ok = True\n")
+        (installed / "test_anchor_local.py").write_text("import anchor_local\nassert anchor_local.ok\n")
+        checker = installed / "check-starter.sh"
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        # Exercise the actual command supplied during adoption, including its working directory.
+        adopt = SCRIPT.parents[1] / ".claude/skills/anchor/actions/adopt.md"
+        commands = [line.strip() for line in adopt.read_text().splitlines()
+                    if line.strip().startswith("check starter-controller ")]
+        runner = SCRIPT.with_name("run-checks.sh").read_text()
+        runner = runner.replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")/../../starter"')
+        runner = runner.replace("check test '{{TEST_COMMAND}}'", "\n".join(["check test 'echo project'", *commands]))
+        self.check.write_text("".join(line for line in runner.splitlines(True) if "{{" not in line))
+        empty_history = self.tasks.read_text()
+        for fault in ("test", "import", None):
+            with self.subTest(fault=fault):
+                (scripts / "anchor_local.py").write_text(f"ok = {fault != 'import'}\n")
+                (scripts / "test_anchor_local.py").write_text(
+                    "from pathlib import Path\nimport anchor_local\n"
+                    "print('suite', Path(__file__).resolve())\n"
+                    "print('control', Path(anchor_local.__file__).resolve())\n"
+                    "if not anchor_local.ok: raise SystemExit('candidate import failed')\n"
+                    + ("raise SystemExit('candidate test failed')\n" if fault == "test" else ""))
+                self.base = commit(team)
+                self.tasks.write_text(empty_history)
+                self.record(companion=", companion " + commit(self.repo))
+                snapshot = self.invoke("snapshot", str(self.root / f"snapshot-{fault}"))
+                self.assertEqual(snapshot.returncode, 0, snapshot.stderr)
+                copies = json.loads(snapshot.stdout)
+                result = self.verify(fault is None, Path(copies["project"]))
+                candidate = Path(copies["code"]).resolve() / "scripts"
+                self.assertIn(f"suite {candidate / 'test_anchor_local.py'}", result.stdout.splitlines())
+                self.assertIn(f"control {candidate / 'anchor_local.py'}", result.stdout.splitlines())
+                if fault:
+                    self.assertIn(f"candidate {fault} failed", result.stderr)
 
     def test_companion_checks_committed_code(self):
         team = self.root / "team repo"

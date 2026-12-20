@@ -405,6 +405,22 @@ refusal and retry the same action after restoring the prerequisite.
   `"timeout"` for an uncertain write and reconcile the remote before
   retrying. No approval covers a merge or a changed proposal.
 
+### Checking the starter as the team repo
+
+Only when the starter itself is the agreed code repo, keep the controller
+suite in the companion's full run as a team check. Use the command in
+`actions/adopt.md` from the copied code root. If the companion already
+uses a parallel test helper, preserve the approved helper and worker count.
+Pass it `"$PWD/scripts/test_anchor_local.py"` from that root. Check the
+test and imported control paths against the candidate. A failure in either
+blocks a clean result. Keep the independent verifier in charge.
+
+During migration, if the installed runner tests its own copy, require a
+separate isolated run of the candidate suite for the same two commits
+before review. Stop on missing or stale proof. A successful installation
+check covers only the distribution. Keep the full parallel coordination
+suite in starter CI and run focused local tests for affected behavior.
+
 ### Targeted local follow-up checks
 
 Reviewer coverage and test execution are separate. Standard reviews still

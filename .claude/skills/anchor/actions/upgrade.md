@@ -78,6 +78,9 @@ existing registration or failed worker. Report mode, pin and retry command.
 Use the approved upstream pin and a separate clean source clone.
 For pre-registration installations use the migration rule in the guide.
 Keep the separate controller result alongside all preserved project results.
+When the starter is the team repo, follow “Checking the starter as the
+team repo” in docs/workflow.md. Preview the candidate suite path for
+any custom helper and preserve its worker count.
 Never overwrite the previous policy or silently reset the runtime.
 
 7. Commit the verified tree in scratch with the starting commit as first

@@ -107,6 +107,17 @@ existing registration or failed worker. Report mode, pin and retry command.
    In the `cd` line, replace only the `/..` after the closing parenthesis with
    `/../<Code repo path>`, and leave the rest of the line as it is. For
    `../acme-api`, that part becomes `/../../acme-api`.
+   When the agreed team repo is the starter itself, include its controller
+   suite in part 4. After the runner changes to the team root, add this
+   required team check alongside the approved commands.
+
+       check starter-controller 'python3 -B scripts/test_anchor_local.py'
+
+   Verify that the tests and their imports come from the team revision.
+   Keep an approved parallel test helper when present, as described in
+   “Checking the starter as the team repo” in docs/workflow.md. Do not
+   add this check to an ordinary application.
+
    Use the commands I approved in part 4. Drop test, lint or build lines
    without a matching CI command. For smoke, use an existing team command
    that exercises the entry point locally and checks its result. Drop the

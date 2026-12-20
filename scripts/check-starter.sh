@@ -24,10 +24,15 @@ fail() {
 }
 
 # Keep the existing rules for missing files. Block unreadable files
-# before checking approval status or document length.
+# before checking approval status or document length. A folder without
+# read or search access hides its records, so they would look absent.
 check_readable() {
   if [ -f "$1" ] && [ ! -r "$1" ]; then
     fail "unreadable file: $1"
+    exit 1
+  fi
+  if [ -d "$1" ] && { [ ! -r "$1" ] || [ ! -x "$1" ]; }; then
+    fail "unreadable folder: $1"
     exit 1
   fi
 }
@@ -486,9 +491,11 @@ listed_criteria() {
          }
        }' "$1" 2>/dev/null | sort -u
 }
+check_readable specs
 for dir in specs/*/; do
   dir=${dir%/}
   [ -d "$dir" ] && [ "$dir" != specs/_template ] || continue
+  check_readable "$dir"
   for f in "$dir/spec.md" "$dir/plan.md" "$dir/tasks.md"; do
     check_readable "$f"
   done

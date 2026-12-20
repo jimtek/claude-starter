@@ -502,6 +502,17 @@ for folder in .claude/skills/extra .claude/skills/extra/deep .agents/skills/othe
   run_case "skill folder $folder without search access blocks project checks" pass \
     "mkdir -p .claude/skills/extra/deep .agents/skills/other && unreachable_folder_blocks_project $folder 600"
 done
+# A linked folder hides its records in the same way as a real folder.
+for mode in 600 000; do
+  run_case "linked skill folder without access blocks project checks at mode $mode" pass \
+    "mkdir -p held/extra && ln -s ../../held/extra .claude/skills/extra &&
+     unreachable_folder_blocks_project .claude/skills/extra $mode"
+  run_case "linked feature folder without access blocks project checks at mode $mode" pass \
+    "feature approved approved approved AC1 AC2 && mv specs/999-fixture held-feature &&
+     ln -s ../held-feature specs/999-fixture && unreachable_folder_blocks_project specs/999-fixture $mode"
+done
+run_case "skill folder without any access blocks project checks" pass \
+  'mkdir -p .claude/skills/extra && unreachable_folder_blocks_project .claude/skills/extra 000'
 
 # Run inside a fresh case. The normal checker then verifies the clone result.
 portable_result() {

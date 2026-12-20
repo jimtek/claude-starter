@@ -9,11 +9,16 @@ export ANCHOR_SCRIPTS
 failures=0
 project_checks=0
 check() {
-  if [ "$#" -ne 2 ] || [ -z "$2" ]; then
-    echo "$1 needs one quoted command" >&2
-    exit 2
-  fi
-  if [ "$1" != controller ]; then project_checks=$((project_checks + 1)); fi
+  case "$#:${2-}" in
+    2:*[![:space:]]*) ;;
+    *) echo "$1 needs one quoted command" >&2; exit 2 ;;
+  esac
+  # Older runners can call the stock suite under any label. Match its
+  # script name as a whole argument or path, including quoted paths.
+  case " $2 " in
+    *[[:space:]/\"\']test_anchor_local.py[[:space:]\"\']*) ;;
+    *) project_checks=$((project_checks + 1)) ;;
+  esac
   echo "== $1: $2"
   sh -c "$2"
   code=$?

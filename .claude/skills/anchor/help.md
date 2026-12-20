@@ -143,6 +143,10 @@ Build one task. Run the required checks without starting a reviewer.
 If tasks remain, continue with the next build. After the last task,
 request a final review before publication.
 
+For a direct build, follow the current task, its purpose and what remains.
+If work stops, Anchor explains how to continue. After the last task,
+it walks you through the feature and identifies any checks still pending.
+
 Anchor draws the task's sequence, writes failing tests, and shows
 the evidence. After workflow approval, it implements the task, then checks
 the diagram against the code. For an approved verification-only task on

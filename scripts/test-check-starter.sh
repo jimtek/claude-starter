@@ -396,6 +396,43 @@ run_case "company notes can be pushed to the starter" \
 run_case "a companion without a starter remote" pass \
   'companion && git remote remove starter'
 
+section "Portable validation"
+# Run inside a fresh case. The normal checker then verifies the clone result.
+portable_result() {
+  result=0
+  scripts/check-starter.sh --portable > "$tmp/portable.out" 2>&1 || result=$?
+  if [ "$result" != "$1" ] ||
+      { [ "$#" -gt 1 ] && ! grep -Fq "$2" "$tmp/portable.out"; }; then
+    printf 'Expected portable exit %s (%s), got %s\n' "$1" "${2-}" "$result"
+    cat "$tmp/portable.out"
+    return 1
+  fi
+}
+
+run_case "portable validation in a fresh clone" pass \
+  'git init -q . && git config core.hooksPath other && portable_result 0 &&
+   mv .githooks/pre-commit saved-hook && portable_result 1 "missing file: .githooks/pre-commit" &&
+   mv saved-hook .githooks/pre-commit && portable_result 0 &&
+   mv scripts/test_anchor_local.py saved-suite && portable_result 0 &&
+   mv saved-suite scripts/test_anchor_local.py && git config core.hooksPath .githooks'
+run_case "portable validation in a relocated companion" "stale path: //old/team" \
+  'companion && full_test_path "//old/team/e2e/**" &&
+   git remote set-url --push starter https://example.com/starter.git &&
+   portable_result 0 && grep -Fq "//old/team/e2e/**" CLAUDE.md &&
+   settings drop "Edit(//old/team/e2e/**)" && portable_result 1 "protected path:" &&
+   settings add ask "Edit(//old/team/e2e/**)" && portable_result 0 &&
+   mv ../team ../elsewhere && portable_result 1 "not a Git repo" &&
+   mv ../elsewhere ../team && portable_result 0'
+run_case "portable diagnostic status" pass \
+  'cp docs/handoff.md original && yes line | head -n 41 > docs/handoff.md &&
+   portable_result 3 "line limit: docs/handoff.md" &&
+   settings drop "Edit(/.githooks/**)" && portable_result 1 "protected path:" &&
+   settings add ask "Edit(/.githooks/**)" && portable_result 3 &&
+   feature draft approved draft AC1 && portable_result 1 "approval order:" &&
+   feature approved approved approved AC1 && portable_result 1 "criteria coverage:" &&
+   feature approved approved approved AC1 AC2 && portable_result 3 &&
+   mv original docs/handoff.md && portable_result 0'
+
 section "The /anchor command"
 # typed_commands: prints the name of every command this repo lets a user type.
 typed_commands() {

@@ -990,6 +990,28 @@ the full upstream commit together in `.anchor/starter.json`, for example:
   show candidate releases and differences and ask the user to identify the
   baseline. An unknown baseline requires an explicit manual comparison.
 
+### Upgrade the check runner
+
+Use the installed rules for the entire upgrade. Compare the old starter
+runner, the project's runner and the pinned incoming runner. Show the
+exact command diff in the existing preview. Preserve custom runners,
+working directories, quoted commands, stricter team checks, isolation,
+authentication and runtime choices. Stop on unclear ownership. Resolve the
+question and refresh the preview before applying anything.
+
+Move only the stock controller call out of the default run. Keep explicit
+team checks, even when they exercise the controller. For a starter companion,
+include any change to the custom helper's candidate path in the preview.
+Verify that the default run checks the workflow and project. Satisfy the
+old controller requirement separately on the approved distribution before
+activation. Older scripts ignore options. Confirm which tests actually ran
+before relying on `--controller` or `--portable`.
+
+On retry check the committed baseline, approved tree and active pin first.
+Keep an already verified activation if it matches the approved inputs.
+Resume only the missing steps. Preserve the prior installation on failure.
+Stop on inconsistent inputs and rebuild the preview. Keep review history.
+
 ### Manual comparison and application
 
 1. In a disposable clone, compare the baseline and pinned target with
@@ -1004,8 +1026,9 @@ the full upstream commit together in `.anchor/starter.json`, for example:
    changes individually. For example, after comparing the checker **and** its
    tests, copy those files from the pinned target into the preview if their
    local behavior is preserved.
-3. Keep custom test paths, commands, permissions, CI choices and project
-   records. Apply spec-template changes under `specs/_template/`. Keep local
+3. Apply “Upgrade the check runner” above. Keep custom test paths, commands,
+   permissions, CI choices and project records. Apply spec-template changes
+   under `specs/_template/`. Keep local
    instructions from renamed or rewritten skills in their replacements and
    update obsolete command references. Respect setup's deleted starter CI
    and project README. Keep the team's repo separate from a companion.

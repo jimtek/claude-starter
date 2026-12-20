@@ -447,11 +447,11 @@ commands run from the project root inside the offline worker.
 {
   "runner_sha256": "<64 hexadecimal digits>",
   "commands": {
-    "controller": ["python3", "scripts/test_anchor_local.py"],
+    "portable": ["scripts/check-starter.sh", "--portable"],
     "team-tests": ["/bin/sh", "-ec", "cd ../team && python3 -m unittest discover"],
     "lint": ["/bin/sh", "-ec", "cd ../team && shellcheck scripts/*.sh"]
   },
-  "always": ["lint"],
+  "always": ["portable", "lint"],
   "affected": {
     "project/specs/": ["lint"],
     "team/src/": ["team-tests"],
@@ -459,6 +459,15 @@ commands run from the project root inside the offline worker.
   }
 }
 ```
+
+Put `["scripts/check-starter.sh", "--portable"]` first in `commands`
+and include its key in `always`. Commands run in declaration order.
+The controller compares the argument list directly. A matching name,
+a shell wrapper or an optional check cannot satisfy this rule.
+If the command is missing, different, optional or late, the controller
+uses the full isolated runner with no reuse and reports
+`no approved map or runtime`. Correct the private map and establish a
+fresh full baseline before relying on targeted checks.
 
 Use `project/` for a standalone checkout or the companion. Use `team/`
 only for the second checkout. A trailing slash matches a directory tree.

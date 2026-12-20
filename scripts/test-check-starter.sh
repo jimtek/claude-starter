@@ -449,6 +449,11 @@ run_case "feature folder without search access blocks project checks" pass \
   'feature approved approved approved AC1 AC2 && unreachable_folder_blocks_project "$d" 600'
 run_case "unlisted specs folder blocks project checks" pass \
   'feature approved approved approved AC1 AC2 && unreachable_folder_blocks_project specs 311'
+# The checker also looks for optional records in these folders.
+for folder in .anchor .agents .github .github/workflows; do
+  run_case "optional folder $folder without access blocks project checks" pass \
+    "mkdir -p .agents/skills .github/workflows && unreachable_folder_blocks_project $folder 000"
+done
 
 # Run inside a fresh case. The normal checker then verifies the clone result.
 portable_result() {

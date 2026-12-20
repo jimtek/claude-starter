@@ -397,6 +397,33 @@ run_case "a companion without a starter remote" pass \
   'companion && git remote remove starter'
 
 section "Portable validation"
+# Exercise the real runner in a disposable project. A diagnostic failure also
+# exits nonzero, so check that the project command never started.
+unreadable_blocks_project() {
+  file=$1
+  edit scripts/run-checks.sh 's/{{TEST_COMMAND}}/touch project-ran/; /{{[A-Z_]*}}/d' &&
+    chmod +x scripts/run-checks.sh && filled_in approved && chmod 000 "$file" || return 1
+  if [ -r "$file" ]; then
+    echo "Run this case as a user who cannot read a mode 000 file" >&2
+    return 1
+  fi
+  result=0
+  scripts/run-checks.sh > "$tmp/project.out" 2>&1 || result=$?
+  chmod u+r "$file" || return 1
+  if [ "$result" -ne 1 ] || [ -e project-ran ] ||
+      ! grep -Fq "unreadable file: $file" "$tmp/project.out" ||
+      ! grep -Fqx '== workflow exit code: 1' "$tmp/project.out"; then
+    cat "$tmp/project.out"
+    return 1
+  fi
+  scripts/run-checks.sh && [ -f project-ran ]
+}
+
+run_case "unreadable feature tasks block project checks" pass \
+  'feature approved approved approved AC1 AC2 && unreadable_blocks_project "$d/tasks.md"'
+run_case "unreadable handoff blocks project checks" pass \
+  'unreadable_blocks_project docs/handoff.md'
+
 # Run inside a fresh case. The normal checker then verifies the clone result.
 portable_result() {
   result=0

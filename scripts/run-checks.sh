@@ -13,9 +13,28 @@ check() {
     2:*[![:space:]]*) ;;
     *) echo "$1 needs one quoted command" >&2; exit 2 ;;
   esac
-  # Older runners can call the stock suite under any label. Match its
-  # script name as a whole argument or path, including quoted paths.
+  # A starter companion can run the team suite directly or through its
+  # four-worker helper. Only count those commands from the recorded checkout.
+  # Match the literal commands before the child shell expands their paths.
+  # shellcheck disable=SC2016
   case " $2 " in
+    ' python3 -B scripts/test_anchor_local.py '|\
+    ' python3 -B "$ANCHOR_SCRIPTS/../tests/run_controller.py" "$PWD/scripts/test_anchor_local.py" ')
+      workflow=$ANCHOR_SCRIPTS/..
+      if [ -f "$workflow/docs/adopted-repo.md" ] && [ ! . -ef "$workflow" ] &&
+         team=$(awk '/^- Code repo:/ {
+           sub(/^- Code repo:[ \t]*/, "")
+           gsub(/`/, "")
+           sub(/[ \t\r]+$/, "")
+           print
+         }' "$workflow/docs/adopted-repo.md") &&
+         [ . -ef "$workflow/$team" ] && [ -f scripts/test_anchor_local.py ] &&
+         [ ! -L scripts ] && [ ! -L scripts/test_anchor_local.py ] &&
+         [ ! scripts/test_anchor_local.py -ef "$ANCHOR_SCRIPTS/test_anchor_local.py" ]; then
+        project_checks=$((project_checks + 1))
+      fi
+      ;;
+    # Older runners can call the stock suite under any label.
     *[[:space:]/\"\']test_anchor_local.py[[:space:]\"\']*) ;;
     *) project_checks=$((project_checks + 1)) ;;
   esac

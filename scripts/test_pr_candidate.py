@@ -1957,6 +1957,50 @@ if mode == "nonzero":
         self.assertFalse((clean / "lesson.txt").exists())
         self.assertIn(head, self.verify(True, clean).stdout)
 
+    def test_companion_cannot_mask_candidate_controller_failures(self):
+        team = self.root / "starter"
+        init(team)
+        scripts = team / "scripts"
+        scripts.mkdir()
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../starter\n")
+        installed = self.check.parent
+        (installed / "anchor_local.py").write_text("ok = True\n")
+        (installed / "test_anchor_local.py").write_text("import anchor_local\nassert anchor_local.ok\n")
+        checker = installed / "check-starter.sh"
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        # Exercise the actual command supplied during adoption, including its working directory.
+        adopt = SCRIPT.parents[1] / ".claude/skills/anchor/actions/adopt.md"
+        commands = [line.strip() for line in adopt.read_text().splitlines()
+                    if line.strip().startswith("check starter-controller ")]
+        runner = SCRIPT.with_name("run-checks.sh").read_text()
+        runner = runner.replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")/../../starter"')
+        runner = runner.replace("check test '{{TEST_COMMAND}}'", "\n".join(["check test 'echo project'", *commands]))
+        self.check.write_text("".join(line for line in runner.splitlines(True) if "{{" not in line))
+        empty_history = self.tasks.read_text()
+        for fault in ("test", "import", None):
+            with self.subTest(fault=fault):
+                (scripts / "anchor_local.py").write_text(f"ok = {fault != 'import'}\n")
+                (scripts / "test_anchor_local.py").write_text(
+                    "from pathlib import Path\nimport anchor_local\n"
+                    "print('suite', Path(__file__).resolve())\n"
+                    "print('control', Path(anchor_local.__file__).resolve())\n"
+                    "if not anchor_local.ok: raise SystemExit('candidate import failed')\n"
+                    + ("raise SystemExit('candidate test failed')\n" if fault == "test" else ""))
+                self.base = commit(team)
+                self.tasks.write_text(empty_history)
+                self.record(companion=", companion " + commit(self.repo))
+                snapshot = self.invoke("snapshot", str(self.root / f"snapshot-{fault}"))
+                self.assertEqual(snapshot.returncode, 0, snapshot.stderr)
+                copies = json.loads(snapshot.stdout)
+                result = self.verify(fault is None, Path(copies["project"]))
+                candidate = Path(copies["code"]).resolve() / "scripts"
+                self.assertIn(f"suite {candidate / 'test_anchor_local.py'}", result.stdout.splitlines())
+                self.assertIn(f"control {candidate / 'anchor_local.py'}", result.stdout.splitlines())
+                if fault:
+                    self.assertIn(f"candidate {fault} failed", result.stderr)
+
     def test_companion_checks_committed_code(self):
         team = self.root / "team repo"
         init(team)

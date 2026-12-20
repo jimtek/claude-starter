@@ -8,11 +8,13 @@ export ANCHOR_SCRIPTS
 cd "$(dirname "$0")/.." || exit 2
 
 failures=0
+project_checks=0
 check() {
   if [ "$#" -ne 2 ] || [ -z "$2" ]; then
     echo "$1 needs one quoted command" >&2
     exit 2
   fi
+  if [ "$1" != controller ]; then project_checks=$((project_checks + 1)); fi
   echo "== $1: $2"
   sh -c "$2"
   code=$?
@@ -31,6 +33,11 @@ check lint '{{LINT_COMMAND}}'
 check build '{{BUILD_COMMAND}}'
 check smoke '{{SMOKE_COMMAND}}'
 
+if [ "$project_checks" -eq 0 ]; then
+  echo "Verification incomplete. No project commands are configured." >&2
+  echo "Add a check such as check test 'your test command' to scripts/run-checks.sh and rerun it." >&2
+  exit 1
+fi
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"
   exit 1

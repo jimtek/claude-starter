@@ -108,7 +108,10 @@ existing registration or failed worker. Report mode, pin and retry command.
    Use the commands I approved in part 4. Drop test, lint or build lines
    without a matching CI command. For smoke, use an existing team command
    that exercises the entry point locally and checks its result. Drop the
-   smoke line if the team has no such command. Ask me before installing
+   smoke line if the team has no such command. If no approved team command
+   remains, report incomplete verification. Return to part 4 for a team
+   command and rerun the checks. Never substitute a starter test or a
+   placeholder. Ask me before installing
    anything I didn't approve. Run the script, then `git -C <path> status --short`, and tell me if the run left new
    files. If something new fails, propose a narrower command
    that uses the tool's own options. Write what any narrower command leaves out

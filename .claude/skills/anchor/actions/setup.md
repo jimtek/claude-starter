@@ -74,9 +74,11 @@ Read `docs/interviews.md` and follow it. The parts are:
 5. Add the stack's dependency, build, cache and tool output folders to
    `.gitignore`, and make the linter skip them too: some linters read folders
    Git ignores. Set up the test runner. If it fails when there are no tests,
-   add one test that only proves it runs. Fill in `scripts/run-checks.sh`,
-   deleting the line of any check that doesn't apply, and run it. Fix the setup
-   until it passes.
+   add one test that only proves it runs. This harness counts as a project
+   check. Report that it verifies the test infrastructure only. Each feature
+   still needs its own evidence. Fill in `scripts/run-checks.sh`, delete
+   inapplicable lines and run it. Keep at least one real project command.
+   Fix the setup until it passes.
    Replace `{{SMOKE_COMMAND}}` with one quoted command on the existing line,
    for example `check smoke 'python3 scripts/smoke.py'` for a Python project.
    Exercise the real entry point as a user or consumer would. Check

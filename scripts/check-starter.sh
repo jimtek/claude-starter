@@ -26,7 +26,15 @@ fail() {
 # Keep the existing rules for missing files. Block unreadable files
 # before checking approval status or document length. A folder without
 # read or search access hides its records, so they would look absent.
+# A link that cannot be followed hides its target in the same way.
+check_link() {
+  if [ -L "$1" ] && [ ! -e "$1" ]; then
+    fail "unreadable link: $1"
+    exit 1
+  fi
+}
 check_readable() {
+  check_link "$1"
   if [ -f "$1" ] && [ ! -r "$1" ]; then
     fail "unreadable file: $1"
     exit 1
@@ -57,6 +65,9 @@ check_readable "$adopted"
 # An optional record in a folder that denies access must not look absent.
 for d in .anchor .agents .github .github/workflows; do
   check_readable "$d"
+done
+for f in .anchor/risk-policy.json .agents/skills .github/workflows/starter-checks.yml; do
+  check_link "$f"
 done
 
 # Each /anchor action has instructions, a line in the menu and detailed help.
@@ -158,6 +169,20 @@ invalid_fields() {
     { print }
     END { check() }'
 }
+# The checks below read every folder in the skill trees.
+for dir in .claude/skills .agents/skills; do
+  [ -d "$dir" ] || continue
+  folders=$(find "$dir" -type d 2>/dev/null)
+  while IFS= read -r d; do
+    [ -z "$d" ] || check_readable "$d"
+  done <<EOF
+$folders
+EOF
+done
+for s in .claude/skills/*; do
+  check_link "$s"
+  check_link "$s/SKILL.md"
+done
 skills=0
 for f in .claude/skills/*/SKILL.md; do
   [ -f "$f" ] || continue
@@ -496,8 +521,8 @@ listed_criteria() {
        }' "$1" 2>/dev/null | sort -u
 }
 check_readable specs
-for dir in specs/*/; do
-  dir=${dir%/}
+for dir in specs/*; do
+  check_link "$dir"
   [ -d "$dir" ] && [ "$dir" != specs/_template ] || continue
   check_readable "$dir"
   for f in "$dir/spec.md" "$dir/plan.md" "$dir/tasks.md"; do

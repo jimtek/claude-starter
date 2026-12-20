@@ -2732,6 +2732,70 @@ class ProtectedTargetTests(IntegrationFixture):
         self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
         self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
 
+    def variant(self, branch, default, companion, mode):
+        # Rename after the layout exists. A file system that ignores letter case
+        # cannot hold companion main and a variant of it in one repository.
+        from anchor_parallel import confirm_launch, collect
+        self.layout(companion)
+        git(self.team, "branch", "-M", branch)
+        self.binding.update(target=branch, default_branch=default, mode=mode)
+        record = self.reserve(["T3", "T8"])
+        for task in ("T3", "T8"):
+            record = confirm_launch(self.store, self.stage(record, task), task, "host-" + task)
+            record = collect(self.store, record, task, "host-" + task,
+                             self.proof(record, task, task + ".txt"), approved=True)
+        return record, self.candidate(record, ["T3", "T8"], "combined")
+
+    def refused_as_default(self, action, *args, **options):
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "Verify the reserved default"):
+            action(*args, **options)
+        self.assertEqual(self.snapshot(), before)
+
+    def letter_case(self, branch, default, companion, mode, retry_first):
+        from anchor_parallel import advance, reconcile
+        record, candidate = self.variant(branch, default, companion, mode)
+
+        def retry(record):
+            pending = dict(candidate, operation="advance")
+            saved = self.store.save(record, record["binding"], dict(record["state"], pending=pending))
+            self.refused_as_default(reconcile, self.store, saved, self.team, continuing=True)
+            return self.store.save(saved, record["binding"], record["state"])
+
+        if retry_first:
+            record = retry(record)
+            candidate = self.candidate(record, ["T3", "T8"], "again")
+        self.refused_as_default(advance, self.store, record, self.team, candidate,
+                                default=default, approved=True)
+        if not retry_first:
+            retry(record)
+
+    def test_main_in_another_letter_case_is_protected(self):
+        self.letter_case("Main", "main", False, "auto", False)
+
+    def test_upper_case_master_is_protected_in_a_companion(self):
+        self.letter_case("MASTER", "main", True, "manual", True)
+
+    def test_custom_default_in_another_letter_case_is_protected(self):
+        self.letter_case("Trunk", "trunk", True, "auto", False)
+
+    def test_upper_case_main_is_protected_with_another_default(self):
+        self.letter_case("MAIN", "stable", False, "manual", True)
+
+    def test_branch_that_contains_a_protected_name_still_advances(self):
+        from anchor_parallel import advance
+        record, candidate = self.variant("feat/Main-menu", "main", False, "auto")
+        advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
+        self.assertEqual(git(self.team, "branch", "--show-current"), "feat/Main-menu")
+
+    def test_branch_that_starts_with_a_protected_name_still_saves_progress(self):
+        from anchor_parallel import advance
+        record, candidate = self.variant("maintenance", "main", True, "manual")
+        advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.save_landed(candidate)
+        self.assertEqual(git(self.team, "branch", "--show-current"), "maintenance")
+
 
 class BranchUpdateTests(CandidateFixture):
     def test_update_keeps_files_and_index_at_the_exact_verified_revision(self):

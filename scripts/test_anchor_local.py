@@ -3377,6 +3377,148 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
         record.write_bytes(original)
         self.assertEqual(local.policy(*args), "authenticated")
 
+    def test_trusted_git_protects_the_default_branch_in_every_letter_case(self):
+        # AC5, AC6, AC7: a variant of a protected name can share its ref on some file systems.
+        import os
+        from unittest.mock import patch
+        import anchor_git
+        from test_pr_candidate import git, init, commit
+        for repo in (self.project, self.team):
+            repo.rmdir()
+            init(repo)
+            (repo / "app").write_text("old")
+            commit(repo)
+            git(repo, "remote", "add", "origin", "https://example.invalid/demo.git")
+        env = dict(PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def inputs(roots, repo, branch, default, argv, private_review=False):
+            git(repo, "branch", "-M", branch)
+            if argv[0] == "push":
+                argv = [*argv, git(repo, "rev-parse", "HEAD") + ":refs/heads/" + branch]
+            with patch.object(anchor_git, "ENV", env, create=True):
+                return anchor_git.live_inputs(repo, roots, dict(default=default), argv,
+                                              private_review=private_review)
+
+        commands = ["commit", "-m", "Try"], ["merge", "--no-ff", "other"], ["push", "origin"]
+        for roots in ([self.project, self.team], [self.project, self.project]):
+            repo = roots[1]
+            for branch, default in (("Main", "main"), ("MASTER", "main"), ("Trunk", "trunk")):
+                for argv in commands:
+                    with self.subTest(layout=repo.name, branch=branch, operation=argv[0]):
+                        with self.assertRaisesRegex(ValueError, "protected default branch"):
+                            inputs(roots, repo, branch, default, argv)
+            for branch in ("feat/Main-menu", "maintenance"):
+                with self.subTest(layout=repo.name, branch=branch):
+                    self.assertEqual(inputs(roots, repo, branch, "main", commands[0])["branch"], branch)
+        pair = [self.project, self.team]
+        with self.subTest(private_review="Main"):
+            with self.assertRaisesRegex(ValueError, "protected default branch"):
+                inputs(pair, self.project, "Main", "main", commands[0], private_review=True)
+        with self.subTest(private_review="main"):
+            self.assertEqual(inputs(pair, self.project, "main", "main", commands[0],
+                                    private_review=True)["branch"], "main")
+
+    def test_publication_refuses_the_default_branch_in_every_letter_case(self):
+        # AC5, AC6, AC7: stop before the approval request and before any push.
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            def publish(branch, default, reason):
+                git(args[2], "branch", "-M", branch)
+                with self.subTest(layout=args[2].name, branch=branch):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        local.publish_local(*args, default_branch=default, title="Checks", body="Tested",
+                                            approve=lambda scope: False, lookup=lambda route: None,
+                                            submit=lambda *a: self.fail("unexpected PR"))
+                    self.assertFalse(git(remote, "branch", "--list"))
+            for branch, default in (("Main", "main"), ("MASTER", "main"), ("Trunk", "trunk")):
+                publish(branch, default, "require a non-default feature branch")
+            publish("feat/Main-menu", "main", "approval|declined")
+
+    def test_merge_grant_refuses_the_default_branch_in_another_letter_case(self):
+        # AC5, AC6, AC7: ask for no merge grant on a variant of a protected name.
+        import os, shutil
+        from unittest.mock import patch
+        from test_pr_candidate import git
+        for args, command, head, base, marker in self.merge_projects():
+            repo = args[2]
+            if args[1] != repo:
+                continue
+            # The remote default trunk has no local branch. A variant of a local
+            # name cannot exist beside it on a file system that ignores letter case.
+            shims = self.root / "trunk"
+            shims.mkdir()
+            shim = shims / "git"
+            shim.write_text('#!/bin/sh\ncase " $* " in\n'
+                            '  *" fetch --quiet origin trunk "*) exec "' + shutil.which("git") +
+                            '" -C "$2" fetch -q . main;;\nesac\nexec "' + str(self.root / "git") + '" "$@"\n')
+            shim.chmod(0o755)
+            path = os.pathsep.join((str(shims), str(self.root), os.environ["PATH"]))
+            def status(branch, default, reason):
+                git(repo, "branch", "-M", branch)
+                with self.subTest(branch=branch, default=default), patch.dict(os.environ, PATH=path), \
+                        patch.object(local, "exchange", return_value=False) as ask:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        local.merge_status(args, default, "specs/001-demo")
+                    self.assertEqual(ask.call_count, reason == "merge declined")
+                    if ask.call_count:
+                        self.assertEqual(ask.call_args.kwargs["branch"], branch)
+                self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
+            status("MASTER", "main", "require a non-default feature branch")
+            status("Trunk", "trunk", "require a non-default feature branch")
+            status("feat/Main-menu", "main", "merge declined")
+            status("feat/Main-menu", "trunk", "merge declined")
+
+    def test_commit_hook_blocks_main_in_every_letter_case(self):
+        # AC5: the shipped hook runs in every project from the template.
+        import subprocess
+        from test_pr_candidate import git, init, commit
+        repo = self.root / "hooked"
+        init(repo)
+        (repo / "app").write_text("old")
+        commit(repo)
+        git(repo, "config", "core.hooksPath", str(Path(__file__).resolve().parents[1] / ".githooks"))
+        for branch, blocked in (("Main", True), ("MAIN", True), ("main", True),
+                                ("Maintenance", False), ("feat/Main-menu", False)):
+            with self.subTest(branch=branch):
+                git(repo, "branch", "-M", branch)
+                before = git(repo, "rev-parse", "HEAD")
+                run = subprocess.run(["git", "-C", repo, "-c", "commit.gpgsign=false", "commit",
+                                      "--allow-empty", "-m", "Try"], capture_output=True, text=True)
+                self.assertEqual(run.returncode != 0, blocked, run.stderr)
+                self.assertEqual("Blocked: never commit to main" in run.stderr, blocked)
+                self.assertEqual(git(repo, "rev-parse", "HEAD") == before, blocked)
+
+    def test_commit_hook_blocks_main_when_a_tag_has_the_same_name(self):
+        # AC5: Git shortens a branch name against other refs. The full ref has one form.
+        import subprocess
+        from test_pr_candidate import git, init, commit
+        repo = self.root / "hooked"
+        init(repo)
+        (repo / "app").write_text("old")
+        commit(repo)
+        git(repo, "config", "core.hooksPath", str(Path(__file__).resolve().parents[1] / ".githooks"))
+
+        def attempt(case, blocked):
+            with self.subTest(case=case):
+                before = git(repo, "rev-parse", "HEAD")
+                run = subprocess.run(["git", "-C", repo, "-c", "commit.gpgsign=false", "commit",
+                                      "--allow-empty", "-m", "Try"], capture_output=True, text=True)
+                self.assertEqual(run.returncode != 0, blocked, run.stderr)
+                self.assertEqual("Blocked: never commit to main" in run.stderr, blocked)
+                self.assertEqual(git(repo, "rev-parse", "HEAD") == before, blocked)
+
+        for branch, tag, blocked in (("main", "main", True), ("Main", "Main", True),
+                                     ("feat/work", "main", False), ("Maintenance", "Maintenance", False)):
+            git(repo, "branch", "-M", branch)
+            git(repo, "tag", tag)
+            self.assertEqual(git(repo, "symbolic-ref", "--short", "HEAD") != branch, branch == tag)
+            attempt(branch + " with tag " + tag, blocked)
+            git(repo, "tag", "-d", tag)
+        git(repo, "branch", "-M", "main")
+        git(repo, "tag", "main")
+        git(repo, "checkout", "-q", "--detach")
+        attempt("detached HEAD", False)
+
 
 if __name__ == "__main__":
     unittest.main()

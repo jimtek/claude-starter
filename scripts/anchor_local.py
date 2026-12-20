@@ -1271,11 +1271,12 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         return verifier.git(repo, *cmd).decode().strip()
 
     def branches():
+        from anchor_git import protected_branch
         names = []
         for repo in pair:
             ref = read(repo, "symbolic-ref", "HEAD")
             if (not ref.startswith("refs/heads/") or
-                    (repo == team and ref[11:] in ("main", "master", default_branch))):
+                    (repo == team and protected_branch(ref[11:], default_branch))):
                 raise ValueError("require a non-default feature branch")
             names.append(ref[11:])
         return names
@@ -1530,7 +1531,8 @@ def merge_status(args, default_branch, feature, *, for_pr=False, expected=None):
         checked_heads(pair, heads)
         ref = verifier.git(team, "symbolic-ref", "HEAD").decode().strip()
         branch = ref.removeprefix("refs/heads/")
-        if branch == ref or branch in ("main", "master", default_branch):
+        from anchor_git import protected_branch
+        if branch == ref or protected_branch(branch, default_branch):
             raise ValueError("require a non-default feature branch")
         base = result["base_sha"]
         next_line = "/anchor review" if for_pr else None

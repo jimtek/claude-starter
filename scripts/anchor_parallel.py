@@ -8,7 +8,7 @@ import json
 import os
 import subprocess
 
-from anchor_git import command as protected_git
+from anchor_git import command as protected_git, protected_branch
 from anchor_local import atomic_save, digest, read_reference
 from pr_candidate import HASH, within
 
@@ -1324,7 +1324,7 @@ def _destination_default(store, record, target):
     default = record["state"].get("default_branch")
     if (not isinstance(default, str) or not default or default.startswith(("-", "refs/"))
             or default != binding.get("default_branch", "main")
-            or target != binding["target"] or target in ("main", "master", default)
+            or target != binding["target"] or protected_branch(target, default)
             or _git(store.team, "symbolic-ref", "-q", "HEAD") != "refs/heads/" + target):
         raise ValueError("Verify the reserved default and the live feature branch")
     if store.project != store.team:

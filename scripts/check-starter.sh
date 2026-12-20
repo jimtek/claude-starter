@@ -23,6 +23,15 @@ fail() {
   if [ "${2-}" = diagnostic ]; then diagnostics=$((diagnostics + 1)); fi
 }
 
+# Keep the existing rules for missing files. Block unreadable files
+# before checking approval status or document length.
+check_readable() {
+  if [ -f "$1" ] && [ ! -r "$1" ]; then
+    fail "unreadable file: $1"
+    exit 1
+  fi
+}
+
 # 1. Required files exist, and the check script and the Git hook can be run.
 for f in \
   README.md CLAUDE.md SPEC.md REVIEW.md .gitignore \
@@ -37,7 +46,10 @@ for f in \
   .claude/skills/anchor/actions/adopt.md .claude/skills/spec-review/SKILL.md
 do
   [ -f "$f" ] || fail "missing file: $f"
+  check_readable "$f"
 done
+check_readable "$adopted"
+
 # Each /anchor action has instructions, a line in the menu and detailed help.
 for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build build-parallel/parallel \
   test-feature/test spec-review/review security-review/security \
@@ -477,6 +489,9 @@ listed_criteria() {
 for dir in specs/*/; do
   dir=${dir%/}
   [ -d "$dir" ] && [ "$dir" != specs/_template ] || continue
+  for f in "$dir/spec.md" "$dir/plan.md" "$dir/tasks.md"; do
+    check_readable "$f"
+  done
   check_brief_path "$dir/spec.md"
   spec=$(status "$dir/spec.md")
   plan=$(status "$dir/plan.md")

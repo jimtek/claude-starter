@@ -54,6 +54,10 @@ do
   check_readable "$f"
 done
 check_readable "$adopted"
+# An optional record in a folder that denies access must not look absent.
+for d in .anchor .agents .github .github/workflows; do
+  check_readable "$d"
+done
 
 # Each /anchor action has instructions, a line in the menu and detailed help.
 for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build build-parallel/parallel \

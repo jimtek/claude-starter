@@ -23,6 +23,8 @@ GROUPS = [
         "test_captured_delta_target",
         "test_install_uses_independent_pin",
         "test_host_https_transport",
+        "test_github_cli_state_stays_outside_checkout",
+        "test_publication_continues_after_github_cli_writes_state",
         "test_companion_hook_selection",
         "test_recovery_preserves_extra_bytes",
         "test_required_authentication_survives_candidate_edits",

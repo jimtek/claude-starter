@@ -486,6 +486,7 @@ reuse. Older reports remain valid but cannot provide this evidence.
 
 Show `verification.ran`, `reused`, `source` when present, and `reason`
 from the controller. A failed or stale check stops before dispatch.
+A targeted run stops at the first failed command, so run the full checks for diagnostics.
 Restore the prerequisite and repeat the same review command. Never
 count a fallback, failed run or missing receipt as a targeted pass.
 

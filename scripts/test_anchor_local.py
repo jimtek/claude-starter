@@ -2599,6 +2599,52 @@ if q.get("argv", [None])[0] == "push":
                     local.verify_local(*args, default_branch="main")
                     self.assertEqual(runs[-1], ("verify", None))
 
+    def test_followup_requires_portable_validation_first(self):
+        import json
+        from test_pr_candidate import commit
+
+        for args, tasks, profile, heads in self.mapped_reviews():
+            home, project, team, feature = args
+            store = local.LocalEvidence(*args[:3])
+            pin = local.installation(*args[:3]).pin
+            path = home / "review-checks.json"
+            others = dict(profile["commands"])
+            portable = others.pop("portable")
+            cases = {
+                "omitted": (others, ["lint"]),
+                "optional": (profile["commands"], ["lint"]),
+                "wrong command": ({"portable": ["echo", *portable], **others}, profile["always"]),
+                "late": ({**others, "portable": portable}, profile["always"]),
+                "valid": ({"workflow": portable, **others}, ["lint", "workflow"]),
+            }
+            for number, (case, (commands, always)) in enumerate(cases.items(), 1):
+                with self.subTest(layout=team.name, case=case):
+                    # Keep this map unchanged from a full run through its follow-up.
+                    path.write_text(json.dumps(dict(profile, commands=commands, always=always)))
+                    base, before = tasks.read_text(), heads()
+                    full, selection = local.review_checks(store, feature, base, before, pin, True)
+                    self.assertIsNone(selection)
+                    response = self.reply(dict(project=project, code=team, round=number,
+                                               heads=before, run_id="fixture"))
+                    key = store.capture(feature, before, base, response["response"],
+                                        response["entry"], verification=full)
+                    store.save(key, before)
+                    commit(project)
+                    (team / "app").write_text(case)
+                    commit(team)
+                    proof, selection = local.review_checks(store, feature, tasks.read_text(), heads(), pin, False)
+                    if case == "valid":
+                        self.assertEqual(proof["ran"], ["workflow", "app", "lint"])
+                        self.assertEqual(proof["reused"], ["controller"])
+                        self.assertEqual(selection["commands"], [portable, ["echo", "app"], ["echo", "lint"]])
+                    else:
+                        self.assertIsNone(selection)
+                        self.assertEqual(proof["ran"], ["scripts/run-checks.sh"])
+                        self.assertEqual(proof["reused"], [])
+                        self.assertEqual(proof["reason"], "no approved map or runtime")
+                        with self.assertRaises(ValueError):
+                            local.review_map(home, project, heads()[0])
+
     def test_followup_falls_back_on_uncertain_coverage(self):
         import json
         from test_pr_candidate import commit

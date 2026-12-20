@@ -194,6 +194,16 @@ decisions can defer a case. Don't report a deferred case as a finding of
 any kind, and don't ask about it, unless it now exposes a material risk: a
 wrong result, lost data, a security hole or a user who gets stuck. Then
 report the risk as a finding and name the deferral.
+
+On the Accelerated path, check each golden path in review scope, including
+recovery. An unrequested convenience or a hypothetical use case alone
+calls for no finding or scope question. Report defects in delivered
+behavior even if the spec missed them. A deferral cannot excuse a silent
+failure, regression or missing required proof. For example, leave scheduled
+exports deferred. If retry can overwrite an existing file, report the
+data-loss blocker. Require a safe retry without requiring the deferred
+filename options.
+
 Don't decide a change to the agreed scope yourself. Ask only when a finding
 needs the change: to bring back a deferred case with a material risk, or to
 add behavior that the spec doesn't cover. After the findings, add one line

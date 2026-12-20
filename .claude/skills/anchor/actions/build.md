@@ -46,7 +46,13 @@ here without repeating the decision.
    on uncertain ownership. A worker with a verified reservation keeps it.
    Call `release` only after confirming the current writer stopped. Keep
    these checks on both resume shortcuts.
-2. On either brief path, if the approved task only runs existing checks
+2. On the Accelerated path, check the task against the approved scope.
+   Add no tests or code for deferred features. Keep all required recovery,
+   safety and compatibility checks. If a deferral would break one, stop
+   and explain the conflict. Record new optional ideas under "Later" in
+   `tasks.md`. A parallel worker reports them to the main agent and leaves
+   shared files alone.
+   On either brief path, if the approved task only runs existing checks
    on unchanged code and adds no tests, follow "Verification only" below.
    Before either resume shortcut, read the actual tests, including any
    recorded test commit, later additions and uncommitted work. Compare

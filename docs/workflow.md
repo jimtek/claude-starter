@@ -226,7 +226,9 @@ stop and ask how to proceed. Preserve local work.
   For a final review, keep agreed deferrals
   (`Out of scope` in `spec.md`, `Later` in `tasks.md` and prior decisions)
   deferred unless they expose a material risk (wrong result, lost data,
-  security hole or stuck user). Ask `Scope question:` lines before saving
+  security hole or stuck user). On Accelerated, a deferred option cannot
+  excuse a defect in a golden path or its recovery. A request for an extra
+  use case alone needs no finding. Ask `Scope question:` lines before saving
   consequential scope changes; save nothing when an answer changes the agreed
   scope. From the saved record, the next step is `/anchor chart <finding>` to
   fix a blocker or unaccepted finding, `/anchor build <task>` for open tasks or
@@ -697,6 +699,10 @@ Push and PR creation require approval. Publication consent never waives a findin
 merge. Run `/anchor retro` after the merge. The initial setup PR uses its own
 process.
 
+For an Accelerated feature, use Risk to explain any material limitation
+from deferred work in terms of what users can do. Keep private findings
+and decision reasons out of the PR title and body in both modes.
+
 A local lesson or unrelated team edit can stay in its original checkout.
 Follow “Local final reviews” in local mode and “Trusted final review and
 PR verification” in authenticated mode.
@@ -732,8 +738,10 @@ date, it shows the right one and says what to update. The rules are in
 - `/anchor spec-feature` defaults to the 5-part standard path (omitting
   `Brief path:` in `spec.md`), asking every missing question in one chat
   message grouped by part and keeping full final reviews in every round.
-- Request the Accelerated path during `/anchor spec-feature` for a shorter
-  brief covering main behavior, recovery, deferred work and approval stops.
+- Request the Accelerated path during `/anchor spec-feature` to use
+  [Golden Paths](interviews.md#accelerated-path). Choose one to three primary
+  user journeys. See the main failure and recovery for each, required
+  safeguards, deferred work and approval stops.
   This writes one `Brief path: Accelerated` line in the `spec.md` header for
   that feature only (say "Return to the current path" during the brief to
   switch back) and permits focused follow-up final reviews after round 1 when
@@ -775,7 +783,12 @@ unrelated edits. See `/anchor help parallel` for controls and examples.
 ## Specs and tasks
 - Each behavior gets one acceptance criterion, with its examples listed under
   it. Every example gets a test.
-- Every action that saves, loads or deletes data gets failure examples.
+- Standard gives every action that saves, loads or deletes data failure
+  examples. Accelerated covers each golden path's main failure and all
+  required safeguards. Keep every approved criterion and test.
+- On Accelerated, list agreed deferrals under "Out of scope" and new ideas
+  from the build under "Later". Leave them out of tasks, dedicated tests
+  and implementation until the developer brings them into scope.
 - Content that Claude writes gets a criterion for its quality, not only its form.
 - Tasks are split by behavior, so that no task's tests already pass when it
   starts.

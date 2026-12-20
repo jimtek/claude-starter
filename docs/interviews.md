@@ -76,19 +76,24 @@ definition of a gap. The other sections stay the same.
 
 ## Accelerated path
 
-Apply this section only when the feature brief selects the Accelerated path.
-Keep the brief short. Reuse the user's answers. Focus on the main journey
-and what the user sees and can do if it fails. Ask only about missing
-decisions that change the result. Keep every agreed requirement, regression
-risk and failure that can lose data, expose private information, bypass
-permissions, hide failure or prevent recovery in scope. For an uncertain
-save, establish how the user can verify the result before retrying.
+Use Golden Paths only for an Accelerated brief. Identify one to three
+primary user journeys from the user's answers. If more than three remain,
+ask which to deliver first. Never drop an agreed requirement on your own.
+Ask only about missing decisions that change the outcome.
 
-Give each in-scope behavior a testable criterion. Put meaningful optional
-cases under "Out of scope" as deferred work. Give them no criterion or task.
-For example, export exactly the filtered rows and keep the filters on failure.
-If the user defers scheduled exports, list that once. Use one feature
-sequence if it helps explain the behavior.
+For each golden path, show the result, the main failure and how the user
+can recover. For an uncertain save, establish how to verify the result
+before retrying. Keep safeguards against data loss, security failures
+such as private data exposure or bypassed permissions, wrong results,
+hidden failures, blocked recovery and regressions, even in rare cases.
+Give every required behavior a testable criterion. The limit of three
+applies only to journeys.
+
+List agreed deferrals once under "Out of scope". Give them no criterion.
+Keep an unanswered question about required behavior under "Open questions".
+For example, export exactly the filtered rows. On failure, report the error
+and keep the filters for retry. If the user defers scheduled exports, leave
+scheduling out of the criteria.
 
 ### Impact preview
 

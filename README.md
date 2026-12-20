@@ -19,9 +19,10 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
    that runs the project's checks on each pull request, unless you say no.
 
 4. After merging the setup PR, describe your feature with `/anchor brief`.
-   For a shorter interview, explicitly select the Accelerated path for that
-   feature. You will see the main behavior, failure recovery, deferred work
-   and expected approval stops. Run `/anchor help brief` for details.
+   For [Golden Paths](docs/interviews.md#accelerated-path), select the
+   Accelerated path for that feature. Choose one to three user journeys.
+   Anchor keeps recovery and safety checks in scope and leaves agreed
+   extras out of the build. Run `/anchor help brief` for details.
 
        /anchor brief Export filtered rows. Use the Accelerated path for this feature.
 

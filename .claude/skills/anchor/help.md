@@ -38,7 +38,8 @@ workflow approval policy to the spec.
 
 The current 5-part standard interview is the default (no `Brief path:` line in
 `spec.md`) and keeps full final reviews in every round. Request the Accelerated
-path for a short brief with the main behavior, recovery, deferred work and
+path to use Golden Paths. Choose one to three user journeys. See the main
+failure and recovery for each, required safeguards, deferred work and
 expected approval stops. This records `Brief path: Accelerated` in the
 `spec.md` header for this feature only and allows focused follow-up final
 reviews after round 1 when prior coverage holds. Say "Return to the current
@@ -61,6 +62,8 @@ Examples:
 ## plan-feature / chart
 Turn the current approved spec into `plan.md` and `tasks.md`, or add a task for a
 review finding. The project policy determines which approvals need you.
+On the Accelerated path, agreed deferrals stay out of tasks, tests and
+implementation. Required recovery and safety checks stay in scope.
 
     /anchor plan-feature [existing spec folder] [finding]
 

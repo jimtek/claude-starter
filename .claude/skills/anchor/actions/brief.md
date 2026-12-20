@@ -46,9 +46,9 @@ this action asks for approval or directs a stop for review of a draft or tests.
      To return to the current path, remove the line. Keep answers on either
      switch, check for gaps again and show the revised brief before approval.
      Use the save rules below. This choice grants no permissions.
-   - On the Accelerated path apply "Accelerated path" in docs/interviews.md
-     in place of the exhaustive part 4 questions and failure examples in
-     step 6. Use the five parts to identify only gaps that affect the outcome.
+   - On the Accelerated path use [Golden Paths](../../../../docs/interviews.md#accelerated-path)
+     for part 4 and the failure examples in step 6. Show the agreed journeys,
+     recovery, safeguards and deferrals together before approval.
 
    On both paths:
    - Fill parts 1 to 4 in `spec.md` with the facts in my request and, if

@@ -142,6 +142,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
      exact build command and stop. Otherwise continue.
 2. Read `docs/lessons-learned.md`, relevant records in `docs/decisions/` and the
    code involved.
+   For an Accelerated feature, plan for the approved golden paths, recovery,
+   safeguards and affected callers. Check "Out of scope" and "Later".
+   Give deferred work no task or dedicated test. If a deferral conflicts
+   with a requirement or safety rule, explain the conflict and return to
+   the brief before changing scope.
 3. If `plan.md` is approved, go to step 5. Otherwise write it, or update the
    draft to match the spec. Leave "Task sequences" as it is: `/anchor build` fills
    it in.

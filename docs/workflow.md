@@ -732,8 +732,10 @@ date, it shows the right one and says what to update. The rules are in
 - `/anchor spec-feature` defaults to the 5-part standard path (omitting
   `Brief path:` in `spec.md`), asking every missing question in one chat
   message grouped by part and keeping full final reviews in every round.
-- Request the Accelerated path during `/anchor spec-feature` for a shorter
-  brief covering main behavior, recovery, deferred work and approval stops.
+- Request the Accelerated path during `/anchor spec-feature` to use
+  [Golden Paths](interviews.md#accelerated-path). Choose one to three primary
+  user journeys. See the main failure and recovery for each, required
+  safeguards, deferred work and approval stops.
   This writes one `Brief path: Accelerated` line in the `spec.md` header for
   that feature only (say "Return to the current path" during the brief to
   switch back) and permits focused follow-up final reviews after round 1 when
@@ -775,7 +777,12 @@ unrelated edits. See `/anchor help parallel` for controls and examples.
 ## Specs and tasks
 - Each behavior gets one acceptance criterion, with its examples listed under
   it. Every example gets a test.
-- Every action that saves, loads or deletes data gets failure examples.
+- Standard gives every action that saves, loads or deletes data failure
+  examples. Accelerated covers each golden path's main failure and all
+  required safeguards. Keep every approved criterion and test.
+- On Accelerated, list agreed deferrals under "Out of scope" and new ideas
+  from the build under "Later". Leave them out of tasks, dedicated tests
+  and implementation until the developer brings them into scope.
 - Content that Claude writes gets a criterion for its quality, not only its form.
 - Tasks are split by behavior, so that no task's tests already pass when it
   starts.

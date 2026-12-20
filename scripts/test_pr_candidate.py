@@ -661,6 +661,41 @@ class CandidateTests(unittest.TestCase):
                     self.assertIn("check test '", result.stderr)
                     self.assertIn("scripts/run-checks.sh", result.stderr)
 
+    def run_single_check(self, line):
+        template = SCRIPT.with_name("run-checks.sh").read_text()
+        configured = template.replace("check test '{{TEST_COMMAND}}'", line)
+        self.check.write_text("".join(row for row in configured.splitlines(True) if "{{" not in row))
+        return subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True)
+
+    def test_team_controller_label_counts(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        (tests / "test_controller.py").write_text("print('team test ran')\n")
+        result = self.run_single_check("check controller 'python3 -B tests/test_controller.py'")
+        self.assertIn("team test ran", result.stdout.splitlines())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("All checks passed", result.stdout)
+
+    def test_stock_controller_alone_is_incomplete(self):
+        self.check.with_name("test_anchor_local.py").write_text("print('stock suite ran')\n")
+        for label in ("controller", "test"):
+            for command in ('python3 "$ANCHOR_SCRIPTS/test_anchor_local.py"', 'python3 -B scripts/test_anchor_local.py'):
+                with self.subTest(label=label, command=command):
+                    result = self.run_single_check(f"check {label} '{command}'")
+                    self.assertIn("stock suite ran", result.stdout.splitlines())
+                    self.assertIn(f"== {label} exit code: 0", result.stdout)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Verification incomplete", result.stderr)
+                    self.assertNotIn("All checks passed", result.stdout)
+
+    def test_blank_command_exits_two(self):
+        for command in ("", "   ", " \t\n "):
+            with self.subTest(command=command):
+                result = self.run_single_check(f"check test '{command}'")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("test needs one quoted command", result.stderr)
+                self.assertNotIn("All checks passed", result.stdout)
+
     def test_controller_mode_runs_only_the_source_suite(self):
         template = SCRIPT.with_name("run-checks.sh").read_text()
         suite = self.check.with_name("test_anchor_local.py")

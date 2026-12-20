@@ -661,6 +661,33 @@ class CandidateTests(unittest.TestCase):
                     self.assertIn("check test '", result.stderr)
                     self.assertIn("scripts/run-checks.sh", result.stderr)
 
+    def test_controller_mode_runs_only_the_source_suite(self):
+        template = SCRIPT.with_name("run-checks.sh").read_text()
+        suite = self.check.with_name("test_anchor_local.py")
+        self.check.with_name("anchor_local.py").touch()
+        marker = self.repo / "project-ran"
+
+        def maintenance():
+            return subprocess.run([self.check, "--controller"], cwd=self.root, text=True, capture_output=True)
+
+        self.check.write_text(template.replace("{{TEST_COMMAND}}", "touch project-ran"))
+        passed = 'from pathlib import Path\nassert Path("scripts/test_anchor_local.py").samefile(__file__)\nprint("suite ran")\n'
+        suite.write_text(passed)
+        result = maintenance()
+        self.assertFalse(marker.exists(), "maintenance executed a project command")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("suite ran", result.stdout.splitlines())
+        self.assertNotIn("All checks passed", result.stdout)
+        self.check.write_text(template)
+        suite.write_text("raise SystemExit('controller regression')\n")
+        failed = maintenance()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("controller regression", failed.stderr)
+        suite.unlink()
+        self.assertNotEqual(maintenance().returncode, 0)
+        suite.write_text(passed)
+        self.assertEqual(maintenance().returncode, 0)
+
     def configure_smoke(self, command):
         runner = SCRIPT.with_name("run-checks.sh").read_text()
         self.check.write_text(runner.replace("{{TEST_COMMAND}}", "python3 -B -m unittest")

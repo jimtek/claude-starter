@@ -33,13 +33,20 @@ if [ "$#" -gt 0 ]; then
   exit 0
 fi
 
-cd "$(dirname "$0")/.." || exit 2
-# Projects may also copy just this runner to check a library.
-if [ -f "$ANCHOR_SCRIPTS/anchor_local.py" ] || [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ]; then
-# The child shell expands the exported script directory after adoption changes cwd.
-# shellcheck disable=SC2016
-check controller 'python3 "$ANCHOR_SCRIPTS/test_anchor_local.py"'
+# A library may copy the runner alone. An Anchor checkout needs its checker.
+if [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ] || [ -f "$ANCHOR_SCRIPTS/anchor_local.py" ] ||
+   [ -d "$ANCHOR_SCRIPTS/../.anchor" ] || [ -d "$ANCHOR_SCRIPTS/../.claude/skills/anchor" ]; then
+  status=0
+  "$ANCHOR_SCRIPTS/check-starter.sh" --portable || status=$?
+  echo "== workflow exit code: $status"
+  case $status in
+    0) ;;
+    3) failures=1; echo "Workflow failed. Running independent checks for diagnostics." >&2 ;;
+    *) exit "$status" ;;
+  esac
 fi
+
+cd "$(dirname "$0")/.." || exit 2
 check test '{{TEST_COMMAND}}'
 check lint '{{LINT_COMMAND}}'
 check build '{{BUILD_COMMAND}}'

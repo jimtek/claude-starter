@@ -640,6 +640,27 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue(any("clone " in call for call in calls))
         self.assertTrue(any("checkout " in call for call in calls))
 
+    def test_empty_project_requires_a_project_command(self):
+        runner = SCRIPT.with_name("run-checks.sh").read_text()
+        checker = self.check.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        self.check.with_name("test_anchor_local.py").write_text("print('controller passed')\n")
+        for harness in (False, True):
+            with self.subTest(harness=harness):
+                configured = runner.replace("{{TEST_COMMAND}}", "echo harness ran") if harness else runner
+                self.check.write_text("".join(line for line in configured.splitlines(True) if "{{" not in line))
+                result = subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True)
+                if harness:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("harness ran", result.stdout.splitlines())
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertNotIn("All checks passed", result.stdout)
+                    self.assertIn("incomplete", result.stderr.lower())
+                    self.assertIn("check test '", result.stderr)
+                    self.assertIn("scripts/run-checks.sh", result.stderr)
+
     def configure_smoke(self, command):
         runner = SCRIPT.with_name("run-checks.sh").read_text()
         self.check.write_text(runner.replace("{{TEST_COMMAND}}", "python3 -B -m unittest")

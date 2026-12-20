@@ -288,6 +288,8 @@ def transport(url, session, request):
     # Only gh needs its standard configuration. Keep user Git settings disabled.
     ENV["GH_CONFIG_DIR"] = str(Path.home() / ".config" / "gh")
     ENV["GH_PROMPT_DISABLED"] = "1"
+    # Without HOME, gh writes .local/state/gh/device-id in the checkout. The session is outside every root.
+    ENV["XDG_STATE_HOME"] = str(session / "state")
     return options + ["-c", "credential.useHttpPath=true", "-c",
                       f"credential.{url}.helper={gh} auth git-credential"]
 

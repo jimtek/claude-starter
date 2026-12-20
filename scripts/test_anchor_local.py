@@ -1042,6 +1042,103 @@ esac
                                      env=env, capture_output=True)
                 self.assertNotEqual(run.returncode, 0)
 
+    def state_writing_cli(self, home, team, remote):
+        """Register a GitHub CLI that writes its state file like gh. Serve the HTTPS remote from a local one."""
+        import json, shutil, sys
+        from test_pr_candidate import git
+        url = "https://github.com/example/project.git"
+        log = self.root / "gh-log"
+        log.write_text("")
+        helper = self.root / "gh"
+        # gh uses XDG_STATE_HOME, then HOME, then a relative .local/state in its working folder.
+        helper.write_text(f'''#!/bin/sh
+state="${{XDG_STATE_HOME:-${{HOME:+$HOME/}}.local/state}}/gh"
+mkdir -p "$state" && echo id > "$state/device-id" || exit 1
+(cd "$state" && pwd -P) >> "{log}"
+echo "$GH_CONFIG_DIR" >> "{log}"
+echo "$GIT_CONFIG_GLOBAL" >> "{log}"
+echo username=test
+echo password=test
+''')
+        helper.chmod(0o755)
+        shim = self.root / "git"
+        # Git starts the credential helper for an HTTPS remote. Do that, then use the local remote.
+        shim.write_text(f'''#!{sys.executable}
+import os, subprocess, sys
+real, url, remote = {shutil.which("git")!r}, {url!r}, {str(remote)!r}
+args = sys.argv[1:]
+if url in args and ("ls-remote" in args or "push" in args):
+    cut = next(i for i, arg in enumerate(args) if arg in ("ls-remote", "push"))
+    fill = subprocess.run([real, *args[:cut], "credential", "fill"], input=f"url={{url}}\\n\\n".encode(),
+                          stdout=subprocess.DEVNULL)
+    if fill.returncode:
+        sys.exit(8)
+    args = [remote if arg == url else arg for arg in args]
+os.execv(real, [real, *args])
+''')
+        shim.chmod(0o755)
+        git(team, "remote", "set-url", "origin", url)
+        (home / "github.json").write_text(json.dumps(dict(destination=url, gh=str(helper))))
+        return url, log
+
+    def check_cli_state(self, args, log):
+        import os
+        from test_pr_candidate import git
+        for repo in args[1:3]:
+            self.assertEqual(git(repo, "status", "--porcelain", "--untracked-files=all", "--ignored"), "")
+        lines = log.read_text().splitlines()
+        self.assertTrue(lines, "the GitHub CLI did not run")
+        home = str(args[0].resolve()) + os.sep
+        for state, config, settings in zip(lines[::3], lines[1::3], lines[2::3]):
+            self.assertTrue(state.startswith(home), state)
+            # The controller removes the session folder, so the state must be inside it.
+            session, *rest = Path(state).relative_to(args[0].resolve()).parts
+            self.assertTrue(session.startswith("session-") and rest == ["state", "gh"], state)
+            for repo in args[1:3]:
+                self.assertFalse((state + os.sep).startswith(str(repo.resolve()) + os.sep), state)
+            self.assertEqual(config, str(Path.home() / ".config" / "gh"))
+            self.assertTrue(str(Path(settings).resolve()).startswith(home), settings)
+
+    def test_github_cli_state_stays_outside_checkout(self):
+        # AC1, AC3: a read of the remote head leaves both repos clean.
+        import os, subprocess
+        from test_pr_candidate import git
+        for args, _ in self.git_fixture(""):
+            with self.subTest(layout=args[2].name):
+                remote = self.root / ("state-remote-" + args[2].name)
+                remote.mkdir()
+                git(remote, "init", "--bare", "-q")
+                git(args[2], "remote", "add", "origin", str(remote))
+                url, log = self.state_writing_cli(*args[::2], remote)
+                with local.git_session(*args, default_branch="main") as (active, env):
+                    env["PATH"] = str(self.root) + os.pathsep + env["PATH"]
+                    run = subprocess.run([active.git_policy, "-C", args[2], "anchor-remote", url, "topic"],
+                                         env=env, capture_output=True)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                self.check_cli_state(args, log)
+
+    def test_publication_continues_after_github_cli_writes_state(self):
+        # AC1, AC2: the push leaves both repos clean and publication reaches the pull request step.
+        import os
+        from unittest.mock import patch
+        from test_pr_candidate import git
+        for args, path, remote in self.publications():
+            with self.subTest(layout=args[2].name):
+                url, log = self.state_writing_cli(*args[::2], remote)
+                self.save_fixture_review(args, path)
+                records = []
+                def submit(route, previous, title, body, revision):
+                    records.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+                with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+                    local.publish_local(*args, default_branch="main", title="Checks", body="Verified",
+                                        approve=lambda scope: True,
+                                        lookup=lambda route: records[-1] if records else None, submit=submit)
+                head = git(args[2], "rev-parse", "HEAD")
+                self.assertEqual([record["revision"] for record in records], [head])
+                self.assertEqual(records[0]["route"]["destination"], url)
+                self.assertEqual(git(remote, "rev-parse", "topic"), head)
+                self.check_cli_state(args, log)
+
     def test_private_main_bookkeeping(self):
         # AC4, AC5: private progress stays on companion main, never the team default branch.
         from test_pr_candidate import git

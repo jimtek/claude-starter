@@ -296,9 +296,10 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   Unmet criteria, regressions, security issues, data-loss risks and missing
   required proof are **blockers** (`Blockers:` on `Scope:`) and
   cannot be waived; other Important findings require individual user decisions.
-  In a final review, agreed deferrals stay deferred unless they expose a material risk;
-  `Scope question:` lines pause before saving consequential scope changes. Next
-  steps: `/anchor chart <finding>` for blockers or fixes, `/anchor build <task>`
+  In a final review, agreed deferrals stay deferred unless they expose a
+  material risk. An Accelerated review still checks for defects and missing
+  proof. `Scope question:` lines pause before saving consequential scope
+  changes. Use `/anchor chart <finding>` for blockers or fixes, `/anchor build <task>`
   for open tasks or an untargeted stale `plan.md` diagram, `/anchor brief <spec folder>`
   for spec changes, or `/anchor pr <spec folder>` when coverage is clean and
   decided. Interim reviews report high-impact findings for a task range and
@@ -409,6 +410,8 @@ records and verify the candidate before publishing. Local publication can
 reuse all verified groups, including mandatory checks, when only approved
 bookkeeping differs. Uncertain check proof requires a full isolated run.
 Missing review authority blocks publication.
+For Accelerated features, Risk describes how material deferrals affect
+users. Private findings and decision reasons stay out of the PR.
 Run the action again to update the same PR or check its current CI status.
 
     /anchor open-pr [spec folder]

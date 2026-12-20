@@ -226,7 +226,9 @@ stop and ask how to proceed. Preserve local work.
   For a final review, keep agreed deferrals
   (`Out of scope` in `spec.md`, `Later` in `tasks.md` and prior decisions)
   deferred unless they expose a material risk (wrong result, lost data,
-  security hole or stuck user). Ask `Scope question:` lines before saving
+  security hole or stuck user). On Accelerated, a deferred option cannot
+  excuse a defect in a golden path or its recovery. A request for an extra
+  use case alone needs no finding. Ask `Scope question:` lines before saving
   consequential scope changes; save nothing when an answer changes the agreed
   scope. From the saved record, the next step is `/anchor chart <finding>` to
   fix a blocker or unaccepted finding, `/anchor build <task>` for open tasks or
@@ -696,6 +698,10 @@ unless [verified local reuse](#targeted-local-follow-up-checks) applies.
 Push and PR creation require approval. Publication consent never waives a finding. You
 merge. Run `/anchor retro` after the merge. The initial setup PR uses its own
 process.
+
+For an Accelerated feature, use Risk to explain any material limitation
+from deferred work in terms of what users can do. Keep private findings
+and decision reasons out of the PR title and body in both modes.
 
 A local lesson or unrelated team edit can stay in its original checkout.
 Follow “Local final reviews” in local mode and “Trusted final review and

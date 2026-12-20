@@ -9,9 +9,10 @@ For the setup PR follow setup.md. For a feature PR read the mode from the indepe
 
 Use the installed controller's `publish_local` for the whole operation.
 Supply the registered pair, feature, default branch and public title and
-body. Follow the template, merge and testing guidance below. Check the
-merge with the installed scripts/merge_check.py before approval. If a
-merge is needed, follow the installed workflow's `merge` event procedure.
+body. Apply the Risk guidance in step 3 below to each local draft. Follow
+the template, merge and testing guidance below. Check the merge with the
+installed scripts/merge_check.py before approval. If a merge is needed,
+follow the installed workflow's `merge` event procedure.
 Ask separately for the displayed standalone Current work merge. Stop after
 the merge checks. Show the new revision, kept lines and required review
 command. Never take publication approval as merge consent. Keep
@@ -163,7 +164,11 @@ update one PR. The user merges it.
    Preserve earlier entries and matching decisions on retry, and confirm the
    round and `<spec folder>/tasks.md` under `Reviews` when saving decisions.
 3. Draft the PR from the actual changes. Include reading order, local test
-   evidence, risk and rollback limits. In Testing, list each manual check
+   evidence, risk and rollback limits. For an Accelerated feature, explain
+   in Risk how any material limitation from deferred work affects users.
+   Use public behavior, such as “Users must start each export manually.”
+   Omit minor ideas. Keep private findings and decision reasons out of
+   both the title and body. In Testing, list each manual check
    from the plan's Test strategy. Give its observed result for this candidate,
    or mark it pending and say what remains to be checked. In a
    companion keep private paths, spec IDs and companion review history out of

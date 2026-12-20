@@ -423,6 +423,32 @@ run_case "unreadable feature tasks block project checks" pass \
   'feature approved approved approved AC1 AC2 && unreadable_blocks_project "$d/tasks.md"'
 run_case "unreadable handoff blocks project checks" pass \
   'unreadable_blocks_project docs/handoff.md'
+# A record in a folder that cannot be listed or searched is not absent.
+unreachable_folder_blocks_project() {
+  folder=$1 mode=$2
+  edit scripts/run-checks.sh 's/{{TEST_COMMAND}}/touch project-ran/; /{{[A-Z_]*}}/d' &&
+    chmod +x scripts/run-checks.sh && filled_in approved && chmod "$mode" "$folder" || return 1
+  if [ -r "$folder" ] && [ -x "$folder" ]; then
+    echo "Run this case as a user who is denied by a mode $mode folder" >&2
+    return 1
+  fi
+  result=0
+  scripts/run-checks.sh > "$tmp/project.out" 2>&1 || result=$?
+  chmod 755 "$folder" || return 1
+  if [ "$result" -ne 1 ] || [ -e project-ran ] ||
+      ! grep -Fq "unreadable folder: $folder" "$tmp/project.out" ||
+      ! grep -Fqx '== workflow exit code: 1' "$tmp/project.out"; then
+    cat "$tmp/project.out"
+    return 1
+  fi
+  scripts/run-checks.sh && [ -f project-ran ]
+}
+run_case "feature folder without access blocks project checks" pass \
+  'feature approved approved approved AC1 AC2 && unreachable_folder_blocks_project "$d" 000'
+run_case "feature folder without search access blocks project checks" pass \
+  'feature approved approved approved AC1 AC2 && unreachable_folder_blocks_project "$d" 600'
+run_case "unlisted specs folder blocks project checks" pass \
+  'feature approved approved approved AC1 AC2 && unreachable_folder_blocks_project specs 311'
 
 # Run inside a fresh case. The normal checker then verifies the clone result.
 portable_result() {

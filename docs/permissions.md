@@ -61,6 +61,18 @@ A companion keeps this hook off, and the checker doesn't require it, because the
 companion commits to its own `main`. Don't run the `git config` command above in
 a companion.
 
+Use the full checker during setup and for clone diagnostics. In a disposable
+checkout, `scripts/check-starter.sh --portable` checks the tracked hook, workflow,
+permissions, approval order and companion layout. The full checker also checks
+local hook activation, absolute team paths, the starter push setting and the
+maintenance suite. Keep those checks in the original or equivalently mapped
+layout. Never change registered paths to match a temporary directory.
+
+Portable validation exits 0 on success. Exit 3 means only document length
+limits failed. Independent diagnostics can run if execution is safe. Every
+other failure stops project commands, even alongside a length violation.
+No failed validation can produce a passing run.
+
 Private repos on GitHub's free plan have no branch protection. There, GitHub lets
 anyone with write access push to `main`, merge a pull request whose checks failed,
 or move a release tag, so look for the green check before you merge. If your plan

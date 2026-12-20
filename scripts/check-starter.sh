@@ -3,15 +3,24 @@
 # approvals are consistent. Needs jq or python3.
 cd "$(dirname "$0")/.." || exit 1
 
+portable=no
+case "$#:${1-}" in
+  0:) ;;
+  1:--portable) portable=yes ;;
+  *) echo "Usage: scripts/check-starter.sh [--portable]" >&2; exit 2 ;;
+esac
+
 MAX_CLAUDE_LINES=59
 MAX_HANDOFF_LINES=40
 MAX_REVIEW_LINES=40
 MAX_ADOPTED_LINES=40
 adopted=docs/adopted-repo.md
 failures=0
+diagnostics=0
 fail() {
   echo "FAIL $1"
   failures=$((failures + 1))
+  if [ "${2-}" = diagnostic ]; then diagnostics=$((diagnostics + 1)); fi
 }
 
 # 1. Required files exist, and the check script and the Git hook can be run.
@@ -21,8 +30,8 @@ for f in \
   docs/workflow.md docs/permissions.md docs/lessons-learned.md \
   docs/decisions/0000-template.md docs/handoff.md docs/interviews.md \
   .githooks/pre-commit tests/README.md .claude/settings.json scripts/run-checks.sh \
-  scripts/anchor_parallel.py scripts/test_parallel.py \
-  scripts/anchor_local.py scripts/anchor_worker.py scripts/anchor_git.py scripts/pr_candidate.py scripts/test_anchor_local.py scripts/test_pr_candidate.py scripts/merge_check.py \
+  scripts/anchor_parallel.py scripts/anchor_local.py scripts/anchor_worker.py \
+  scripts/anchor_git.py scripts/pr_candidate.py scripts/merge_check.py \
   .claude/skills/anchor/SKILL.md .claude/skills/anchor/help.md \
   .claude/skills/anchor/diagrams.md .claude/skills/anchor/adopted-repo.md \
   .claude/skills/anchor/actions/adopt.md .claude/skills/spec-review/SKILL.md
@@ -53,7 +62,7 @@ for f in scripts/run-checks.sh .githooks/pre-commit; do
 done
 # Git doesn't copy this setting to a new clone. A companion keeps it off, so
 # that its commits don't run the hook, which belongs to the starter.
-if [ ! -f "$adopted" ] && git rev-parse --git-dir >/dev/null 2>&1 &&
+if [ "$portable" = no ] && [ ! -f "$adopted" ] && git rev-parse --git-dir >/dev/null 2>&1 &&
   [ "$(git config core.hooksPath)" != .githooks ]; then
   fail "git hook: off in this clone; run: git config core.hooksPath .githooks"
 fi
@@ -272,7 +281,7 @@ if [ ! -f CLAUDE.md ]; then
 else
   lines=$(awk 'END { print NR }' CLAUDE.md)
   [ "$lines" -le "$MAX_CLAUDE_LINES" ] ||
-    fail "line limit: CLAUDE.md has $lines lines (max $MAX_CLAUDE_LINES)"
+    fail "line limit: CLAUDE.md has $lines lines (max $MAX_CLAUDE_LINES)" diagnostic
 fi
 
 # 6. CLAUDE.md loads the handoff note into every session, so it stays short.
@@ -281,7 +290,7 @@ grep -qx '@docs/handoff.md' CLAUDE.md 2>/dev/null ||
 if [ -f docs/handoff.md ]; then
   lines=$(awk 'END { print NR }' docs/handoff.md)
   [ "$lines" -le "$MAX_HANDOFF_LINES" ] ||
-    fail "line limit: docs/handoff.md has $lines lines (max $MAX_HANDOFF_LINES)"
+    fail "line limit: docs/handoff.md has $lines lines (max $MAX_HANDOFF_LINES)" diagnostic
 fi
 
 # 7. The reviewer reads the review guide, which stays short.
@@ -291,7 +300,7 @@ grep -q 'REVIEW\.md' "$review_policy" 2>/dev/null ||
 if [ -f REVIEW.md ]; then
   lines=$(awk 'END { print NR }' REVIEW.md)
   [ "$lines" -le "$MAX_REVIEW_LINES" ] ||
-    fail "line limit: REVIEW.md has $lines lines (max $MAX_REVIEW_LINES)"
+    fail "line limit: REVIEW.md has $lines lines (max $MAX_REVIEW_LINES)" diagnostic
 fi
 
 # A second scale defines all five levels in one file. Allow individual
@@ -393,8 +402,13 @@ grep -q 'stop without trying another host or model' "$review_action" ||
 
 grep -q 'Local final reviews' .claude/skills/anchor/help.md 2>/dev/null ||
   fail 'local review: missing mode guidance'
-grep -q '^check controller .*test_anchor_local.py' scripts/run-checks.sh 2>/dev/null ||
-  fail 'local review: missing controller tests'
+if [ "$portable" = no ]; then
+  for f in scripts/test_parallel.py scripts/test_anchor_local.py scripts/test_pr_candidate.py; do
+    [ -f "$f" ] || fail "missing file: $f"
+  done
+  grep -q '^[[:space:]]*check controller .*test_anchor_local.py' scripts/run-checks.sh 2>/dev/null ||
+    fail 'local review: missing controller tests'
+fi
 
 # The final review and open-pr check the merge with the base branch first,
 # as the workflow says, so that the review covers the commit that ships.
@@ -494,7 +508,7 @@ if [ -f "$adopted" ]; then
     fail "adopted repo: CLAUDE.md doesn't load $adopted"
   lines=$(awk 'END { print NR }' "$adopted")
   [ "$lines" -le "$MAX_ADOPTED_LINES" ] ||
-    fail "line limit: $adopted has $lines lines (max $MAX_ADOPTED_LINES)"
+    fail "line limit: $adopted has $lines lines (max $MAX_ADOPTED_LINES)" diagnostic
   path=$(awk '/^- Code repo:/ {
                 sub(/^- Code repo:/, "")
                 gsub(/`/, "")
@@ -508,7 +522,7 @@ if [ -f "$adopted" ]; then
     fail "adopted repo: $path is not a Git repo"
   elif [ "$repo_top" = "$(git rev-parse --show-toplevel 2>/dev/null)" ]; then
     fail "adopted repo: $path is the companion itself"
-  else
+  elif [ "$portable" = no ]; then
     # A full test path starts with two slashes and the repo's path. Compare it
     # as plain text, not as a pattern.
     while IFS= read -r tp; do
@@ -523,7 +537,7 @@ $paths
 EOF
   fi
   # No starter remote is fine.
-  if urls=$(git remote get-url --push --all starter 2>/dev/null) &&
+  if [ "$portable" = no ] && urls=$(git remote get-url --push --all starter 2>/dev/null) &&
     printf '%s\n' "$urls" | grep -qvx DISABLED; then
     fail "starter remote: still accepts a push; run: git remote set-url --push starter DISABLED"
   fi
@@ -531,6 +545,12 @@ fi
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"
+  # Only explicitly marked failures permit independent diagnostic commands.
+  if [ "$portable" = yes ] && [ "$diagnostics" -eq "$failures" ]; then exit 3; fi
   exit 1
 fi
-echo "All checks passed"
+if [ "$portable" = yes ]; then
+  echo "Portable workflow validation passed"
+else
+  echo "All checks passed"
+fi

@@ -180,7 +180,7 @@ $folders
 EOF
 done
 for s in .claude/skills/*; do
-  check_link "$s"
+  check_readable "$s"
   check_link "$s/SKILL.md"
 done
 skills=0

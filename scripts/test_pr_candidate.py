@@ -688,6 +688,56 @@ class CandidateTests(unittest.TestCase):
         suite.write_text(passed)
         self.assertEqual(maintenance().returncode, 0)
 
+    def project_runner(self, team=False, test="echo project"):
+        runner = SCRIPT.with_name("run-checks.sh").read_text()
+        if team:
+            runner = runner.replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")/../../team repo"')
+        runner = runner.replace("{{TEST_COMMAND}}", test).replace("{{LINT_COMMAND}}", "echo lint")
+        self.check.write_text("".join(line for line in runner.splitlines(True) if "{{" not in line))
+        self.check.with_name("test_anchor_local.py").write_text("print('maintenance')\n")
+        self.check.with_name("anchor_local.py").touch()
+        checker = self.check.with_name("check-starter.sh")
+        checker.write_text('#!/bin/sh\n[ "$1" = --portable ] || exit 2\necho workflow\n'
+                           'exit "${VALIDATION_STATUS:-0}"\n')
+        checker.chmod(0o755)
+        return checker
+
+    def test_project_checks_use_the_workflow_root_and_code_root(self):
+        team = self.root / "team repo"
+        team.mkdir()
+        for root in (self.repo, team):
+            with self.subTest(root=root):
+                checker = self.project_runner(root == team, "pwd -P")
+                result = subprocess.run([self.check], cwd=self.root, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertNotIn("maintenance", lines)
+                self.assertIn("workflow", lines)
+                self.assertLess(lines.index("workflow"), lines.index(str(root.resolve())))
+                self.assertIn("lint", lines)
+                checker.unlink()
+                missing = subprocess.run([self.check], cwd=self.root, text=True, capture_output=True)
+                self.assertNotEqual(missing.returncode, 0)
+                self.assertNotIn(str(root.resolve()), missing.stdout.splitlines())
+
+    def test_workflow_failure_limits_project_execution(self):
+        import os
+        self.project_runner()
+        for status in (1, 2, 3, 42):
+            with self.subTest(status=status):
+                result = subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True,
+                                        env=dict(os.environ, VALIDATION_STATUS=str(status)))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("workflow", result.stdout.splitlines())
+                for marker in ("project", "lint"):
+                    self.assertEqual(marker in result.stdout.splitlines(), status == 3)
+                self.assertNotIn("All checks passed", result.stdout)
+        self.project_runner(test="exit 5")
+        failed = subprocess.run([self.check], cwd=self.repo, text=True, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("test exit code: 5", failed.stdout)
+        self.assertIn("lint exit code: 0", failed.stdout)
+
     def configure_smoke(self, command):
         runner = SCRIPT.with_name("run-checks.sh").read_text()
         self.check.write_text(runner.replace("{{TEST_COMMAND}}", "python3 -B -m unittest")

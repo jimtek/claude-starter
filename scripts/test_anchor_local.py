@@ -765,7 +765,7 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         (source / "scripts/anchor_worker.py").write_text(
             "#!/usr/bin/env python3\nANCHOR_WORKER_PROTOCOL = 1\n"
             "import sys\nif '--anchor-probe' in sys.argv: sys.exit(0)\n" +
-            worker.replace("q = json.load(sys.stdin)", "q = json.load(sys.stdin)\\n"
+            worker.replace("q = json.load(sys.stdin)", "q = json.load(sys.stdin)\n"
                            "if 'evidence' in q: q.update(receipt=q['evidence'], notices=[])"))
         pin = commit(source)
         for repo in (self.project, self.team):

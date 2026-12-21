@@ -40,7 +40,9 @@ rules throughout, including when reading instructions from the incoming version.
    baseline, current and incoming commands. Move only the known stock
    controller call to explicit maintenance. Keep team requirements and
    custom checks. Stop and resolve uncertain ownership before proceeding.
-   Keep approved specs, decisions, handoff notes and team paths.
+   Keep approved specs, decisions, handoff notes and team paths. Keep the
+   installed `workflowApprovals` value in `.anchor/risk-policy.json`, also
+   when the incoming policy changes it.
    Compare the whole proposed tree
    to the starting tree, including clean merges. Check for files that could
    overwrite local ignored files at the destination. If Git tracks
@@ -51,7 +53,8 @@ rules throughout, including when reading instructions from the incoming version.
    hooks, CI, skill instructions, settings and risk rules. Explain each
    conflict resolution, every command change, separate maintenance and
    project checks, any manual check, the destination branch and, for a
-   companion, the second merge parent. Show
+   companion, the second merge parent. Show the installed
+   `workflowApprovals` value and the value after the upgrade. Show
    start, baseline, target and resolved tree IDs. Ask for one high-risk
    approval covering that specific preview. Stop before running incoming
    code, loading a skill from it, or applying the result. Keep unresolved

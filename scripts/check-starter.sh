@@ -608,14 +608,71 @@ approval() {
   awk '/^##[[:space:]]/ { exit }
        /^Approval:/ { sub(/^Approval:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1"
 }
-evidence=
-if grep -q '^Status:[[:space:]]*approved[[:space:]]*$' SPEC.md 2>/dev/null || [ -f "$adopted" ]; then
-  evidence=none
-  if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] &&
-    git rev-parse -q --verify HEAD >/dev/null 2>&1; then
-    evidence=verified
+approved_status='^Status:[[:space:]]*approved[[:space:]]*$'
+# Prints CLAUDE.md at a commit without its "Current work" section.
+claude_rules() {
+  git show "$1:CLAUDE.md" 2>/dev/null |
+    awk '/^## Current work/ { skip = 1; next } /^## / { skip = 0 } !skip'
+}
+# The paths that the starter distributes. An upgrade commit may change them.
+starter_path() {
+  case $1 in
+    README.md | CLAUDE.md | SPEC.md | REVIEW.md | .gitignore | tests/README.md | \
+    docs/workflow.md | docs/permissions.md | docs/lessons-learned.md | docs/handoff.md | \
+    docs/interviews.md | docs/decisions/0000-template.md | .claude/settings.json | \
+    .claude/skills/* | .agents/skills/* | .anchor/* | .githooks/* | .github/* | \
+    specs/_template/* | scripts/run-checks.sh | scripts/check-starter.sh | \
+    scripts/check-risk.sh | scripts/test-check-starter.sh | scripts/anchor_*.py | \
+    scripts/pr_candidate.py | scripts/merge_check.py | scripts/test_anchor_local.py | \
+    scripts/test_parallel.py | scripts/test_pr_candidate.py | scripts/test_risk.py | \
+    scripts/test_merge_check.py) return 0 ;;
+  esac
+  return 1
+}
+history=no
+if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] &&
+  git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  history=yes
+fi
+# The code repo holds the commits to examine. A companion names it.
+code=.
+if [ -f "$adopted" ]; then code=${path:-.}; fi
+# The base is the tip of the default branch. A protected snapshot holds it in
+# one ref. A local run trusts the remote-tracking ref.
+base=
+protected=no
+if [ "$history" = yes ] && git -C "$code" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  if base=$(git -C "$code" rev-parse -q --verify 'refs/anchor/base^{commit}' 2>/dev/null); then
+    protected=yes
+  else
+    if [ -f "$adopted" ]; then
+      branch=$(awk '/^- Default branch:/ { v = $4; gsub(/`/, "", v); sub(/[.,]$/, "", v); print v; exit }' "$adopted")
+    else
+      branch=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
+      branch=${branch#origin/}
+    fi
+    base=$(git -C "$code" rev-parse -q --verify "refs/remotes/origin/${branch:-main}^{commit}" 2>/dev/null)
   fi
 fi
+evidence=
+if grep -q "$approved_status" SPEC.md 2>/dev/null || [ -f "$adopted" ] ||
+  { [ -n "$base" ] && git show "$base:SPEC.md" 2>/dev/null | grep -q "$approved_status"; }; then
+  evidence=none
+  [ "$history" = no ] || evidence=verified
+fi
+if [ "$evidence" = verified ]; then
+  for repo in . "$code"; do
+    [ "$(git -C "$repo" rev-parse --is-shallow-repository 2>/dev/null)" = true ] || continue
+    refuse "workflow evidence: this clone is shallow, so its history is not complete: $repo" \
+      "The check reads the approvals and the task records from Git history." \
+      "Fetch the full history: git fetch --unshallow. In CI, check out the full history." \
+      "Run scripts/check-starter.sh again."
+    evidence=incomplete
+    break
+  done
+fi
+unapproved=
+before=
 if [ "$evidence" = verified ]; then
   # Older work was approved before this rule arrived on the first-parent line.
   # shortcut: a checker that was copied with no commit has no cutoff, so all work counts as new.
@@ -629,6 +686,7 @@ if [ "$evidence" = verified ]; then
     [ -d "$dir" ] && [ "$dir" != specs/_template ] || continue
     spec=$dir/spec.md
     [ "$(status "$spec")" = approved ] || continue
+    mark=$failures
     if [ -n "$before" ] && git diff --quiet "$before" -- "$spec" 2>/dev/null &&
       git show "$before:$spec" 2>/dev/null | grep -q '^Status:[[:space:]]*approved[[:space:]]*$'; then
       older=$((older + 1))
@@ -664,9 +722,182 @@ if [ "$evidence" = verified ]; then
         refuse "scope approval: $spec has Status: approved with Approval: $value" "$why" \
           "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
     esac
+    # A task of a spec without a valid approval covers no commit.
+    [ "$failures" -eq "$mark" ] || unapproved="$unapproved $dir"
   done
   if [ "$older" -gt 0 ]; then
     echo "NOTICE older work: $older feature(s) approved before this check keep their approval. Their evidence was not checked."
+  fi
+fi
+
+# Commit coverage. Each commit that HEAD holds and the base does not hold
+# needs a record of a done task, unless it is a merge of the default branch
+# or changes only workflow records. An interval between two commits covers nothing.
+if [ "$evidence" != verified ] || ! git -C "$code" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  :
+elif [ -z "$base" ]; then
+  refuse "commit coverage: the tip of the default branch is not resolved in the code repo" \
+    "The check examines each commit that the default branch does not hold. Without that tip it can verify no commit." \
+    "Fetch the default branch from the remote named origin. A protected review gets the tip from its merge check." \
+    "Run scripts/check-starter.sh again."
+else
+  start=$base
+  skip=
+  if [ "$code" = . ]; then
+    skip=$before
+    if ! git show "$base:SPEC.md" 2>/dev/null | grep -q "$approved_status"; then
+      # Setup work ends with the commit that approves SPEC.md.
+      start=HEAD
+      for c in $(git rev-list --reverse "$base..HEAD"); do
+        git show "$c:SPEC.md" 2>/dev/null | grep -q "$approved_status" || continue
+        start=$c
+        break
+      done
+    fi
+  fi
+  examined=$(git -C "$code" rev-list "$start..HEAD" ${skip:+"^$skip"})
+  # Collect the commits that each task record names. An open task names the
+  # start of work in progress.
+  named=
+  roots=
+  stubs=
+  resolve() { git -C "$code" rev-parse -q --verify "$1^{commit}" 2>/dev/null; }
+  for dir in specs/*; do
+    [ -d "$dir" ] && [ "$dir" != specs/_template ] && [ -f "$dir/tasks.md" ] || continue
+    case " $unapproved " in *" $dir "*) continue ;; esac
+    number=${dir#specs/}
+    number=${number%%-*}
+    tasks=$(awk '
+      function flush() { if (id != "") print id, state, (first == "" ? "none" : first), fixes }
+      function hashes(line,    found) {
+        sub(/^[^:]*:/, "", line)
+        while (match(line, /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+/)) {
+          found = found " " substr(line, RSTART, RLENGTH)
+          line = substr(line, RSTART + RLENGTH)
+        }
+        return found
+      }
+      /^## / {
+        flush()
+        id = ""
+        if ($2 ~ /^T[0-9]+:$/) { id = substr($2, 1, length($2) - 1); state = "open"; first = fixes = "" }
+      }
+      id != "" && /^- Done:[ \t]*yes[ \t\r]*$/ { state = "done" }
+      id != "" && /^- Test commit:/ { first = hashes($0); sub(/^ /, "", first); sub(/ .*/, "", first) }
+      id != "" && /^- Test fixes:/ { fixes = hashes($0) }
+      END { flush() }' "$dir/tasks.md")
+    while read -r id state test_commit fixes; do
+      [ -n "$id" ] || continue
+      record="^(Red|Green|Proof|Recovered) $number $id:"
+      # A record names its own commit in a standalone project. A field names
+      # a commit of the code repo: the stub, the implementation, the claimed
+      # commits of a proof and the later revision of a recovered verification.
+      holders=
+      red=
+      if [ "$code" = . ]; then
+        holders=$(git log -E --grep="$record" --format=%H)
+        red=$(git log -E --grep="^Red $number $id:" --format=%H)
+      fi
+      fields=$(git log -E --grep="$record" --format=%B | awk -v tag="$number $id:" '
+        function value(key,    at, rest) {
+          at = index($0, " " key ": ")
+          if (!at) return ""
+          rest = substr($0, at + length(key) + 3)
+          sub(/ [|] .*/, "", rest)
+          gsub(/,/, " ", rest)
+          return rest
+        }
+        index($0, "Red " tag) == 1 { print "stub", value("Stub") }
+        index($0, "Green " tag) == 1 { print "named", value("Implementation") }
+        index($0, "Proof " tag) == 1 { print "named", value("Commits") }
+        index($0, "Recovered " tag) == 1 { print "named", value("Later") }')
+      stub=$(printf '%s\n' "$fields" | awk '$1 == "stub" { $1 = ""; print }')
+      claimed=$(printf '%s\n' "$fields" | awk '$1 == "named" { $1 = ""; print }')
+      [ "$test_commit" != none ] || test_commit=
+      if [ "$state" = "done" ]; then
+        for h in $test_commit $fixes $holders $stub $claimed; do
+          if full=$(resolve "$h"); then
+            named="$named
+$full $number $id"
+          fi
+        done
+      else
+        for h in $test_commit $red; do
+          if full=$(resolve "$h"); then roots="$roots $full"; fi
+        done
+        for h in $stub; do
+          if full=$(resolve "$h"); then
+            stubs="$stubs
+$full"
+          fi
+        done
+      fi
+    done <<EOF
+$tasks
+EOF
+  done
+  progress=
+  for c in $examined; do
+    short=$(git -C "$code" rev-parse --short "$c")
+    paths=$(git -C "$code" log -1 -m --first-parent --format= --name-only "$c")
+    owner=$(printf '%s\n' "$named" | awk -v c="$c" '$1 == c { print $2, $3; exit }')
+    if [ -n "$owner" ]; then
+      # The reviewer judges whether the commit belongs to its task.
+      echo "COVERED $short by $owner: $(printf '%s\n' "$paths" | tr '\n' ' ')"
+      continue
+    fi
+    parents=$(git -C "$code" rev-list --parents -n 1 "$c")
+    parents=${parents#* }
+    merged=no
+    case $parents in
+      *" "*)
+        for p in $parents; do
+          if git -C "$code" merge-base --is-ancestor "$p" "$base"; then merged=yes; fi
+        done ;;
+    esac
+    [ "$merged" = no ] || continue
+    rest=$paths
+    if [ "$code" = . ]; then
+      upgrade=no
+      if printf '%s\n' "$paths" | grep -Fxq .anchor/starter.json; then upgrade=yes; fi
+      rest=$(printf '%s\n' "$paths" | while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        # An opening parenthesis keeps each pattern valid inside the substitution.
+        case $p in
+          (specs/_template/*) ;;
+          (specs/*/spec.md | specs/*/plan.md | specs/*/tasks.md | docs/handoff.md | \
+          docs/lessons-learned.md | docs/decisions/*.md | SPEC.md) continue ;;
+          (CLAUDE.md) [ "$(claude_rules "$c^")" != "$(claude_rules "$c")" ] || continue ;;
+        esac
+        if [ "$upgrade" = yes ] && starter_path "$p"; then continue; fi
+        printf '%s\n' "$p"
+      done)
+    fi
+    [ -n "$rest" ] || continue
+    listed=$(printf '%s\n' "$rest" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')
+    working=no
+    if printf '%s\n' "$stubs" | grep -Fxq "$c"; then working=yes; fi
+    for r in $roots; do
+      if git -C "$code" merge-base --is-ancestor "$r" "$c" 2>/dev/null; then working=yes; fi
+    done
+    if [ "$working" = yes ] && [ "$protected" = no ]; then
+      progress="$progress
+  $short: in progress, not verified"
+    elif [ "$working" = yes ]; then
+      refuse "commit coverage: $short is in progress, not verified: $listed" \
+        "A protected review or a publication needs a record for every candidate commit. An open task does not authorize delivery." \
+        "Finish the open task and record its passing result." \
+        "Run /anchor build for the open task. Then repeat the review."
+    else
+      refuse "commit coverage: $short is uncovered: $listed" \
+        "No record of an approved, done task names this commit. Nothing shows that the change was agreed and built test-first." \
+        "Put the change in an approved task and record its evidence. Use a task of the kind that fits the change." \
+        "Spec drafting, planning and test creation stay possible. Run /anchor spec-feature for the change, then run scripts/check-starter.sh again."
+    fi
+  done
+  if [ -n "$progress" ]; then
+    printf 'Commits of an open task:%s\n' "$progress"
+    evidence=progress
   fi
 fi
 if [ -n "$evidence" ]; then
@@ -681,6 +912,7 @@ if [ "$failures" -gt 0 ]; then
 fi
 case $evidence in
   verified) echo "Workflow evidence verified" ;;
+  progress) echo "Workflow evidence IN PROGRESS, not verified" ;;
   none) echo "Structure valid. Workflow evidence NOT VERIFIED: no Git history" ;;
 esac
 if [ "$portable" = yes ]; then

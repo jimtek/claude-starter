@@ -1151,7 +1151,7 @@ run_case "workflow records only" pass \
    git reset -q --hard HEAD~1 && verified'
 run_case "companion reads the team repo" pass \
   'team_setup && planned_feature && verified &&
-   (cd ../team && mkdir tests && echo "assert count" > tests/test_count.py &&
+   (cd ../team && mkdir tests && echo "def test_count(): assert count" > tests/test_count.py &&
     commit_all "Test the word count") &&
    edit "$ft" "s/^- Test commit: none/- Test commit: $(git -C ../team rev-parse HEAD)/" &&
    commit_all "Record the failing test

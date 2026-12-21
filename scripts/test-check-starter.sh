@@ -2000,7 +2000,8 @@ run_case "an approved new test path does not cover earlier production edits" pas
    export ANCHOR_PATH_HISTORY="$(git rev-parse HEAD) tests/**,extra/**" &&
    refused "$tf has a combined commit" && git reset -q --hard HEAD~2 &&
    red && test_paths "tests/**, extra/**" && settings add ask "Edit(extra/**)" && green &&
-   export ANCHOR_PATH_HISTORY="$(git rev-parse HEAD) tests/**,extra/**" && verified'
+   export ANCHOR_PATH_HISTORY="$(git rev-parse HEAD) tests/**,extra/**" && verified &&
+   base_here && unset ANCHOR_PATH_HISTORY && verified'
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

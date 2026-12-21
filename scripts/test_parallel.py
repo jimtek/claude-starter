@@ -4464,5 +4464,173 @@ class ProgressRepairRaceTests(WorkflowFixture):
         self.exercise(True, "manual", "changed")
 
 
+class RedEvidenceTests(IntegrationFixture):
+    """A companion worker saves its failing result before any implementation commit."""
+    RED = dict(Criterion="AC1", Test="test_T3", Command="python3 -m unittest", Revision="working tree",
+               Expected="the check is missing", Observed="1 failure")
+    DOC = dict(Location="README.md", Old="missing", Correction="add the guide", Verified="read in context",
+               Diff="no behavior change", Checks="none available")
+
+    def worker(self, companion, task="T3", mode="auto"):
+        from anchor_parallel import confirm_launch
+        self.binding["mode"] = mode
+        self.layout(companion)
+        r = confirm_launch(self.store, self.stage(self.reserve(), task), task, "host-" + task)
+        return r, Path(r["state"]["workers"][task]["checkout"]["code"])
+
+    @staticmethod
+    def commit(root, name, content, message):
+        (root / name).write_text(content)
+        git(root, "add", name)
+        git(root, "commit", "-qm", message)
+        return git(root, "rev-parse", "HEAD")
+
+    def result(self, root, task, test, kind="build", **extra):
+        head = git(root, "rev-parse", "HEAD")
+        return dict(task=task, cwd=str(root), revision=head, test=test, kind=kind,
+                    sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
+                    checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
+
+    def test_red_is_saved_after_the_test_commit(self):
+        from anchor_parallel import save_red
+        for companion in (False, True):
+            with self.subTest(companion=companion):
+                self.setUp()
+                r, root = self.worker(companion)
+                test = self.commit(root, "test_T3", "test", "Test")
+                saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                item = saved["state"]["workers"]["T3"]
+                self.assertEqual(item["red"], dict(commit=test, fields=self.RED))
+                self.assertEqual(item["stage"], "running")
+                self.assertEqual(self.restart(), saved)
+                self.assertEqual(save_red(self.store, saved, "T3", "host-T3", test, self.RED), saved)
+
+    def test_red_is_refused_after_an_implementation_commit(self):
+        from anchor_parallel import save_red
+        for companion in (False, True):
+            with self.subTest(companion=companion):
+                self.setUp()
+                r, root = self.worker(companion)
+                test = self.commit(root, "test_T3", "test", "Test")
+                code = self.commit(root, "T3.txt", "T3", "Implement")
+                for commit in (test, code):
+                    with self.assertRaises(ValueError):
+                        save_red(self.store, r, "T3", "host-T3", commit, self.RED)
+                    self.assertEqual(self.store.read(), r)
+                git(root, "reset", "-q", "--hard", test)
+                (root / "scratch").write_text("edit")
+                with self.assertRaises(ValueError):
+                    save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                (root / "scratch").unlink()
+                for owner, commit, fields in (("other", test, self.RED), ("host-T3", test[:12], self.RED),
+                                              ("host-T3", test, {}),
+                                              ("host-T3", test, dict(self.RED, Observed="/Users/me/log")),
+                                              ("host-T3", test, {"bad key": "value"})):
+                    with self.assertRaises(ValueError):
+                        save_red(self.store, r, "T3", owner, commit, fields)
+                    self.assertEqual(self.store.read(), r)
+                saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                self.assertEqual(saved["state"]["workers"]["T3"]["red"]["commit"], test)
+
+    def test_red_survives_restart_and_transfer(self):
+        from anchor_parallel import resume, save_red, stop, transfer
+        r, root = self.worker(True)
+        test = self.commit(root, "test_T3", "test", "Test")
+        save_red(self.store, r, "T3", "host-T3", test, self.RED)
+        expected = dict(commit=test, fields=self.RED)
+        moved = transfer(self.store, self.restart(), "T3", "next", inactive=True)
+        self.assertEqual(moved["state"]["workers"]["T3"]["red"], expected)
+        stopped = stop(self.store, moved, "T3", inactive={"T3"})
+        resumed = resume(self.store, self.restart(), stopped["binding"], {"T3": "fresh"}, "T3", verified=True)
+        self.assertEqual(resumed["state"]["workers"]["T3"]["red"], expected)
+        self.assertEqual(save_red(self.store, resumed, "T3", "fresh", test, self.RED), resumed)
+        with self.assertRaises(ValueError):
+            save_red(self.store, resumed, "T3", "fresh", test, dict(self.RED, Observed="2 failures"))
+        self.assertEqual(self.restart(), resumed)
+
+    def test_collection_requires_the_saved_red(self):
+        from anchor_parallel import collect, save_red
+        r, root = self.worker(True)
+        base = r["state"]["workers"]["T3"]["checkout"]["base"]
+        test = self.commit(root, "test_T3", "test", "Test")
+        self.commit(root, "T3.txt", "T3", "Implement")
+        for kind in ("build", "tests-only"):
+            with self.assertRaises(ValueError):
+                collect(self.store, r, "T3", "host-T3", self.result(root, "T3", test, kind), approved=True)
+            self.assertEqual(self.store.read(), r)
+        git(root, "reset", "-q", "--hard", test)
+        r = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+        git(root, "reset", "-q", "--hard", base)
+        other = self.commit(root, "test_T3", "another test", "Test")
+        self.commit(root, "T3.txt", "T3", "Implement")
+        with self.assertRaises(ValueError):
+            collect(self.store, r, "T3", "host-T3", self.result(root, "T3", other), approved=True)
+        git(root, "reset", "-q", "--hard", test)
+        self.commit(root, "T3.txt", "T3", "Implement")
+        for kind in ("refactoring", "walkthrough", "recovered"):
+            with self.assertRaises(ValueError):
+                collect(self.store, r, "T3", "host-T3", self.result(root, "T3", test, kind), approved=True)
+        self.assertEqual(self.store.read(), r)
+        ready = collect(self.store, r, "T3", "host-T3", self.result(root, "T3", test), approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_progress_message_carries_red_and_proof_fields(self):
+        import anchor_parallel as a
+        r, root = self.worker(True)
+        test = self.commit(root, "test_T3", "test", "Test")
+        r = a.save_red(self.store, r, "T3", "host-T3", test, self.RED)
+        self.commit(root, "T3.txt", "T3", "Implement")
+        r = a.collect(self.store, r, "T3", "host-T3", self.result(root, "T3", test), approved=True)
+        r = a.confirm_launch(self.store, self.stage(r, "T8"), "T8", "host-T8")
+        other = Path(r["state"]["workers"]["T8"]["checkout"]["code"])
+        self.commit(other, "T8.txt", "T8", "Implement")
+        r = a.collect(self.store, r, "T8", "host-T8",
+                      self.result(other, "T8", None, "documentation", evidence=self.DOC), approved=True)
+        c = self.candidate(r, ["T3", "T8"], "combined")
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        self.save_landed(c)
+        message = git(self.repo, "log", "-1", "--format=%B")
+        tasks = json.loads(message.split("\n", 2)[2])["tasks"]
+        self.assertEqual(tasks["T3"]["proof"]["evidence"], self.RED)
+        self.assertEqual(tasks["T8"]["proof"]["evidence"], self.DOC)
+        team_log = git(self.team, "log", "--format=%B")
+        for private in ("Red ", "Criterion", "evidence", "001", "Approval"):
+            self.assertNotIn(private, team_log)
+
+    def test_automatic_approval_saves_red_without_a_question(self):
+        from anchor_parallel import save_red, status
+        for mode in ("auto", "manual"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                r, root = self.worker(True, mode=mode)
+                test = self.commit(root, "test_T3", "test", "Test")
+                saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                item = saved["state"]["workers"]["T3"]
+                self.assertNotIn("question", {k for k, v in item.items() if v})
+                self.assertEqual(item["stage"], "running")
+                self.assertEqual(status(self.store), status(self.store))
+
+    def test_standalone_worker_commits_keep_their_records(self):
+        import anchor_parallel as a
+        self.layout(False)
+        r = self.reserve()
+        for task in ("T3", "T8"):
+            r = a.confirm_launch(self.store, self.stage(r, task), task, "host-" + task)
+            root = Path(r["state"]["workers"][task]["checkout"]["code"])
+            test = self.commit(root, "test_" + task, "test",
+                               f"Test\n\nRed 001 {task}: Criterion: AC1 | Test: test_{task} | Command: run tests"
+                               " | Revision: working tree | Expected: missing | Observed: 1 failure")
+            self.commit(root, task + ".txt", task,
+                        f"Implement\n\nGreen 001 {task}: Test: test_{task} | Command: run tests | Result: pass")
+            r = a.collect(self.store, r, task, "host-" + task, self.result(root, task, test), approved=True)
+        c = self.candidate(r, ["T3", "T8"], "combined")
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        self.save_landed(c)
+        log = git(self.team, "log", "--format=%B")
+        for task in ("T3", "T8"):
+            self.assertIn(f"Red 001 {task}: Criterion: AC1", log)
+            self.assertIn(f"Green 001 {task}: Test: test_{task}", log)
+
+
 if __name__ == "__main__":
     unittest.main()

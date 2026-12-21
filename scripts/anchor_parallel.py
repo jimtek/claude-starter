@@ -754,7 +754,8 @@ def reassess(store, record, tasks, previous, question, scope, *, project_commit,
             or (project != team and _git(project, "branch", "--show-current") != "main")):
         raise ValueError("Recheck the approved repository pair and revision")
     feature = binding["feature"]
-    current = (project / "CLAUDE.md").read_text().partition("## Current work\n")[2].partition("\n## ")[0]
+    from pr_candidate import current_work
+    current = current_work((project / "CLAUDE.md").read_text())
     if f"- Spec: {feature}" not in current.splitlines():
         raise ValueError("Active feature changed")
     approved_set = approved_tasks(project)
@@ -1118,7 +1119,15 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
 
 def _progress_files(original, current, selected, feature):
     """Apply only the selected task sections. Accept exact replay after a partial save."""
+    from pr_candidate import current_work
     tasks, plan, pointer = current
+    def progress_body(text):
+        lines = current_work(text).splitlines(keepends=True)
+        return [None if re.fullmatch(r"- Task: (?:none|T[1-9]\d*)\n?", line) else
+                False if re.fullmatch(rf"- Next: /anchor (?:build T[1-9]\d*|review {re.escape(feature)})\n?", line)
+                else line for line in lines]
+    if progress_body(pointer) != progress_body(original[2]):
+        raise ValueError("Reconcile changed progress instructions before saving")
     for key, worker in selected.items():
         proof = worker["proof"]
         pattern = rf"(?ms)^## {key}: ([^\n]+)\n.*?(?=^## |\Z)"
@@ -1557,7 +1566,8 @@ def _check_companion(store, record, candidate):
         raise ValueError("Live companion branch, revision or repository pair changed")
 
     feature = record["binding"]["feature"]
-    current = (project / "CLAUDE.md").read_text().partition("## Current work\n")[2].partition("\n## ")[0]
+    from pr_candidate import current_work
+    current = current_work((project / "CLAUDE.md").read_text())
     if f"- Spec: {feature}" not in current.splitlines():
         raise ValueError("Active companion feature changed")
     tasks = approved_tasks(project)

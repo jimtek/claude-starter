@@ -693,12 +693,63 @@ approval() {
        /^Approval:/ { sub(/^Approval:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1"
 }
 approved_status='^Status:[[:space:]]*approved[[:space:]]*$'
-# Prints CLAUDE.md at a commit without its "Current work" section.
+# Mask only complete progress fields. Preserve the number, order and all
+# imports and surrounding text. An ambiguous section has no exemption.
 claude_rules() {
   contents=$(document_at "$1" CLAUDE.md) || return 1
-  printf '%s\n' "$contents" |
-    awk '/^## Current work/ { skip = 1; next } /^## / { skip = 0 } !skip'
+  printf '%s\n' "$contents" | awk -v revision="$1" '
+    /^## / { active = ($0 == "## Current work"); if (active) headings++ }
+    active && /^- (Task|Spec|Next):/ {
+      if (seen[$2]++) invalid = 1
+      if ($0 ~ /^- Task: (none|T[1-9][0-9]*)$/ ||
+          $0 ~ /^- Spec: (none|specs\/[0-9][0-9][0-9]-[a-z0-9-]+)$/ ||
+          $0 ~ /^- Next: \/anchor (setup|build T[1-9][0-9]*|(review|pr|retro|chart|brief)( specs\/[0-9][0-9][0-9]-[a-z0-9-]+)?)$/) {
+        print "field", $2
+        next
+      }
+    }
+    { print "text", $0 }
+    END { if (invalid || headings > 1) print "ambiguous", revision }'
 }
+progress_only() {
+  previous=$(claude_rules "$1^") && current=$(claude_rules "$1") &&
+    [ "$previous" = "$current" ]
+}
+
+# Inspect committed imports on both sides of a change. Never open host
+# paths. Review free-form notes even when a commit has no task claim.
+loaded_changes() {
+  python3 -I - "$1" "$2" <<'PY'
+import posixpath, re, subprocess, sys
+start, head = sys.argv[1:]
+def git(*args):
+    return subprocess.check_output(["git", "--literal-pathspecs", *args])
+scope = start+".."+head if start else head
+todo = ["CLAUDE.md", "docs/adopted-repo.md", "docs/handoff.md"]
+seen = set()
+while todo:
+    path = todo.pop()
+    if path in seen:
+        continue
+    seen.add(path)
+    revisions = git("log", "--full-history", "-m", "--format=%H", scope, "--", path).decode().split()
+    if path != "CLAUDE.md":
+        for rev in sorted(set(revisions)):
+            print("REVIEW "+git("rev-parse","--short",rev).decode().strip()+": loaded instructions: "+path)
+    for rev in set(revisions+[head]+([start] if start else [])):
+        if not path.endswith(".md") or not git("ls-tree",rev,"--",path).startswith(b"100644 blob "):
+            continue
+        data = git("cat-file","blob",rev+":"+path).decode(errors="replace")
+        for token in re.findall(r"(?:^|\s)@([^\s]+)", data, re.M):
+            for prefix in ("", posixpath.dirname(path)):
+                name = posixpath.normpath(posixpath.join(prefix,token))
+                if name.startswith(("/", "../", "~", ".git/", "ideas/")) or not name.isprintable():
+                    continue
+                if name.endswith(".md") and name not in seen and git("ls-tree", rev, "--", name):
+                    todo.append(name)
+PY
+}
+
 # The paths that the starter distributes. An upgrade commit may change them.
 starter_path() {
   case $1 in
@@ -1003,13 +1054,14 @@ record_path() {
   case $1 in
     specs/_template/*) return 1 ;;
     specs/*/spec.md | specs/*/plan.md | specs/*/tasks.md | docs/handoff.md | \
-    docs/lessons-learned.md | docs/decisions/*.md | SPEC.md | CLAUDE.md) return 0 ;;
+    docs/lessons-learned.md | docs/decisions/*.md | SPEC.md) return 0 ;;
+    CLAUDE.md) [ "$code" = . ] && progress_only "$2"; return ;;
   esac
   return 1
 }
 instruction_path() {
   case $1 in
-    CLAUDE.md | */CLAUDE.md | AGENTS.md | */AGENTS.md | REVIEW.md | .claude/* | .agents/*) return 0 ;;
+    docs/handoff.md | docs/adopted-repo.md | CLAUDE.md | */CLAUDE.md | AGENTS.md | */AGENTS.md | REVIEW.md | .claude/* | .agents/*) return 0 ;;
   esac
   return 1
 }
@@ -1262,6 +1314,10 @@ else
     fi
   fi
   examined=$(git -C "$code" rev-list "$start..HEAD" ${skip:+"^$skip"} --) || history_failure "the candidate commits"
+  workflow_start=$before
+  [ "$code" != . ] || workflow_start=$start
+  loaded=$(loaded_changes "$workflow_start" "$workflow_head") || history_failure "loaded instructions"
+  [ -z "$loaded" ] || printf '%s\n' "$loaded"
   # Collect the commits that each task record names. An open task names the
   # start of work in progress.
   named=
@@ -1583,7 +1639,7 @@ $full"
               delta=$(git diff --name-only --no-renames "$checked" "${terminal%% *}^" --) ||
                 history_failure "the verified inputs"
               while IFS= read -r file; do
-                [ -z "$file" ] || record_path "$file" || problem="has changed code since the recorded run"
+                [ -z "$file" ] || record_path "$file" "${terminal%% *}" || problem="has changed code since the recorded run"
               done <<EOF
 $delta
 EOF
@@ -1636,7 +1692,7 @@ EOF
           if [ "$kind" = refactoring ]; then
             if [ "$code" = . ] && [ "$full" = "${terminal%% *}" ]; then
               while IFS= read -r file; do
-                [ -z "$file" ] || record_path "$file" || problem="changes code after verification"
+                [ -z "$file" ] || record_path "$file" "$full" || problem="changes code after verification"
               done <<EOF
 $files
 EOF
@@ -1658,7 +1714,7 @@ EOF
                   echo "REVIEW $number $id: documentation commit $short changes an instruction file: $file"
                 fi ;;
               tests-only | verification-only)
-                record_path "$file" || problem="claims a code commit: $short" ;;
+                record_path "$file" "$full" || problem="claims a code commit: $short" ;;
             esac
           done <<EOF
 $files
@@ -1927,8 +1983,7 @@ EOF
           (specs/*/spec.md | specs/*/plan.md | specs/*/tasks.md | docs/handoff.md | \
           docs/lessons-learned.md | docs/decisions/*.md | SPEC.md) continue ;;
           (CLAUDE.md)
-            previous=$(claude_rules "$c^") && current=$(claude_rules "$c") || exit 1
-            [ "$previous" != "$current" ] || continue ;;
+            if progress_only "$c"; then continue; fi ;;
         esac
         if [ "$upgrade" = yes ] && starter_path "$p"; then continue; fi
         printf '%s\n' "$p"

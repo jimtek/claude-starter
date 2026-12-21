@@ -511,6 +511,17 @@ def check_delta(repo, reviewed, feature=None, additions=None, *, target=None):
     check_changes(repo, reviewed, target, feature, additions)
 
 
+def current_work(text):
+    sections = re.findall(r"(?ms)^## Current work\n(.*?)(?=^## |\Z)", text)
+    if len(sections) > 1:
+        raise ValueError("ambiguous progress headings")
+    section = sections[0] if sections else ""
+    fields = re.findall(r"(?m)^- (Spec|Task|Next):", section)
+    if len(set(fields)) != len(fields):
+        raise ValueError("ambiguous progress fields")
+    return section
+
+
 def check_changes(repo, reviewed, target, feature, additions, base=None):
     paths = git(repo, "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
                 "--name-only", "-z", reviewed, target, "--").split(b"\0")
@@ -525,15 +536,18 @@ def check_changes(repo, reviewed, target, feature, additions, base=None):
             blobs.append(git(repo, "show", rev + ":" + path).decode())
         old, new = blobs
         if path == "CLAUDE.md":
+            current_work(old)
+            current_work(new)
             # Only compare progress inside the existing Current work section.
             def mask(text, next_line=rf"- Next: /anchor (?:review|pr|retro)(?: {re.escape(feature)})?"):
                 before, header, rest = text.partition("\n## Current work\n")
                 if text.startswith("## Current work\n"):
                     before, header, rest = "", "## Current work\n", text[len("## Current work\n"):]
                 section, following, tail = rest.partition("\n## ")
-                section = re.sub(r"(?m)^- Task: (?:none|T[1-9]\d*)$", "- Task:", section)
-                # None is not text, so no line in CLAUDE.md can equal a hidden Next line.
-                lines = [None if re.fullmatch(next_line, line) else line for line in section.split("\n")]
+                # Distinct sentinels cannot collide with literal text.
+                lines = [None if re.fullmatch(next_line, line) else
+                         False if re.fullmatch(r"- Task: (?:none|T[1-9]\d*)", line) else line
+                         for line in section.split("\n")]
                 return before, header, lines, following, tail
             if mask(old) != mask(new):
                 # Equal once every Next line is hidden: the Next line alone caused the difference.

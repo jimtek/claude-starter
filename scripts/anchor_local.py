@@ -327,6 +327,10 @@ def run_checks(home, project, team, operation, *, default_branch, selection=None
         return json.loads(result.stdout)
 
 
+def readiness(args, default_branch):
+    raise NotImplementedError("readiness with the merge check base")
+
+
 def atomic_save(path, data, prior=None):
     """Serialize cooperating writers and compare the previous bytes before replacing."""
     import fcntl

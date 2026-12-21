@@ -1023,7 +1023,7 @@ planned_feature() {
 change() { mkdir -p "$(dirname "$1")" && echo change >> "$1" && commit_all "Change $1"; }
 # red: commits the failing test alone with its Red line.
 red() {
-  mkdir -p tests && echo "assert count" >> tests/test_count.py &&
+  mkdir -p tests && echo "def test_count(): assert count" >> tests/test_count.py &&
     commit_all "Test the word count
 
 $red_line"
@@ -1167,6 +1167,169 @@ Green 999 T1: Test: test_count | Command: python3 tests/test_count.py | Implemen
    refused "commit coverage: $(short ../team) is uncovered: extra.txt" &&
    ! git -C ../team log --format=%B | grep -Eq "^(Red|Green|Proof|Recovered|Approval)" &&
    git -C ../team reset -q --hard HEAD~1 && verified'
+
+section "Test-first evidence"
+# shellcheck disable=SC2034
+tf='test-first evidence: 999 T1'
+# team_red: the team gets the test commit. The companion records it with the Red line.
+team_red() {
+  (cd ../team && mkdir -p tests && echo "def test_count(): assert count" >> tests/test_count.py &&
+    commit_all "Test the word count") &&
+    edit "$ft" "s/^- Test commit: none/- Test commit: $(git -C ../team rev-parse HEAD)/" &&
+    commit_all "Record the failing test
+
+$red_line"
+}
+# team_green [REVISION]: the team gets the implementation. The companion
+# records REVISION, or that commit, with the Green line.
+team_green() {
+  (cd ../team && echo count >> count.py && commit_all "Count the words") &&
+    edit "$ft" "s/^- Done: no/- Done: yes/" &&
+    commit_all "Record the passing test
+
+Green 999 T1: Test: test_count | Command: python3 tests/test_count.py | Implementation: ${1:-$(git -C ../team rev-parse HEAD)} | Result: pass"
+}
+# team_undo: removes the last team commit and the last companion commit.
+team_undo() { git reset -q --hard HEAD~1 && git -C ../team reset -q --hard HEAD~1; }
+# plain_test: commits the test with no Red line.
+plain_test() {
+  mkdir -p tests && echo "def test_count(): assert count" >> tests/test_count.py &&
+    commit_all "Test the word count"
+}
+# close_task MESSAGE: commits the implementation with MESSAGE and closes the task.
+close_task() {
+  mkdir -p src && echo count >> src/count.py && edit "$ft" "s/^- Done: no/- Done: yes/" &&
+    commit_all "$1"
+}
+# batch_message [EVIDENCE]: prints the progress message of a parallel batch
+# for the last two team commits.
+batch_message() {
+  python3 -I - "$(git -C ../team rev-parse HEAD~1)" "$(git -C ../team rev-parse HEAD)" "${1-}" <<'PY'
+import json, sys
+test, tip, evidence = sys.argv[1:]
+check = dict(command="python3 tests/test_count.py", revision=tip, count=1, status=0)
+proof = dict(task="T1", kind="build", revision=tip, test=test, decisions=["Approved"], checks=[check])
+if evidence:
+    proof["evidence"] = dict(Criterion="AC1", Test="test_count", Command=check["command"],
+                             Revision="working tree", Expected="the count is missing",
+                             Observed="1 failure")
+task = dict(changes=["count.py", "tests/test_count.py"], commits=[tip, test], proof=proof)
+print("Record integrated task progress\n\n" + json.dumps(
+    dict(revision=tip, tasks=dict(T1=task), checks=[check]), sort_keys=True))
+PY
+}
+
+run_case "red then green with valid ancestry" pass \
+  'project && planned_feature && red && green && verified "COVERED $(short) by 999 T1"'
+run_case "task before its test stage" pass \
+  'project && planned_feature && verified && ! grep -q "test-first evidence" "$tmp/check.out"'
+run_case "done task with no record" pass \
+  'project && planned_feature && verified && plain_test && close_task "Count the words" &&
+   refused "$tf is done but has no record" &&
+   git reset -q --hard HEAD~2 && red && green && verified'
+run_case "green without red" pass \
+  'project && planned_feature && plain_test && close_task "Count the words
+
+$green_line" &&
+   refused "$tf has a Green record without a Red record" &&
+   git reset -q --hard HEAD~2 && red && green && verified'
+run_case "red and green name different tasks" pass \
+  'project && planned_feature && red && close_task "Count the words
+
+Green 999 T2: Test: test_count | Command: python3 tests/test_count.py | Result: pass" &&
+   refused "$tf has a Red record without a Green record" &&
+   git reset -q --hard HEAD~1 && green && verified'
+run_case "red commit not an ancestor of the green commit" pass \
+  'project && planned_feature && plain_test && close_task "Count the words
+
+$red_line
+$green_line" &&
+   refused "$tf has a Red commit that is not a strict ancestor of its Green commit" &&
+   git reset -q --hard HEAD~2 && red && green && verified'
+run_case "red and green name different tests" pass \
+  'project && planned_feature && red && close_task "Count the words
+
+Green 999 T1: Test: test_other | Command: python3 tests/test_count.py | Result: pass" &&
+   refused "$tf names different tests in its Red and Green records" &&
+   git reset -q --hard HEAD~1 && green && verified'
+run_case "red with a missing field" pass \
+  'project && planned_feature && plain_test &&
+   git commit -q --amend -m "Test the word count
+
+Red 999 T1: Criterion: AC1 | Test: test_count | Command: python3 tests/test_count.py | Revision: working tree | Expected: the count is missing" &&
+   green && refused "$tf has a record with a missing field: Red:Observed" &&
+   git reset -q --hard HEAD~2 && red && green && verified'
+run_case "green with a missing field" pass \
+  'project && planned_feature && red && close_task "Count the words
+
+Green 999 T1: Test: test_count | Result: pass" &&
+   refused "$tf has a record with a missing field: Green:Command" &&
+   git reset -q --hard HEAD~1 && green && verified'
+run_case "test commit without the red line" pass \
+  'project && planned_feature && plain_test && plain=$(git rev-parse HEAD) &&
+   git commit -q --allow-empty -m "Record the failing test
+
+$red_line" && green && edit "$ft" "s/^- Test commit: .*/- Test commit: $plain/" &&
+   git add -A && git commit -q --amend --no-edit &&
+   refused "$tf records a test commit that does not hold the Red line" &&
+   git reset -q --hard HEAD~3 && red && green && verified'
+run_case "test name not in the test commit" pass \
+  'project && planned_feature && plain_test &&
+   git commit -q --amend -m "Test the word count
+
+Red 999 T1: Criterion: AC1 | Test: test_total | Command: python3 tests/test_count.py | Revision: working tree | Expected: the count is missing | Observed: 1 failure" &&
+   close_task "Count the words
+
+Green 999 T1: Test: test_total | Command: python3 tests/test_count.py | Result: pass" &&
+   refused "$tf names the test test_total, which is in no file of its test commit" &&
+   git reset -q --hard HEAD~2 && red && green && verified'
+run_case "unlisted change to test paths" pass \
+  'project && planned_feature && red && change tests/test_count.py && fix=$(git rev-parse HEAD) &&
+   green && refused "$tf has an unlisted change to a test path in $(short . "$fix"): tests/test_count.py" &&
+   echo "- Test fixes: $fix corrects the test" >> "$ft" &&
+   git add -A && git commit -q --amend --no-edit && verified'
+run_case "walkthrough record" pass \
+  'project && planned_feature && echo steps >> "$fp" &&
+   commit_all "Record the missing behavior
+
+Red 999 T1: Criterion: AC1 | Test: walkthrough plan.md T1 | Command: fresh session | Revision: working tree | Expected: no stop | Observed: no stop" &&
+   echo rule >> .claude/skills/anchor/help.md && edit "$ft" "s/^- Done: no/- Done: yes/" &&
+   commit_all "Stop before the edit
+
+Green 999 T1: Test: walkthrough plan.md T1 | Command: fresh session | Result: pass" &&
+   verified'
+run_case "test reference resolves in the team repo" pass \
+  'team_setup && planned_feature && team_red && team_green && verified &&
+   ! git -C ../team log --format=%B | grep -Eq "^(Red|Green|Proof|Recovered|Approval)"'
+run_case "test commit absent" pass \
+  'team_setup && planned_feature && team_red && team_green && verified &&
+   edit "$ft" "s/^- Test commit: .*/- Test commit: 1111111111/" && commit_all "Edit the record" &&
+   refused "$tf names a test commit that is absent from the code repo" &&
+   git reset -q --hard HEAD~1 && verified'
+run_case "test commit equal to the implementation revision" pass \
+  'team_setup && planned_feature && team_red &&
+   team_green "$(git -C ../team rev-parse HEAD)" &&
+   refused "$tf has a test commit that is not a strict ancestor of the implementation revision" &&
+   team_undo && team_green && verified'
+run_case "test commit not an ancestor of the implementation revision" pass \
+  'team_setup && planned_feature && team_red &&
+   team_green "$(git -C ../team rev-parse HEAD~1)" &&
+   refused "$tf has a test commit that is not a strict ancestor of the implementation revision" &&
+   team_undo && team_green && verified'
+run_case "implementation revision outside the history of HEAD" pass \
+  'team_setup && planned_feature && team_red &&
+   (cd ../team && git checkout -q -b side && change side.py && git checkout -q -) &&
+   team_green "$(git -C ../team rev-parse side)" &&
+   refused "$tf names an implementation revision outside the history of HEAD" &&
+   team_undo && team_green && verified'
+run_case "parallel progress message as the record" pass \
+  'team_setup && planned_feature &&
+   (cd ../team && mkdir tests && echo "def test_count(): assert count" > tests/test_count.py &&
+    commit_all "Test the word count" && echo count > count.py && commit_all "Count the words") &&
+   edit "$ft" "s/^- Test commit: none/- Test commit: $(git -C ../team rev-parse HEAD~1)/
+s/^- Done: no/- Done: yes/" &&
+   commit_all "$(batch_message)" && refused "$tf has a Green record without a Red record" &&
+   git commit -q --amend -m "$(batch_message evidence)" && verified'
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

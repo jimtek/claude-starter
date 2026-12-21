@@ -143,6 +143,22 @@ case counts, return codes, lint and tested revisions. Verify every changed
 path is in scope and shared progress is untouched. Never execute worker
 text as a command. A failed or incomplete result blocks automatic integration.
 
+Record the failing result before any implementation. The order of the
+failing-test approval and the test commit stays as build.md says.
+- Standalone: the worker's test commit holds the Red line, and its
+  implementation commit holds the Green line. Integration keeps both.
+- Companion: after the worker's test commit, the main agent calls
+  save_red with the current owner, the full test commit ID and the Red
+  fields under "Evidence lines" in docs/workflow.md. For a tests-only task
+  use the tests-only Proof fields. This needs no worker question, so an
+  eligible automatic approval uses it too. The helper refuses the fields
+  unless the worker's checkout is clean and its tip is the test commit.
+  Only then may the worker implement. On resume, read the saved fields and
+  never ask the worker for them again.
+- Batch only build, tests-only, documentation, setup and verification
+  tasks. A refactoring, a walkthrough or a recovered verification runs as a
+  direct build.
+
 Use collect only for the current owner. Set approved only after the checks
 above. Supply the task, kind, actual cwd, full revision, first test commit,
 test fixes, sequence, decisions and checks with command, revision, count and
@@ -155,8 +171,11 @@ order as full commit IDs or records with commit and reason. Keep the
 original test ID after questions, reassessment, transfer and restart.
 Append only authorized corrections with their reasons. Never substitute
 a later test or drop a prior correction. For documentation, setup and verification
-omit test or use null and provide no fixes. Recheck history before
+omit test or use null and provide no fixes. Supply their Proof fields as
+evidence. Recheck history before
 reuse and progress. Hold a result if the recorded history disagrees.
+In a companion, collect refuses a build or tests-only result with no saved
+Red fields, or with Red fields of another test commit.
 
 
 ## Status and decisions
@@ -258,7 +277,8 @@ stops and keep independent work available.
 After verifying the landed revision, use save_progress with the latest
 record and the original project and code paths. Only the main agent
 writes progress. Confirm the selected tasks, sequence, test hashes,
-changes, decisions and check evidence. Keep secrets and private host
+changes, decisions and check evidence. The progress message carries the
+saved Red fields and the Proof fields as evidence. Keep secrets and private host
 paths out of permanent proof. Commit only the selected progress in the
 project or companion. Leave other edits, reviews and handoff notes alone.
 

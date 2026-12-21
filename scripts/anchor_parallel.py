@@ -617,8 +617,39 @@ def _test_history(code, worker, proof):
     return commits
 
 
+# The record fields that a worker result saves before its implementation.
+RED_FIELDS = {"build": ("Criterion", "Test", "Command", "Revision", "Expected", "Observed"),
+              "tests-only": ("Behavior", "Test", "Command", "Revision", "Unchanged", "Defect", "Failure")}
+
+
+def _evidence_fields(fields):
+    if (not isinstance(fields, dict) or not fields
+            or not all(isinstance(key, str) and re.fullmatch(r"[A-Z][A-Za-z]*", key) for key in fields)):
+        raise ValueError("Supply named evidence fields")
+    return {key: _progress_text(value) for key, value in fields.items()}
+
+
 def save_red(store, record, task, owner, commit, fields):
-    raise NotImplementedError("save the Red fields of a worker's test commit")
+    """Save a worker's failing result after its test commit and before any implementation."""
+    _require_mutable(record, task)
+    state = record["state"]
+    worker = state.get("workers", {}).get(task)
+    if store.read() != record or not worker or state["owners"].get(task) != owner or worker["stage"] != "running":
+        raise ValueError("Confirm the current worker and its owner")
+    if not isinstance(commit, str) or not re.fullmatch(HASH, commit):
+        raise ValueError("Require the full test commit ID")
+    red = dict(commit=commit, fields=_evidence_fields(fields))
+    if worker.get("red"):
+        if worker["red"] != red:
+            raise ValueError("Keep the saved Red fields of the first test commit")
+        return record
+    checkout = worker["checkout"]
+    _require_clean_pair(checkout)
+    # Git shows that no implementation commit follows the test commit yet.
+    if (_git(checkout["code"], "rev-parse", "HEAD") != commit
+            or commit not in _git(checkout["code"], "rev-list", checkout["base"] + "..HEAD").splitlines()):
+        raise ValueError("Save Red only at the test commit, before any implementation commit")
+    return _update_worker(store, record, task, red=red)
 
 
 def collect(store, record, task, owner, proof, *, approved):
@@ -642,6 +673,11 @@ def collect(store, record, task, owner, proof, *, approved):
     base = checkout["base"]
     _require_clean_pair(checkout)
     commits = _test_history(code, worker, proof)
+    required = RED_FIELDS.get(proof.get("kind"))
+    if required and store.project != store.team:
+        red = worker.get("red") or {}
+        if red.get("commit") != proof.get("test") or not all(red.get("fields", {}).get(key) for key in required):
+            raise ValueError("Save the Red fields of this test commit before collection")
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
                           test_history=dict(test=proof.get("test"), fixes=proof.get("fixes", [])),
@@ -1191,6 +1227,9 @@ def _progress_evidence(team, key, item, revision):
     public = dict(task=key, kind=proof["kind"], revision=tip, test=proof.get("test"),
                   decisions=[_progress_text(value) for value in decisions],
                   checks=_progress_checks(proof["checks"], tip, checkout["code"]))
+    evidence = item["red"]["fields"] if item.get("red") else proof.get("evidence")
+    if evidence:
+        public["evidence"] = _evidence_fields(evidence)
     if proof.get("sequence"):
         public["sequence"] = _progress_text(proof["sequence"], diagram=True)
     if proof.get("fixes"):

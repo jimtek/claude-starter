@@ -85,6 +85,14 @@ class RiskReportTests(unittest.TestCase):
         self.assertEqual(data["approval"], expected, data)
         return data
 
+    def test_shipped_policy_has_workflow_approvals_off(self):
+        # A new project starts with manual approvals. Only the developer turns them on.
+        shipped = SCRIPTS.parent / ".anchor/risk-policy.json"
+        self.assertIs(json.loads(shipped.read_text())["workflowApprovals"], False)
+        result = subprocess.run(["sh", str(SCRIPTS / "check-risk.sh"), "--validate", str(shipped)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_report_only_policy_keeps_manual_approval(self):
         self.decision("manual", "--planned", "guide/start.md")
 

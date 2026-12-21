@@ -109,9 +109,11 @@ Read `docs/interviews.md` and follow it. The parts are:
    Keep `.github/pull_request_template.md`.
    Unless I said no in part 4 or the project won't be on GitHub, write
    `.github/workflows/checks.yml`: on each pull request, with
-   `permissions: contents: read`, check out the code, install the stack's version
+   `permissions: contents: read`, check out the code with its full history
+   (`fetch-depth: 0` for `actions/checkout`), install the stack's version
    and locked dependencies, and run `scripts/run-checks.sh`. Don't repeat its
    commands in the workflow, so that GitHub and this computer run the same checks.
+   The workflow evidence check reads Git history, so a shallow clone fails it.
    Use Linux unless the project needs another system. Tell me a failed check
    only blocks merging if branch protection requires it, which private repos on
    GitHub's free plan don't have.

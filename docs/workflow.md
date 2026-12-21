@@ -1022,6 +1022,10 @@ rules override the other files. What each command writes:
   nothing.
 
 ## Upgrade from the starter
+After an upgrade that adds the workflow evidence check, a CI job that checks
+out a shallow clone fails. The failure names the correction. Set
+`fetch-depth: 0` in the checkout step of `.github/workflows/checks.yml`.
+
 
 Run `/anchor upgrade` for the starter's main, or select a branch or tag with
 `/anchor upgrade v1.2.0`. The action previews a high-risk change under your

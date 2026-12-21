@@ -602,6 +602,18 @@ refuse() {
   fail "$1"
   printf '  Why: %s\n  Correct: %s\n  Next: %s\n' "$2" "$3" "$4"
 }
+history_failure() {
+  refuse "workflow evidence: cannot read $1" \
+    "A partial history cannot prove which commits the task covers." \
+    "Restore the missing Git history or access to the repository." \
+    "Run scripts/check-starter.sh again."
+  exit 1
+}
+# An absent document at an earlier revision is normal. A failed read is not.
+document_at() {
+  entry=$(git ls-tree "$1" -- "$2") || return 1
+  [ -z "$entry" ] || git show "$1:$2"
+}
 # Prints the value of the Approval line in a file's header.
 approval() {
   [ -f "$1" ] || return 0
@@ -611,7 +623,8 @@ approval() {
 approved_status='^Status:[[:space:]]*approved[[:space:]]*$'
 # Prints CLAUDE.md at a commit without its "Current work" section.
 claude_rules() {
-  git show "$1:CLAUDE.md" 2>/dev/null |
+  contents=$(document_at "$1" CLAUDE.md) || return 1
+  printf '%s\n' "$contents" |
     awk '/^## Current work/ { skip = 1; next } /^## / { skip = 0 } !skip'
 }
 # The paths that the starter distributes. An upgrade commit may change them.
@@ -629,11 +642,13 @@ starter_path() {
   esac
   return 1
 }
-# Prints "<id> <open or done> <criteria count> <test commit or none> <test fixes>"
+# Prints "<id> <open or done> <criteria or none> <test commit or none> <test fixes>"
 # for each task.
 # shellcheck disable=SC2016
 task_states='
-  function flush() { if (id != "") print id, state, criteria + 0, (first == "" ? "none" : first), fixes }
+  function flush() {
+    if (id != "") print id, state, (criteria == "" ? "none" : criteria), (first == "" ? "none" : first), fixes
+  }
   function hashes(line,    found) {
     sub(/^[^:]*:/, "", line)
     while (match(line, /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+/)) {
@@ -645,9 +660,15 @@ task_states='
   /^## / {
     flush()
     id = ""
-    if ($2 ~ /^T[0-9]+:$/) { id = substr($2, 1, length($2) - 1); state = "open"; first = fixes = ""; criteria = 0 }
+    if ($2 ~ /^T[0-9]+:$/) { id = substr($2, 1, length($2) - 1); state = "open"; first = fixes = criteria = "" }
   }
-  id != "" && /^- Criteria:/ { line = $0; while (match(line, /AC[0-9]+/)) { criteria++; line = substr(line, RSTART + RLENGTH) } }
+  id != "" && /^- Criteria:/ {
+    line = $0
+    while (match(line, /AC[0-9]+/)) {
+      criteria = criteria (criteria == "" ? "" : ",") substr(line, RSTART, RLENGTH)
+      line = substr(line, RSTART + RLENGTH)
+    }
+  }
   id != "" && /^- Done:[ \t]*yes[ \t\r]*$/ { state = "done" }
   id != "" && /^- Test commit:/ { first = hashes($0); sub(/^ /, "", first); sub(/ .*/, "", first) }
   id != "" && /^- Test fixes:/ { fixes = hashes($0) }
@@ -657,14 +678,16 @@ task_states='
 # Recovered, the feature number and the task. Its fields are "Key: value"
 # with " | " between them.
 feature_records() {
-  git log -E --grep="^(Red|Green|Proof|Recovered) $2 T[0-9]+:" --format='%x01%H%n%B' |
+  direct=$(git log -E --topo-order --grep="^(Red|Green|Proof|Recovered) $2 T[0-9]+:" --format='%x01%H%n%B') || return 1
+  printf '%s\n' "$direct" |
     awk -v n="$2" '
       substr($0, 1, 1) == "\001" { holder = substr($0, 2); next }
-      $0 ~ "^(Red|Green|Proof|Recovered) " n " T[0-9]+:" { print holder, $0 }'
+      $0 ~ "^(Red|Green|Proof|Recovered) " n " T[0-9]+:" { print holder, $0 }' || return 1
   # A parallel batch writes its records as JSON in one progress commit. The
   # helper that writes it needs python3 too.
-  command -v python3 >/dev/null 2>&1 || return 0
-  git log --grep='^Record integrated task progress$' --format='%x01%H%n%b' -- "$1/tasks.md" |
+  batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%b' -- "$1/tasks.md") || return 1
+  [ -n "$batches" ] || return 0
+  printf '%s\n' "$batches" |
     python3 -I -c '
 import json, sys
 def text(value):
@@ -749,14 +772,19 @@ if [ "$history" = yes ] && git -C "$code" rev-parse -q --verify HEAD >/dev/null 
   fi
 fi
 evidence=
+base_spec=
+if [ "$code" = . ] && [ -n "$base" ]; then
+  base_spec=$(document_at "$base" SPEC.md) || history_failure "the project spec at the base"
+fi
 if grep -q "$approved_status" SPEC.md 2>/dev/null || [ -f "$adopted" ] ||
-  { [ -n "$base" ] && git show "$base:SPEC.md" 2>/dev/null | grep -q "$approved_status"; }; then
+  printf '%s\n' "$base_spec" | grep -q "$approved_status"; then
   evidence=none
   [ "$history" = no ] || evidence=verified
 fi
 if [ "$evidence" = verified ]; then
   for repo in . "$code"; do
-    [ "$(git -C "$repo" rev-parse --is-shallow-repository 2>/dev/null)" = true ] || continue
+    shallow=$(git -C "$repo" rev-parse --is-shallow-repository) || history_failure "the history depth in $repo"
+    [ "$shallow" = true ] || continue
     refuse "workflow evidence: this clone is shallow, so its history is not complete: $repo" \
       "The check reads the approvals and the task records from Git history." \
       "Fetch the full history: git fetch --unshallow. In CI, check out the full history." \
@@ -765,15 +793,14 @@ if [ "$evidence" = verified ]; then
     break
   done
 fi
-unapproved=
+eligible=
 before=
 if [ "$evidence" = verified ]; then
   # Older work was approved before this rule arrived on the first-parent line.
   # shortcut: a checker that was copied with no commit has no cutoff, so all work counts as new.
-  cutoff=$(git log --first-parent -m --format=%H -S'Workflow evidence NOT VERIFIED' \
-    -- scripts/check-starter.sh 2>/dev/null | tail -n 1)
-  before=
-  [ -z "$cutoff" ] || before=$(git rev-parse -q --verify "$cutoff^" 2>/dev/null)
+  cutoffs=$(git log --first-parent -m --format='%H %P' -S'Workflow evidence NOT VERIFIED' \
+    -- scripts/check-starter.sh) || history_failure "the first-parent cutoff"
+  before=$(printf '%s\n' "$cutoffs" | tail -n 1 | cut -d' ' -f2)
   older=0
   why='A behavior change needs a scope that a human approved. A status field alone does not prove that decision.'
   for dir in specs/*; do
@@ -781,11 +808,6 @@ if [ "$evidence" = verified ]; then
     spec=$dir/spec.md
     [ "$(status "$spec")" = approved ] || continue
     mark=$failures
-    if [ -n "$before" ] && git diff --quiet "$before" -- "$spec" 2>/dev/null &&
-      git show "$before:$spec" 2>/dev/null | grep -q '^Status:[[:space:]]*approved[[:space:]]*$'; then
-      older=$((older + 1))
-      continue
-    fi
     next="Spec drafting, planning and test creation stay possible. Run /anchor spec-feature $dir, then run scripts/check-starter.sh again."
     for f in "$dir/plan.md" "$dir/tasks.md"; do
       if [ "$(status "$f")" = approved ] && [ "$(approval "$f")" = pending ]; then
@@ -793,10 +815,19 @@ if [ "$evidence" = verified ]; then
           "Record who approved $f on its Approval line, or set its Status to draft." "$next"
       fi
     done
+    legacy=no
+    if [ -n "$before" ]; then
+      old_spec=$(document_at "$before" "$spec") || history_failure "the earlier $spec"
+      if printf '%s\n' "$old_spec" | grep -q "$approved_status" && git diff --quiet "$before" -- "$spec"; then
+        older=$((older + 1))
+        legacy=yes
+      fi
+    fi
     value=$(approval "$spec")
-    case $value in
-      user)
-        commit=$(git log -1 --format=%H --grep='^Approval: user$' -- "$spec" 2>/dev/null)
+    case $legacy:$value in
+      yes:*) ;;
+      no:user)
+        commit=$(git log -1 --format=%H --grep='^Approval: user$' -- "$spec") || history_failure "the approval of $spec"
         if [ -z "$commit" ]; then
           refuse "scope approval: $spec has no approval commit" "$why" \
             "Ask the developer to approve the spec. Commit $spec with the line \"Approval: user\" in the commit message." "$next"
@@ -805,10 +836,10 @@ if [ "$evidence" = verified ]; then
             "A change to approved requirements needs a new approval." \
             "Restore the approved text, or ask the developer to approve the changed spec in a new commit with the line \"Approval: user\"." "$next"
         fi ;;
-      '')
+      no:)
         refuse "scope approval: $spec is approved but has no Approval line" "$why" \
           "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
-      rule*)
+      no:rule*)
         refuse "scope approval: $spec is approved only by a rule ($value)" \
           "Claude cannot approve its own requirements through a risk rule. $why" \
           "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
@@ -816,8 +847,15 @@ if [ "$evidence" = verified ]; then
         refuse "scope approval: $spec has Status: approved with Approval: $value" "$why" \
           "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
     esac
-    # A task of a spec without a valid approval covers no commit.
-    [ "$failures" -eq "$mark" ] || unapproved="$unapproved $dir"
+    # A draft can coexist with an approved feature, but supplies no claims.
+    [ "$failures" -eq "$mark" ] && [ "$(status "$dir/plan.md")" = approved ] &&
+      [ "$(status "$dir/tasks.md")" = approved ] || continue
+    if ! printf '%s\n' "$dir" | awk 'NR != 1 || !/^specs\/[0-9][0-9][0-9]-[a-z0-9-]+$/ { exit 1 }'; then
+      refuse "task identity: invalid feature $dir" "$why" "Use a numbered feature folder." "$next"
+      continue
+    fi
+    eligible="$eligible
+$dir"
   done
   if [ "$older" -gt 0 ]; then
     echo "NOTICE older work: $older feature(s) approved before this check keep their approval. Their evidence was not checked."
@@ -827,8 +865,15 @@ fi
 # Commit coverage. Each commit that HEAD holds and the base does not hold
 # needs a record of a done task, unless it is a merge of the default branch
 # or changes only workflow records. An interval between two commits covers nothing.
-if [ "$evidence" != verified ] || ! git -C "$code" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+if [ "$evidence" != verified ]; then
   :
+elif ! git -C "$code" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  # A newly adopted team repo may have no commits yet. Never infer that
+  # from a failed HEAD read when the repo has refs or tasks to verify.
+  refs=$(git -C "$code" for-each-ref --count=1) || history_failure "the code refs"
+  if [ "$code" = . ] || [ -n "$eligible$refs" ] || ! git -C "$code" symbolic-ref -q HEAD >/dev/null; then
+    history_failure "the code revision"
+  fi
 elif [ -z "$base" ]; then
   refuse "commit coverage: the tip of the default branch is not resolved in the code repo" \
     "The check examines each commit that the default branch does not hold. Without that tip it can verify no commit." \
@@ -839,17 +884,19 @@ else
   skip=
   if [ "$code" = . ]; then
     skip=$before
-    if ! git show "$base:SPEC.md" 2>/dev/null | grep -q "$approved_status"; then
+    if ! printf '%s\n' "$base_spec" | grep -q "$approved_status"; then
       # Setup work ends with the commit that approves SPEC.md.
       start=HEAD
-      for c in $(git rev-list --reverse "$base..HEAD"); do
-        git show "$c:SPEC.md" 2>/dev/null | grep -q "$approved_status" || continue
+      setup_commits=$(git rev-list --reverse "$base..HEAD") || history_failure "the setup commits"
+      for c in $setup_commits; do
+        setup_spec=$(document_at "$c" SPEC.md) || history_failure "the project spec at $c"
+        printf '%s\n' "$setup_spec" | grep -q "$approved_status" || continue
         start=$c
         break
       done
     fi
   fi
-  examined=$(git -C "$code" rev-list "$start..HEAD" ${skip:+"^$skip"})
+  examined=$(git -C "$code" rev-list "$start..HEAD" ${skip:+"^$skip"} --) || history_failure "the candidate commits"
   # Collect the commits that each task record names. An open task names the
   # start of work in progress.
   named=
@@ -874,77 +921,98 @@ $test_globs
 EOF
     return 1
   }
-  for dir in specs/*; do
-    [ -d "$dir" ] && [ "$dir" != specs/_template ] && [ -f "$dir/tasks.md" ] || continue
-    case " $unapproved " in *" $dir "*) continue ;; esac
+  # Only the successful validation branch for a task can supply commit IDs.
+  credit() {
+    revisions=$1
+    for revision in $revisions; do
+      [ -n "$revision" ] || continue
+      named="$named
+$revision $number $id"
+    done
+  }
+  outside_tests() {
+    changes=$(git -C "$code" diff-tree --no-commit-id --no-renames --name-only -r -m --root "$1" --) || return 1
+    while IFS= read -r file; do
+      [ -n "$file" ] && is_test_path "$file" || printf ' %s' "$file"
+    done <<EOF
+$changes
+EOF
+  }
+  # Corrections have to be test changes between the test and the result.
+  test_fixes() {
+    previous=$1
+    for fix in $fixes; do
+      full=$(resolve "$fix") || return 1
+      [ "$previous" != "$full" ] && [ "$full" != "$2" ] &&
+        git -C "$code" merge-base --is-ancestor "$previous" "$full" &&
+        git -C "$code" merge-base --is-ancestor "$full" "$2" || return 1
+      outside=$(outside_tests "$full") && [ -z "$outside" ] || return 1
+      printf '%s ' "$full"
+      previous=$full
+    done
+  }
+  # Keep one terminal record. A later quote of the same standalone record
+  # cannot transfer its ownership from the commit that first recorded it.
+  record() {
+    printf '%s\n' "$mine" | awk -v want="$1" -v standalone="$code" '
+      $2 ~ want {
+        line = $0; sub(/^[^ ]+ /, "", line)
+        if (!selected) { chosen = line; selected = 1; result = $0 }
+        else if (standalone == "." && line == chosen) result = $0
+      }
+      END { if (selected) print result }'
+  }
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
     number=${dir#specs/}
     number=${number%%-*}
-    tasks=$(awk "$task_states" "$dir/tasks.md")
-    records=$(feature_records "$dir" "$number")
-    # A task that was done before this rule arrived is older work.
+    why="Each record must identify exactly one approved task."
+    next="Correct the feature or task number and run scripts/check-starter.sh again."
+    if [ "$(printf '%s\n' specs/"$number"-*/ | wc -l)" -ne 1 ]; then
+      refuse "task identity: duplicate feature $number" "$why" "Give each feature a unique number." "$next"
+      continue
+    fi
+    tasks=$(awk "$task_states" "$dir/tasks.md") || history_failure "$dir/tasks.md"
+    defined=$(defined_criteria "$dir/spec.md") || history_failure "$dir/spec.md"
+    duplicate=$(printf '%s\n' "$tasks" | awk 'NF && seen[$1]++ { print $1; exit }')
+    if [ -n "$duplicate" ]; then
+      refuse "task identity: duplicate task $number $duplicate" "$why" "Give each task a unique number." "$next"
+      continue
+    fi
+    records=$(feature_records "$dir" "$number") || history_failure "the records for $dir"
     old_tasks=
     if [ -n "$before" ]; then
-      old_tasks=$(git show "$before:$dir/tasks.md" 2>/dev/null | awk "$task_states" |
-        awk '$2 == "done" { print $1 }')
+      old_text=$(document_at "$before" "$dir/tasks.md") || history_failure "the earlier tasks of $dir"
+      old_tasks=$(printf '%s\n' "$old_text" | awk "$task_states" | awk '$2 == "done" { print $1 }')
     fi
     while read -r id state criteria test_commit fixes; do
       [ -n "$id" ] || continue
-      mine=$(printf '%s\n' "$records" | awk -v tag=" $number $id:" '
-        { line = $0; sub(/^[^ ]+ /, "", line) }
-        index(line, "Red" tag) == 1 || index(line, "Green" tag) == 1 ||
-          index(line, "Proof" tag) == 1 || index(line, "Recovered" tag) == 1')
-      # record KIND: prints the newest "<commit> <line>" of this task.
-      record() {
-        printf '%s\n' "$mine" | awk -v want="$1 $number $id:" '
-          { line = $0; sub(/^[^ ]+ /, "", line) }
-          index(line, want) == 1 { print; exit }'
-      }
-      # A record names its own commit in a standalone project. A field names
-      # a commit of the code repo: the stub, the implementation, the claimed
-      # commits and the later revision of a recovered verification.
-      holders=
-      if [ "$code" = . ]; then holders=$(printf '%s\n' "$mine" | awk '{ print $1 }'); fi
-      stub=
-      claimed=
-      while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        line=${line#* }
-        stub="$stub $(field "$line" Stub)"
-        claimed="$claimed $(field "$line" Implementation) $(field "$line" Commits) $(field "$line" Later)"
-      done <<EOF
-$mine
-EOF
-      claimed=$(printf '%s' "$claimed" | tr ',' ' ')
-      [ "$test_commit" != none ] || test_commit=
-      if [ "$state" != "done" ]; then
-        red=$(record Red)
-        [ "$code" = . ] || red=
-        for h in $test_commit ${red%% *}; do
-          if full=$(resolve "$h"); then roots="$roots $full"; fi
-        done
-        for h in $stub; do
-          if full=$(resolve "$h"); then
-            stubs="$stubs
-$full"
-          fi
-        done
-        continue
-      fi
-      for h in $test_commit $fixes $holders $stub $claimed; do
-        if full=$(resolve "$h"); then
-          named="$named
-$full $number $id"
-        fi
-      done
+      # Historical tasks need no proof and confer no rights on new work.
       if printf '%s\n' "$old_tasks" | grep -Fxq "$id"; then
         older_tasks=$((older_tasks + 1))
         continue
       fi
+      mine=$(printf '%s\n' "$records" | awk -v feature="$number" -v task="$id:" '$3 == feature && $4 == task')
+      red=$(record '^Red$')
+      red_line=${red#* }
+      stub=$(field "$red_line" Stub)
+      [ "$test_commit" != none ] || test_commit=
+      if [ "$state" != "done" ]; then
+        [ "$code" = . ] || red=
+        for h in $test_commit ${red%% *}; do
+          if full=$(resolve "$h"); then roots="$roots $full"; fi
+        done
+        if [ -n "$stub" ] && full=$(resolve "$stub"); then
+          stubs="$stubs
+$full"
+        fi
+        continue
+      fi
+      terminal=$(record '^(Green|Proof|Recovered)$')
+      line=${terminal#* }
       # A recovered verification is proof made after a process violation. It
       # passes only when it is complete, and it is never test-first evidence.
-      recovered=$(record Recovered)
-      if [ -n "$recovered" ]; then
-        line=${recovered#* }
+      if [ "${line%% *}" = Recovered ]; then
         missing=
         for key in Test Command Earlier Failure Later Result Decision; do
           [ -n "$(field "$line" "$key")" ] || missing="$missing $key"
@@ -956,6 +1024,12 @@ $full $number $id"
         if [ -n "$missing" ] || [ "$(field "$line" Result)" != pass ]; then
           refuse "recovered verification: $number $id is incomplete:${missing:- Result}" "$why" \
             "Record the failing result on the earlier revision, the passing result on the later revision, the command and the developer's decision with a reason." "$next"
+        elif [ "$criteria" = none ]; then
+          refuse "recovered verification: $number $id has no criterion" "$why" \
+            "Link the task to its approved criterion." "$next"
+        elif [ -n "$later" ] && ! git -C "$code" merge-base --is-ancestor "$later" HEAD; then
+          refuse "recovered verification: $number $id names a revision outside HEAD" "$why" \
+            "Record the tested implementation of this branch." "$next"
         elif [ -z "$earlier" ] || [ -z "$later" ] || [ "$earlier" = "$later" ] ||
           ! git -C "$code" merge-base --is-ancestor "$earlier" "$later"; then
           refuse "recovered verification: $number $id has an earlier revision that is not a strict ancestor of the later revision" "$why" \
@@ -963,13 +1037,12 @@ $full $number $id"
         else
           echo "NOTICE $number $id: recovered verification, not test-first: independent review required"
           recovered_tasks="$recovered_tasks $number:$id"
+          credit "$later"
         fi
         continue
       fi
       # An exception replaces the pair only with every field of its kind.
-      proof=$(record Proof)
-      if [ -n "$proof" ]; then
-        line=${proof#* }
+      if [ "${line%% *}" = Proof ]; then
         kind=$(printf '%s\n' "$line" | sed 's/^Proof [0-9]* T[0-9]*:[[:space:]]*//; s/[[:space:]]*|.*$//')
         what="exception proof: $number $id"
         why='An exception replaces test-first evidence only with the proof for its kind.'
@@ -994,24 +1067,22 @@ $full $number $id"
           continue
         fi
         problem=
-        tested=
-        if [ -n "$test_commit" ]; then tested=$(resolve "$test_commit"); fi
         allowed=
-        for h in $tested $fixes; do
-          if full=$(resolve "$h"); then allowed="$allowed $full"; fi
-        done
         case $kind in
-          setup) [ "$criteria" -eq 0 ] || problem="names criteria. A setup task has none." ;;
+          setup) [ "$criteria" = none ] || problem="names criteria. A setup task has none." ;;
           verification-only)
             [ -n "$(resolve "$(field "$line" Revision)")" ] ||
               problem="names a revision that is absent from the code repo" ;;
           tests-only)
-            if [ -z "$tested" ]; then
+            if [ -z "$test_commit" ] || ! tested=$(resolve "$test_commit") ||
+              ! git -C "$code" merge-base --is-ancestor "$tested" HEAD; then
               problem="names a test commit that is absent from the code repo"
             else
-              outside=$(git -C "$code" diff-tree --no-commit-id --name-only -r --root "$tested" |
-                while IFS= read -r file; do is_test_path "$file" || printf ' %s' "$file"; done)
+              outside=$(outside_tests "$tested") || history_failure "the test changes at $tested"
               [ -z "$outside" ] || problem="has a test commit that changes a file outside the test paths:$outside"
+              # A tests-only task can end at the last correction.
+              listed=$(test_fixes "$tested" HEAD) || problem="has an invalid test correction"
+              allowed="$tested $listed"
             fi ;;
           refactoring)
             early=$(resolve "$(field "$line" Before)")
@@ -1023,16 +1094,19 @@ $full $number $id"
         esac
         # Check the commits that the task claims.
         here=$(field "$line" Commits | tr ',' ' ')
-        [ "$code" != . ] || here="$here ${proof%% *}"
+        [ "$code" != . ] || here="$here ${terminal%% *}"
+        validated=$allowed
         for h in $here; do
           [ -z "$problem" ] || break
-          if ! full=$(resolve "$h"); then
+          if ! full=$(resolve "$h") || ! git -C "$code" merge-base --is-ancestor "$full" HEAD; then
             problem="names a commit that is absent from the code repo: $h"
             break
           fi
           case " $allowed " in *" $full "*) continue ;; esac
-          short=$(git -C "$code" rev-parse --short "$full")
-          files=$(git -C "$code" log -1 -m --first-parent --format= --name-only "$full")
+          short=$(git -C "$code" rev-parse --short "$full") || history_failure "commit $full"
+          files=$(git -C "$code" log -1 -m --first-parent --format= --name-only --no-renames "$full" --) ||
+            history_failure "the changes at $short"
+          case $kind in setup | documentation | refactoring) validated="$validated $full" ;; esac
           while IFS= read -r file; do
             [ -n "$file" ] || continue
             case $kind in
@@ -1052,11 +1126,12 @@ EOF
         if [ -n "$problem" ]; then
           refuse "$what $kind $problem" "$why" \
             "Correct the record, or use the kind that fits the change." "$next"
+        else
+          credit "$validated"
         fi
         continue
       fi
-      red=$(record Red)
-      green=$(record Green)
+      green=$terminal
       what="test-first evidence: $number $id"
       why='Commit order alone does not show that the test failed before the implementation.'
       next="Planning and test creation stay possible. Correct the record, then run scripts/check-starter.sh again. If nobody saw the failing result, use the recovery path of /anchor build."
@@ -1073,7 +1148,7 @@ EOF
           "Record the passing result of the same test for this task." "$next"
         continue
       fi
-      red_at=${red%% *} red_line=${red#* } green_at=${green%% *} green_line=${green#* }
+      red_at=${red%% *} green_at=${green%% *} green_line=$line
       missing=
       for key in Criterion Test Command Revision Expected Observed; do
         [ -n "$(field "$red_line" "$key")" ] || missing="$missing Red:$key"
@@ -1106,8 +1181,22 @@ EOF
           "Use the recovery path: show the failure on an earlier revision and record the developer's decision." "$next"
         continue
       fi
-      # A walkthrough has no test commit.
-      case $test_name in walkthrough*) continue ;; esac
+      criterion=$(field "$red_line" Criterion)
+      if ! printf '%s\n' "$defined" | awk -v ids="$criteria" -v claim="$criterion" '
+        { known[$1] = 1 }
+        END {
+          n = split(ids, assigned, ",")
+          for (i = 1; i <= n; i++) allowed[assigned[i]] = 1
+          n = split(claim, claimed, /,[ \t]*/)
+          for (i = 1; i <= n; i++) if (!known[claimed[i]] || !allowed[claimed[i]]) exit 1
+          if (!n) exit 1
+        }'; then
+        refuse "$what names a criterion outside its task" \
+          "An unrelated test cannot prove this task." \
+          "Match the Red criterion to the approved task." "$next"
+        continue
+      fi
+      mark=$failures
       tested=
       if [ -n "$test_commit" ]; then tested=$(resolve "$test_commit"); fi
       if [ "$code" = . ]; then
@@ -1116,6 +1205,16 @@ EOF
       else
         implemented=$(resolve "$(field "$green_line" Implementation)")
       fi
+      case $test_name in
+        walkthrough*)
+          if [ -z "$implemented" ] || ! git -C "$code" merge-base --is-ancestor "$implemented" HEAD; then
+            refuse "$what names a walkthrough outside the candidate" "$why" \
+              "Record the implementation revision for the walkthrough." "$next"
+          else
+            credit "$implemented"
+          fi
+          continue ;;
+      esac
       if [ -z "$tested" ]; then
         refuse "$what names a test commit that is absent from the code repo" "$why" \
           "Record the commit that holds the test under \"Test commit\" in $dir/tasks.md." "$next"
@@ -1132,14 +1231,21 @@ EOF
         refuse "$what has a test commit that is not a strict ancestor of the implementation revision" \
           "$why" "Commit the test alone before the implementation. For existing commits use the recovery path." "$next"
       else
-        listed=
-        for h in $fixes; do
-          if full=$(resolve "$h"); then listed="$listed $full"; fi
-        done
-        outside=$(git -C "$code" diff-tree --no-commit-id --name-only -r --root "$tested" |
-          while IFS= read -r file; do
-            is_test_path "$file" || printf ' %s' "$file"
-          done)
+        if ! listed=$(test_fixes "$tested" "$implemented"); then
+          refuse "$what has an invalid test correction" "$why" \
+            "List only approved test changes between the test and the implementation." "$next"
+          continue
+        fi
+        stub_commit=
+        if [ -n "$stub" ]; then
+          if ! stub_commit=$(resolve "$stub") || [ "$stub_commit" = "$tested" ] ||
+            ! git -C "$code" merge-base --is-ancestor "$stub_commit" "$tested"; then
+            refuse "$what has a stub outside the test history" "$why" \
+              "Record the separate stub commit before the test." "$next"
+            continue
+          fi
+        fi
+        outside=$(outside_tests "$tested") || history_failure "the test changes at $tested"
         if [ -n "$outside" ]; then
           refuse "$what has a combined commit: the test commit $(git -C "$code" rev-parse --short "$tested") changes a file outside the test paths:$outside" \
             "A test that is committed with other changes does not show that it failed before the implementation." \
@@ -1171,9 +1277,11 @@ EOF
             "Record the name of the test that the test commit holds." "$next"
         fi
         # No other commit up to the implementation changes a test path.
-        for h in $(git -C "$code" rev-list "$tested..$implemented"); do
+        intervening=$(git -C "$code" rev-list "$tested..$implemented" --) || history_failure "the test history"
+        for h in $intervening; do
           case " $listed " in *" $h "*) continue ;; esac
-          changed=$(git -C "$code" log -1 -m --first-parent --format= --name-only "$h")
+          changed=$(git -C "$code" log -1 -m --first-parent --format= --name-only --no-renames "$h" --) ||
+            history_failure "the changes at $h"
           while IFS= read -r file; do
             [ -n "$file" ] || continue
             is_test_path "$file" || continue
@@ -1184,18 +1292,24 @@ EOF
 $changed
 EOF
         done
+        if [ "$failures" -eq "$mark" ]; then
+          credit "$tested $implemented $stub_commit $listed"
+        fi
       fi
     done <<EOF
 $tasks
 EOF
-  done
+  done <<EOF
+$eligible
+EOF
   if [ "$older_tasks" -gt 0 ]; then
     echo "NOTICE older tasks: $older_tasks task(s) were done before this check. Their test-first evidence was not checked."
   fi
   progress=
   for c in $examined; do
-    short=$(git -C "$code" rev-parse --short "$c")
-    paths=$(git -C "$code" log -1 -m --first-parent --format= --name-only "$c")
+    short=$(git -C "$code" rev-parse --short "$c") || history_failure "commit $c"
+    paths=$(git -C "$code" log -1 -m --first-parent --format= --name-only --no-renames "$c" --) ||
+      history_failure "the changes at $short"
     owner=$(printf '%s\n' "$named" | awk -v c="$c" '$1 == c { print $2, $3; exit }')
     if [ -n "$owner" ]; then
       # The reviewer judges whether the commit belongs to its task.
@@ -1205,7 +1319,7 @@ EOF
       echo "COVERED $short by $owner: $(printf '%s\n' "$paths" | tr '\n' ' ')"
       continue
     fi
-    parents=$(git -C "$code" rev-list --parents -n 1 "$c")
+    parents=$(git -C "$code" rev-list --parents -n 1 "$c" --) || history_failure "the parents of $short"
     parents=${parents#* }
     merged=no
     case $parents in
@@ -1226,11 +1340,13 @@ EOF
           (specs/_template/*) ;;
           (specs/*/spec.md | specs/*/plan.md | specs/*/tasks.md | docs/handoff.md | \
           docs/lessons-learned.md | docs/decisions/*.md | SPEC.md) continue ;;
-          (CLAUDE.md) [ "$(claude_rules "$c^")" != "$(claude_rules "$c")" ] || continue ;;
+          (CLAUDE.md)
+            previous=$(claude_rules "$c^") && current=$(claude_rules "$c") || exit 1
+            [ "$previous" != "$current" ] || continue ;;
         esac
         if [ "$upgrade" = yes ] && starter_path "$p"; then continue; fi
         printf '%s\n' "$p"
-      done)
+      done) || history_failure "the instructions at $short"
     fi
     [ -n "$rest" ] || continue
     listed=$(printf '%s\n' "$rest" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')

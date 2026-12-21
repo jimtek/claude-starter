@@ -838,6 +838,167 @@ run_case "Antigravity selects the wrong Gemini model" "review host: Antigravity"
 run_case "review lacks the stop on host failure" "review host: failure" \
   'edit .claude/skills/anchor/actions/review.md "/without trying another host or model/d"'
 
+section "Scope approval"
+# Each case builds Git history in the copy and runs the checker at each step.
+# The quoted changes of the cases read these.
+# shellcheck disable=SC2034
+fs=specs/999-fixture/spec.md fp=specs/999-fixture/plan.md \
+  rule='rule user-guide, policy 0123456789abcdef0123456789abcdef01234567' \
+  not_verified='Structure valid. Workflow evidence NOT VERIFIED: no Git history' \
+  limit='cannot authenticate the human decision'
+approved='Approve the fixture spec
+
+Approval: user'
+identity() {
+  git -C "$1" config user.name Test && git -C "$1" config user.email test@example.com &&
+    git -C "$1" config commit.gpgsign false
+}
+commit_all() { git add -A && git commit -qm "$1"; }
+# project: an approved standalone project with one commit on a feature branch.
+project() {
+  filled_in approved && git init -q . && git symbolic-ref HEAD refs/heads/work &&
+    git config core.hooksPath .githooks && identity . && commit_all "Set up the project"
+}
+# approval FILE VALUE: sets the Approval line under Status. An empty VALUE removes it.
+approval() {
+  awk -v value="$2" '
+    /^Approval:/ { next }
+    { print }
+    /^Status:/ && value != "" { print "Approval: " value }
+  ' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+# approved_feature: a spec with a recorded human approval in its own commit.
+approved_feature() {
+  feature approved draft draft AC1 && approval "$fs" user && commit_all "$approved"
+}
+# check_copy CODE TEXT...: the checker exits with CODE and prints each TEXT.
+check_copy() {
+  want=$1 code=0
+  shift
+  scripts/check-starter.sh > "$tmp/check.out" 2>&1 || code=$?
+  if [ "$code" -ne "$want" ]; then
+    echo "expected exit $want, got $code"
+    cat "$tmp/check.out"
+    return 1
+  fi
+  for text; do
+    grep -Fq -- "$text" "$tmp/check.out" && continue
+    echo "missing: $text"
+    cat "$tmp/check.out"
+    return 1
+  done
+}
+verified() { check_copy 0 "Workflow evidence verified" "$@"; }
+# refused WHAT: a refusal says what failed, why it matters, the correction
+# and the next safe action.
+refused() { check_copy 1 "FAIL $1" "  Why: " "  Correct: " "  Next: "; }
+# older_project KIND: two features were approved by a rule before the checker
+# with the evidence rule arrived. KIND is squash, merge or companion.
+older_project() {
+  if [ "$1" = companion ]; then
+    companion && identity . && identity ../team && git symbolic-ref HEAD refs/heads/work
+  else
+    filled_in approved && git init -q . && git symbolic-ref HEAD refs/heads/work &&
+      git config core.hooksPath .githooks && identity .
+  fi || return 1
+  rm -rf ../upstream ../new-checker && mv scripts/check-starter.sh ../new-checker &&
+    feature approved draft draft AC1 && approval "$fs" "$rule" &&
+    cp -R specs/999-fixture specs/998-other && commit_all "Older work" || return 1
+  case $1 in
+    squash)
+      cp -p ../new-checker scripts/check-starter.sh && commit_all "Upgrade the starter" ;;
+    merge)
+      git checkout -q -b upgrade && cp -p ../new-checker scripts/check-starter.sh &&
+        commit_all "Upgrade the starter" && git checkout -q work &&
+        cp -R specs/999-fixture specs/997-late && commit_all "Later older work" &&
+        git merge -q --no-ff -m "Merge the upgrade" upgrade ;;
+    companion)
+      git init -q ../upstream && identity ../upstream && mkdir ../upstream/scripts &&
+        cp -p ../new-checker ../upstream/scripts/check-starter.sh &&
+        (cd ../upstream && commit_all "Starter release") &&
+        cp -R specs/999-fixture specs/997-late && commit_all "Later older work" &&
+        git fetch -q ../upstream HEAD &&
+        git merge -q --no-ff --allow-unrelated-histories -m "Upgrade the starter" FETCH_HEAD ;;
+  esac
+}
+
+run_case "approved spec with a user approval commit" pass \
+  'project && approved_feature && verified'
+run_case "approved status with pending approval" pass \
+  'project && approved_feature && verified &&
+   approval "$fs" pending && commit_all "Edit the spec" &&
+   refused "scope approval: $fs has Status: approved with Approval: pending" &&
+   approval "$fs" user && commit_all "$approved" && verified'
+run_case "approved spec with no Approval line" pass \
+  'project && approved_feature && verified &&
+   approval "$fs" "" && commit_all "$approved" &&
+   refused "scope approval: $fs is approved but has no Approval line" &&
+   approval "$fs" user && commit_all "$approved" && verified'
+run_case "approved spec with no approval commit" pass \
+  'project && approved_feature && verified &&
+   git commit -q --amend -m "Add the fixture spec" &&
+   refused "scope approval: $fs has no approval commit" &&
+   git commit -q --amend -m "$approved" && verified'
+run_case "approval commit that leaves the spec unchanged" pass \
+  'project && approved_feature && verified &&
+   git commit -q --amend -m "Add the fixture spec" &&
+   git commit -q --allow-empty -m "$approved" &&
+   refused "scope approval: $fs has no approval commit" &&
+   git reset -q --soft HEAD~2 && commit_all "$approved" && verified'
+run_case "new spec approved only by a rule" pass \
+  'project && approved_feature && verified &&
+   approval "$fs" "$rule" && commit_all "$approved" &&
+   refused "scope approval: $fs is approved only by a rule" &&
+   approval "$fs" user && commit_all "$approved" && verified'
+run_case "spec changed after its approval commit" pass \
+  'project && approved_feature && verified &&
+   echo "- AC3: Given two words, when counted, then the result is 2." >> "$fs" &&
+   commit_all "Add a criterion" &&
+   refused "scope approval: $fs differs from its approval commit" &&
+   git commit -q --amend -m "$approved" && verified'
+run_case "approved plan with pending approval" pass \
+  'project && feature approved approved draft AC1 && approval "$fs" user &&
+   approval "$fp" user && commit_all "$approved" && verified &&
+   approval "$fp" pending && commit_all "Edit the plan" &&
+   refused "scope approval: $fp has Status: approved with Approval: pending" &&
+   approval "$fp" user && commit_all "Approve the plan" && verified'
+run_case "plan approved by a rule" pass \
+  'project && feature approved approved draft AC1 && approval "$fs" user &&
+   approval "$fp" "$rule" && commit_all "$approved" && verified'
+run_case "companion approval commit in the companion" pass \
+  'companion && identity . && identity ../team && git symbolic-ref HEAD refs/heads/work &&
+   (cd ../team && echo app > app && commit_all "Add the app") &&
+   commit_all "Set up the companion" && approved_feature && verified &&
+   ! git -C ../team log --format=%B | grep -q "^Approval:" &&
+   git commit -q --amend -m "Add the fixture spec" &&
+   refused "scope approval: $fs has no approval commit" &&
+   git commit -q --amend -m "$approved" && verified'
+for kind in squash merge companion; do
+  count=3
+  [ "$kind" != squash ] || count=2
+  run_case "older rule approval before the cutoff ($kind)" pass \
+    "older_project $kind && verified 'NOTICE older work: $count feature(s)' &&
+     [ \"\$(grep -c 'NOTICE older work' \"\$tmp/check.out\")\" -eq 1 ] &&
+     ! grep -q 'NOTICE.*verified' \"\$tmp/check.out\""
+done
+run_case "changed criterion in an older spec" pass \
+  'older_project squash && verified "NOTICE older work: 2 feature(s)" &&
+   echo "- AC3: Given two words, when counted, then the result is 2." >> "$fs" &&
+   commit_all "Change a criterion" &&
+   refused "scope approval: $fs is approved only by a rule" &&
+   approval "$fs" user && commit_all "$approved" &&
+   verified "NOTICE older work: 1 feature(s)"'
+run_case "plain copy is not verified" pass \
+  'filled_in approved && feature approved approved approved "AC1, AC2" &&
+   check_copy 0 "$not_verified" && ! grep -Fq "Workflow evidence verified" "$tmp/check.out" &&
+   portable_result 0 "$not_verified" &&
+   ! grep -Fq "Workflow evidence verified" "$tmp/portable.out"'
+run_case "the report states the authentication limit" pass \
+  'filled_in approved && check_copy 0 "$not_verified" "$limit" &&
+   project && approved_feature && verified "$limit" &&
+   approval "$fs" pending && commit_all "Edit the spec" && check_copy 1 "$limit" &&
+   approval "$fs" user && commit_all "$approved"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

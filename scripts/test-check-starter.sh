@@ -1930,6 +1930,56 @@ for layout in standalone companion; do
   run_case "require each intermediate $layout task merge" pass 'merge_fixture "$layout" 3'
 done
 
+section "Committed feature inputs"
+# The checker must refuse before reading a linked document. Use a distinct
+# approval on the link so the failure cannot be a missing approval message.
+reject_input() {
+  refused "feature input: $1" &&
+    ! grep -Eq '^COVERED |^Workflow evidence verified' "$tmp/check.out" &&
+    portable_result 1 "feature input: $1" &&
+    ! grep -Eq '^COVERED |^Workflow evidence verified' "$tmp/portable.out"
+}
+linked_input() {
+  claimed_change && original=$(git rev-parse HEAD) || return 1
+  target=$tmp/held-$layout-$part
+  path=specs/999-fixture
+  [ "$part" = folder ] || path=$path/$part.md
+  mv "$path" "$target" && ln -s "$target" "$path" &&
+    commit_all "$approved" || return 1
+  if [ "$part" = spec ]; then
+    echo "Changed requirement after approval" >> "$target"
+  fi
+  reject_input "$path" && git reset -q --hard "$original" &&
+    both_bases covered "$tip" "$app"
+}
+for layout in standalone companion; do
+  for part in spec plan tasks folder; do
+    run_case "a linked $part cannot supply $layout coverage" pass 'linked_input'
+  done
+done
+
+run_case "an earlier link cannot approve a replacement file" pass \
+  'project && planned_feature && red && green &&
+   mv "$fs" ../prior-spec && ln -s ../../../prior-spec "$fs" && commit_all "$approved" &&
+   rm "$fs" && mv ../prior-spec "$fs" && commit_all "Replace link with a file" &&
+   reject_input "$fs" && git commit -q --amend -m "$approved" && verified'
+
+for part in spec plan tasks; do
+  run_case "reject staged and working changes to approved $part" pass \
+    'project && planned_feature && red && green && file=specs/999-fixture/$part.md &&
+     echo changed >> "$file" && git add "$file" && git show "HEAD:$file" > "$file" &&
+     reject_input "$file" && git restore --staged "$file" && verified &&
+     git update-index --assume-unchanged "$file" && echo changed >> "$file" &&
+     reject_input "$file" && git update-index --no-assume-unchanged "$file" &&
+     git restore "$file" && verified &&
+     feature_dir=specs/997-new && mkdir "$feature_dir" &&
+     echo "Status: draft" > "$feature_dir/spec.md" && verified'
+done
+run_case "a previously approved file cannot be hidden by a working link" pass \
+  'project && planned_feature && red && green &&
+   mv "$ft" ../held-tasks && ln -s ../../../held-tasks "$ft" &&
+   reject_input "$ft" && rm "$ft" && mv ../held-tasks "$ft" && verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

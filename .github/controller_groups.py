@@ -45,6 +45,7 @@ GROUPS = [
         "test_protected_fetch_binds_the_configured_branch",
         "test_upgrade_coverage_matches_the_approved_tree",
         "test_relocated_companion_preserves_test_paths",
+        "test_linked_scope_cannot_cover_another_feature",
         "test_installed_evidence_check_precedes_project_commands",
         "test_protected_checks_receive_the_merge_check_base",
         "test_push_requires_approved_remote_head",

@@ -1787,6 +1787,32 @@ class CandidateTests(unittest.TestCase):
                 git(self.repo, "commit", "-qm", "Record local final review", "--allow-empty")
                 verifier.check_delta(self.repo, reviewed, FEATURE, [])
 
+    def test_contributing_records_require_regular_blobs(self):
+        import shutil
+        other = self.repo / "specs/002-other"
+        shutil.copytree(self.feature, other)
+        for folder in (other, self.feature):
+            for part in ("plan.md", "tasks.md", "spec.md", ""):
+                with self.subTest(feature=folder.name, part=part):
+                    path = folder / part
+                    target = self.root / "external"
+                    path.rename(target)
+                    path.symlink_to(target)
+                    self.base = commit(self.repo)
+                    if folder == other or part == "plan.md":
+                        self.record()
+                    run = self.invoke("verify", FEATURE)
+                    path.unlink()
+                    target.rename(path)
+                    self.tasks.write_text("Status: approved\n\n## T1: Demo\n- Done: yes\n\n## Reviews\n\n## Later\n")
+                    self.base = commit(self.repo)
+                    self.record()
+                    self.verify(True)
+                    git(self.repo, "reset", "--hard", self.base)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("feature input", run.stderr)
+                    self.assertIn(str(path.relative_to(self.repo)), run.stderr)
+
     def test_changed_test_requires_review(self):
         self.record()
         (self.repo / "test_demo.py").write_text("def test_demo(): pass\n")

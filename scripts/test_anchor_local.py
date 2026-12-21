@@ -3115,6 +3115,36 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 self.assertEqual(git(team, "status", "--porcelain"), "")
                 seen.unlink()
 
+    def test_linked_scope_cannot_cover_another_feature(self):
+        import shutil
+        from test_pr_candidate import git, commit
+        for args, path in self.review_projects():
+            home, project, team, feature = args
+            other = project / "specs/002-other"
+            shutil.copytree(path.parent, other)
+            spec = other / "spec.md"
+            outside = home / "external-spec"
+            spec.rename(outside)
+            spec.symlink_to(outside)
+            commit(project)
+            outside.write_text("Status: approved\n- AC1: Changed outside the repository\n")
+            original = path.read_bytes()
+            with self.subTest(paired=project != team):
+                with self.assertRaisesRegex(ValueError, "feature input.*002-other"):
+                    local.local_review(*args, default_branch="main",
+                                       preflight=lambda r: r["heads"], dispatch=self.fail)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertFalse(list(home.glob("session-*")))
+                spec.unlink()
+                spec.write_bytes(path.with_name("spec.md").read_bytes())
+                commit(project)
+                result = local.local_review(*args, default_branch="main",
+                                            preflight=lambda r: r["heads"], dispatch=self.reply)
+                self.assertEqual(result["heads"][1], git(team, "rev-parse", "HEAD"))
+            path.write_bytes(original)
+            shutil.rmtree(other)
+            commit(project)
+
     def test_installed_evidence_check_precedes_project_commands(self):
         import anchor_worker as worker
         import pr_candidate as verifier

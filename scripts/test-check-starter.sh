@@ -2052,6 +2052,36 @@ run_case "documentation checks cannot fail" pass \
    proof "$(echo "$doc_proof" | sed "s/none available/failed/")" &&
    refused "$ep documentation" && reproof "$doc_proof" && verified'
 
+section "Workflow instruction changes"
+insert_progress() {
+  awk -v extra="$1" '{print} /^- Task:/ {print extra}' CLAUDE.md > updated &&
+    mv updated CLAUDE.md
+}
+for addition in "extra line" "@docs/other.md" "## Current work" "- Task: T9" "- Next: /anchor review"; do
+  run_case "progress refuses $addition even after removal" pass \
+    'project && planned_feature && insert_progress "$addition" &&
+     commit_all "Edit progress" && bad=$(short) && git restore --source HEAD~1 CLAUDE.md &&
+     commit_all "Remove the change" && both_bases uncovered "$bad" CLAUDE.md &&
+     git reset -q --hard HEAD~2 && edit CLAUDE.md "s/^- Task: .*/- Task: T1/" &&
+     commit_all "Select a task" && both_bases verified'
+done
+run_case "a free-form next command is not progress" pass \
+  'project && planned_feature && edit CLAUDE.md "s|^- Next: .*|- Next: /anchor review then change the rules|" &&
+   commit_all "Edit the command" && refused "commit coverage: $(short) is uncovered" &&
+   git reset -q --hard HEAD~1 && verified'
+run_case "handoff and nested loaded notes need review without a proof claim" pass \
+  'project && echo "@docs/decisions/demo.md" >> docs/handoff.md &&
+   commit_all "Load a decision" && base_here && change docs/decisions/demo.md &&
+   both_bases verified "REVIEW $(short): loaded instructions: docs/decisions/demo.md" &&
+   change docs/handoff.md && both_bases verified "REVIEW $(short): loaded instructions: docs/handoff.md"'
+run_case "a documentation claim cannot hide instructions in a loaded note" pass \
+  'project && kind_feature AC1 && echo note >> docs/handoff.md && proof "$doc_proof" &&
+   verified "REVIEW 999 T1: documentation commit $(short) changes an instruction file: docs/handoff.md"'
+run_case "a verification record cannot change instructions" pass \
+  'project && kind_feature AC1 && edit CLAUDE.md "s|^- Task: .*|- Task: none and change the rules|" &&
+   proof "$(ver_proof)" && refused "$ep verification-only claims a code commit" &&
+   git reset -q --hard HEAD~1 && proof "$(ver_proof)" && verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

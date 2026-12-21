@@ -844,6 +844,23 @@ class CandidateTests(unittest.TestCase):
         self.change_next("/anchor review", "/anchor pr " + FEATURE)
         self.verify(True)
 
+    def test_only_progress_fields_are_exempt(self):
+        path = self.repo / "CLAUDE.md"
+        text = path.read_text()
+        for extra in ("- Task: T2\n", "- Next: /anchor review\n", "## Current work\n"):
+            git(self.repo, "reset", "--hard", self.base)
+            path.write_text(text + extra)
+            self.base = commit(self.repo)
+            self.record()
+            path.write_text(text.replace("- Task: none", "- Task: T1") + extra)
+            commit(self.repo)
+            self.assertIn("ambiguous", self.verify(False).stderr)
+            path.write_text(text)
+            self.tasks.write_text("Status: approved\n## T1: Demo\n- Done: yes\n## Reviews\n\n## Later\n")
+            self.base = commit(self.repo)
+            self.record()
+            self.verify(True)
+
     def test_bare_next_can_become_bare_retro(self):
         self.change_next("/anchor review", "/anchor retro")
         self.verify(True)

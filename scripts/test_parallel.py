@@ -4635,6 +4635,18 @@ class MergeProgressTests(WorkflowFixture):
         self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
         self.assertEqual(a.choose(record, automatic=True, approved=set(ids))["selected"], ids)
 
+    def test_progress_cannot_add_instructions(self):
+        from anchor_parallel import _progress_files
+        original = ("## T3: Item\n- Done: no\n", "# Plan\n",
+                    "## Current work\n- Task: T3\n- Next: /anchor build T3\n")
+        selected = {"T3": dict(proof={})}
+        for value in ("- Next: free text", "- Task: T3", "## Current work", "@instructions.md"):
+            altered = (*original[:2], original[2] + value + "\n")
+            with self.assertRaisesRegex(ValueError, "progress"):
+                _progress_files(original, altered, selected, self.feature)
+            fixed = _progress_files(original, original, selected, self.feature)
+            self.assertIn("- Task: none", fixed[2])
+
     def test_integration_keeps_approved_test_paths(self):
         import os, anchor_parallel as a
         from unittest.mock import patch

@@ -126,7 +126,10 @@ this action asks for approval or directs a stop for review of a draft or tests.
    can say "Use the Accelerated path for this feature" for a shorter brief.
    Resolve outstanding questions before approval. After a change, repeat this
    step with the revised scope.
-8. With a valid decision for this scope, set `Status: approved` and commit. If
+8. Only my explicit decision approves a spec. A risk rule never approves a
+   new spec or a changed criterion. With my decision for this scope, set
+   `Status: approved` and `Approval: user`, and commit with the line
+   `Approval: user` in the commit message. If
    the commit fails, unstage the files that you staged for it, so that no
    approved version stays staged. Then set `Status: draft` and
    `Approval: pending` again, show me the error and say that the spec isn't

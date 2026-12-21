@@ -850,6 +850,61 @@ unrelated edits. See `/anchor help parallel` for controls and examples.
 - Tasks are split by behavior, so that no task's tests already pass when it
   starts.
 
+## Approved scope and evidence
+A behavior change needs an approved scope, a criterion linked to a task and
+test-first evidence. `scripts/check-starter.sh` verifies the records in Git
+history. It cannot authenticate the human decision.
+
+### Behavior change
+| Change | Behavior change? |
+|---|---|
+| Application logic | Yes |
+| Bug fix | Yes |
+| Instructions that change how Claude acts | Yes |
+| Configuration that changes application behavior | Yes |
+| Workflow enforcement rules | Yes |
+| Documentation clarification without behavioral impact | No |
+| Typographical correction | No |
+| Refactoring that preserves behavior | No, but it needs regression verification |
+
+### Approved scope
+Only the developer's explicit decision approves a spec. The approval commit
+changes `spec.md`, holds `Status: approved` and `Approval: user`, and has the
+line `Approval: user` in its message. A risk rule can approve a later stage
+only when the developer enables workflow approvals. It never approves a spec.
+A later change to the spec needs a new approval commit. In a companion the
+approval commit is in the companion.
+
+### Evidence lines
+Each record is one line in a commit message that already exists. Fields are
+`Key: value`, with ` | ` between them. Never put the full test output in a
+line. In a companion, the lines go in companion progress commits only.
+
+    Red NNN Tn: Criterion: AC1 | Test: <name> | Command: <command> | Revision: <revision or input state> | Expected: <expected failure> | Observed: <observed result>
+    Green NNN Tn: Test: <name> | Command: <command> | Result: pass
+    Proof NNN Tn: <kind> | <the fields of the kind>
+    Recovered NNN Tn: Test: <name> | Command: <command> | Earlier: <revision> | Failure: <observed failure> | Later: <revision> | Result: pass | Decision: <decision and reason>
+
+- Red: add `| Stub: <commit>` when a stub exists. A standalone test commit
+  holds the line. In a companion a progress commit after the team's test
+  commit holds it.
+- Green: the standalone implementation commit holds the line. In a
+  companion the progress commit holds it, with
+  `| Implementation: <team commit>`.
+- A walkthrough uses Red and Green with `Test: walkthrough <location>`. The
+  Red line holds the observed missing behavior.
+- Proof fields, by kind. Name claimed commits with `| Commits: <hashes>`.
+  - setup: Check, Before, After
+  - documentation: Location, Old, Correction, Verified, Diff, Checks
+  - tests-only: Behavior, Test, Command, Revision, Unchanged, Defect, Failure
+  - verification-only: Command, Revision, Result
+  - refactoring: Tests, Command, Before, After, Result, Covered
+
+### Refusals
+Every refusal gives what failed, why it matters, the correction and the next
+safe action. A refusal never blocks spec drafting, planning, test creation or
+the corrective work.
+
 ## Tests
 - `/anchor setup` proves that each check fails on a deliberate mistake, and that the
   database works if there is one. Do the same for any check you add later.

@@ -777,7 +777,12 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         for team in (self.project, self.team):
             args = self.root / ("controls-" + team.name), self.project, team
             local.register(*args)
-            yield args, local.install(*args, source, pin)
+            # Direct controller tests have no network remote. Stand in for
+            # the host lookup only when the caller supplied no merge result.
+            from unittest.mock import patch
+            with patch.object(local, "default_check_base", create=True,
+                              side_effect=lambda *_: git(team, "rev-parse", "HEAD")):
+                yield args, local.install(*args, source, pin)
 
     def private_reports(self):
         feature = "specs/001-demo"

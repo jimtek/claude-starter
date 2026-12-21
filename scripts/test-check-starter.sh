@@ -1810,6 +1810,32 @@ for kind in documentation refactoring; do
      esac && portable_result 0 "Workflow evidence verified" && restore_team_paths'
 done
 
+section "Upgrade coverage boundary"
+for extra in .github/workflows/custom.yml .githooks/other scripts/anchor_application.py .claude/skills/local/SKILL.md; do
+  run_case "an upgrade does not distribute $extra" pass \
+    'project &&
+     if [ "$extra" = .claude/skills/local/SKILL.md ]; then
+       mkdir -p .claude/skills/local &&
+         printf "%s\n" "---" "name: local" "description: Local instructions" "---" > "$extra"
+     fi && upgrade "$extra" && refused "commit coverage: $(short) is uncovered" &&
+     grep -Fq "$extra" "$tmp/check.out" && git reset -q --hard HEAD~1 &&
+     upgrade docs/workflow.md && verified'
+done
+run_case "the marker alone does not define an upgrade" pass \
+  'project && echo "{\"baseline\":\"new\"}" > .anchor/starter.json &&
+   commit_all "Marker alone" && refused "commit coverage: $(short) is uncovered" &&
+   echo "# update" >> docs/workflow.md && git add -A && git commit -q --amend --no-edit && verified &&
+   base_here && echo "{\"baseline\":\"new\",\"note\":1}" > .anchor/starter.json &&
+   echo "# unrelated" >> docs/workflow.md && commit_all "Keep the baseline" &&
+   refused "commit coverage: $(short) is uncovered" &&
+   echo "{\"baseline\":\"next\"}" > .anchor/starter.json &&
+   git add -A && git commit -q --amend --no-edit && verified'
+run_case "an upgrade cannot conceal the source of a rename" pass \
+  'project && change app.py && base_here && git mv app.py .githooks/custom &&
+   upgrade docs/workflow.md && refused "commit coverage: $(short) is uncovered" &&
+   grep -Fq app.py "$tmp/check.out" && git reset -q --hard HEAD~1 &&
+   upgrade docs/workflow.md && verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

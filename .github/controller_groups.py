@@ -43,6 +43,7 @@ GROUPS = [
         "test_local_history_checks_each_parent",
         "test_worker_refreshes_only_candidate_revisions",
         "test_protected_fetch_binds_the_configured_branch",
+        "test_upgrade_coverage_matches_the_approved_tree",
         "test_relocated_companion_preserves_test_paths",
         "test_installed_evidence_check_precedes_project_commands",
         "test_protected_checks_receive_the_merge_check_base",

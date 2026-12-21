@@ -3035,6 +3035,52 @@ exec "{real}" "$@"
             git(repo, "branch", "trunk", expected)
             self.assertEqual(local.merge_status(args, "trunk", None, check_only=True)["base_sha"], expected)
 
+    def test_upgrade_coverage_matches_the_approved_tree(self):
+        import json, os
+        from unittest.mock import patch
+        from test_pr_candidate import git, commit
+        seen = self.root / "approved"
+        worker = f"""import json
+q = json.load(sys.stdin)
+with open({str(seen)!r}, "w") as out:
+    json.dump(q["evidence"].get("upgrade"), out)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+"""
+        for args, active in self.git_fixture(worker):
+            home, repo, team = args
+            if repo != team:
+                break
+            path = repo / ".anchor/starter.json"
+            path.parent.mkdir()
+            source = "https://example.invalid/template"
+            old = git(repo, "rev-parse", "HEAD")
+            path.write_text(json.dumps(dict(source=source, commit=old)))
+            start = commit(repo)
+            path.write_text(json.dumps(dict(source=source, commit=active.pin)))
+            (repo / "README.md").write_text("upgrade")
+            upgrade = commit(repo)
+            approval = dict(source=source, baseline=old, start=start, target=active.pin,
+                            tree=git(repo, "rev-parse", "HEAD^{tree}"))
+
+            def checked(value):
+                with patch.dict(os.environ, ANCHOR_UPGRADE_PREVIEW=json.dumps(value)):
+                    local.run_checks(*args, "verify", default_branch="main", base=start)
+                return json.loads(seen.read_text())
+
+            self.assertEqual(checked(approval), upgrade)
+            for field in approval:
+                wrong = dict(approval, **{field: "0" * 40})
+                with self.assertRaisesRegex(ValueError, "upgrade"):
+                    checked(wrong)
+            (repo / ".githooks").mkdir()
+            (repo / ".githooks/pre-commit").write_text("changed")
+            git(repo, "add", "-A")
+            git(repo, "commit", "--amend", "--no-edit", "-q")
+            with self.assertRaisesRegex(ValueError, "upgrade"):
+                checked(approval)
+            git(repo, "reset", "-q", "--hard", upgrade)
+            self.assertEqual(checked(approval), upgrade)
+
     def test_relocated_companion_preserves_test_paths(self):
         from test_pr_candidate import git, commit
         import json

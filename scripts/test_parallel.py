@@ -513,6 +513,25 @@ class RunningFixture(BatchFixture):
                                     task, "host-" + task)
         return record
 
+    def save_red(self, record, task):
+        """A companion worker saves its failing result after its test commit."""
+        from anchor_parallel import save_red
+        state = record["state"]
+        worker = state["workers"][task]
+        info = worker["checkout"]
+        if info["project"] == info["code"] or worker.get("red") or worker["stage"] != "running":
+            return
+        tip = git(info["code"], "rev-parse", "HEAD")
+        if tip == info["base"]:
+            return
+        fields = dict(Criterion="AC1", Test="test_" + task, Command="run tests", Revision="working tree",
+                      Expected="the check is missing", Observed="1 failure", Behavior="the task",
+                      Unchanged="pass", Defect="a broken copy", Failure="1 failure")
+        saved = save_red(self.store, record, task, state["owners"][task], tip, fields)
+        # Callers keep their record object, so it must show the saved state.
+        record.clear()
+        record.update(saved)
+
     def proof(self, record, task, change=None):
         root = Path(record["state"]["workers"][task]["checkout"]["code"])
         test = None
@@ -521,9 +540,12 @@ class RunningFixture(BatchFixture):
             git(root, "add", ".")
             git(root, "commit", "-qm", "Test")
             test = git(root, "rev-parse", "HEAD")
+            self.save_red(record, task)
             (root / change).write_text(task)
             git(root, "add", ".")
             git(root, "commit", "-qm", "Implement")
+        else:
+            self.save_red(record, task)
         head = git(root, "rev-parse", "HEAD")
         return dict(task=task, cwd=str(root), revision=head, test=test,
                     sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],

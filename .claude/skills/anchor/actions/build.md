@@ -80,6 +80,44 @@ fresh session and record the observed missing behavior in the Red line, with
 edit. After the edit, run the same walkthrough and record the observed
 expected behavior in the Green line. A walkthrough has no test commit.
 
+## Resume and recovery
+On every start and resume, show this before any edit:
+- the feature, the task, the done count and what remains;
+- the state of each evidence step: scope approval, test commit, Red line,
+  implementation, and Green or Proof line. Mark each step as verified,
+  missing or stale;
+- the next safe action, with the exact command.
+
+Verify each finished step again before you rely on it. The spec still
+matches its approval commit. The test commit exists and changes only Test
+paths. The Red line names this task and test. Repeat a missing or stale
+check, such as the failing run, before you continue. Keep the original test
+commit and the approved test fixes. Never repeat finished work.
+
+If the approval is unchanged and the test commit and its Red line are valid,
+continue at step 8. Do not ask for a new approval.
+
+Before each commit, check its files. A test commit holds only Test paths.
+Never make a commit that holds a test and other code: split it first.
+
+An implementation without a valid Red line, or a commit that holds a test and
+the implementation together, is a process violation. Never write a Red line
+after the implementation: it is not test-first evidence. Use one of these
+paths:
+- **Unpublished work.** No remote branch holds the commits
+  (`git branch -r --contains <commit>` is empty). Propose to rebuild the work
+  as a test commit with its Red line, then the implementation commit. Do it
+  only after the developer approves. Show the expected failure on the test
+  commit before you apply the implementation again.
+- **Published or shared work.** Keep the history. In a disposable checkout,
+  show that the test fails on a revision before the implementation. Record
+  this corrective verification. Ask for the developer's decision and reason.
+  Record both in a Recovered line, as "Evidence lines" in docs/workflow.md
+  shows. Then the independent review can run. Publication waits until that
+  review succeeds.
+Never rewrite shared history. Never amend, rebase or reset without the
+developer's approval.
+
 ## Start
 Before step 1, match any linked review finding and apply the
 [round 3 stop](chart.md#round-3-stop). Do this on every start and resume,

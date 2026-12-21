@@ -900,6 +900,19 @@ line. In a companion, the lines go in companion progress commits only.
   - verification-only: Command, Revision, Result
   - refactoring: Tests, Command, Before, After, Result, Covered
 
+### Recovery
+A test that was committed together with its implementation, or an
+implementation without a Red line, is a process violation. A recorded
+exception alone never satisfies the test-first rule.
+- Unpublished work is split into a test commit and an implementation commit,
+  after the developer approves. The failure is shown again before the
+  implementation returns.
+- Published or shared work keeps its history. A disposable checkout shows the
+  failure on an earlier revision. The developer decides, and the Recovered
+  line records the decision with its reason. The independent review can then
+  run. Publication waits for a successful review. Every report labels the
+  task as recovered verification, never as test-first.
+
 ### Refusals
 Every refusal gives what failed, why it matters, the correction and the next
 safe action. A refusal never blocks spec drafting, planning, test creation or

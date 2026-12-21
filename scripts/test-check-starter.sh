@@ -1385,6 +1385,148 @@ run_case "recovered revisions out of order" pass \
    refused "$rv has an earlier revision that is not a strict ancestor of the later revision" &&
    git reset -q --hard HEAD~1 && recovered && verified "$rv_notice"'
 
+section "Exception proof"
+# shellcheck disable=SC2034
+ep='exception proof: 999 T1' \
+  setup_proof='setup | Check: scripts/check-format.sh | Before: accepts bad code | After: rejects bad code' \
+  doc_proof='documentation | Location: docs/guide.md | Old: missing | Correction: add the guide | Verified: read in context | Diff: no behavior change | Checks: none available'
+# kind_feature CRITERIA: T1 has CRITERIA. An open T2 lists AC1 and AC2.
+kind_feature() {
+  feature approved approved approved "$1" "AC1, AC2" && approval "$fs" user &&
+    approval "$fp" user && approval "$ft" user && commit_all "$approved"
+}
+# first_task LINE: replaces the first line that starts like LINE.
+first_task() {
+  awk -v line="$1" '!d && index($0, substr(line, 1, index(line, ":"))) == 1 { print line; d = 1; next }
+    { print }' "$ft" > "$ft.tmp" && mv "$ft.tmp" "$ft"
+}
+# proof LINE [DROP]: closes T1 and commits LINE as its proof. DROP names a field to leave out.
+proof() {
+  line=$1
+  if [ -n "${2-}" ]; then line=$(printf '%s\n' "$line" | sed "s/ | $2: [^|]*|/ |/; s/ | $2: [^|]*\$//"); fi
+  first_task "- Done: yes" && commit_all "Record the proof
+
+Proof 999 T1: $line"
+}
+# reproof LINE: makes LINE the proof in the last commit.
+reproof() { git commit -q --amend -m "Record the proof
+
+Proof 999 T1: $1"; }
+tests_proof() {
+  printf 'tests-only | Behavior: the word count | Test: test_count | Command: python3 tests/test_count.py | Revision: %s | Unchanged: pass | Defect: count returns 0 in a disposable copy | Failure: 1 failure' \
+    "$(git rev-parse HEAD)"
+}
+ver_proof() {
+  printf 'verification-only | Command: scripts/run-checks.sh | Revision: %s | Result: pass' "$(git rev-parse HEAD)"
+}
+# refactor_proof BEFORE AFTER
+refactor_proof() {
+  printf 'refactoring | Tests: test_count | Command: python3 tests/test_count.py | Before: %s | After: %s | Result: pass | Covered: the word count | Commits: %s' \
+    "$1" "$2" "$2"
+}
+# tests_task: commits a test alone and records it as the test commit of T1.
+tests_task() { plain_test && first_task "- Test commit: $(git rev-parse HEAD)"; }
+# counted: a project whose code and test exist before the base.
+counted() {
+  project && mkdir -p src tests && echo count > src/count.py &&
+    echo "def test_count(): pass" > tests/test_count.py && commit_all "Add the count" && base_here
+}
+# older_done: a task was done with no record before the evidence rule arrived.
+older_done() {
+  filled_in approved && git init -q . && git symbolic-ref HEAD refs/heads/work &&
+    git config core.hooksPath .githooks && identity . && rm -f ../new-checker &&
+    mv scripts/check-starter.sh ../new-checker &&
+    feature approved approved approved "AC1, AC2" && approval "$fs" "$rule" && first_task "- Done: yes" &&
+    mkdir -p src && echo old > src/old.py && commit_all "Older work" &&
+    cp -p ../new-checker scripts/check-starter.sh && commit_all "Upgrade the starter" && base_here
+}
+
+run_case "setup with its proof" pass \
+  'project && kind_feature "" && echo "#!/bin/sh" > scripts/check-format.sh && proof "$setup_proof" &&
+   verified'
+run_case "setup without its proof" pass \
+  'project && kind_feature "" && echo "#!/bin/sh" > scripts/check-format.sh &&
+   proof "$setup_proof" After && refused "$ep setup is missing: After" &&
+   reproof "$setup_proof" && verified &&
+   first_task "- Criteria: AC1" && git add -A && git commit -q --amend --no-edit &&
+   refused "$ep setup names criteria" &&
+   first_task "- Criteria: " && git add -A && git commit -q --amend --no-edit && verified'
+run_case "documentation with its proof" pass \
+  'project && kind_feature AC1 && echo guide > docs/guide.md && proof "$doc_proof" && verified &&
+   ! grep -q "^REVIEW" "$tmp/check.out"'
+run_case "documentation without its proof" pass \
+  'project && kind_feature AC1 && echo guide > docs/guide.md && proof "$doc_proof" Diff &&
+   refused "$ep documentation is missing: Diff" && reproof "$doc_proof" && verified'
+run_case "documentation task that changes an instruction file is listed" pass \
+  'project && kind_feature AC1 && echo rule >> .claude/skills/anchor/help.md && proof "$doc_proof" &&
+   verified "REVIEW 999 T1: documentation commit $(short) changes an instruction file: .claude/skills/anchor/help.md"'
+run_case "tests-only with its proof" pass \
+  'project && kind_feature AC1 && tests_task && proof "$(tests_proof)" && verified'
+run_case "tests-only without its proof" pass \
+  'project && kind_feature AC1 && tests_task && proof "$(tests_proof)" Defect &&
+   refused "$ep tests-only is missing: Defect" && reproof "$(tests_proof)" && verified'
+run_case "tests-only task with another code commit" pass \
+  'project && kind_feature AC1 && change src/count.py && other=$(git rev-parse HEAD) && tests_task &&
+   proof "$(tests_proof) | Commits: $other" &&
+   refused "$ep tests-only claims a code commit: $(short . "$other")" &&
+   git reset -q --hard HEAD~3 && tests_task && proof "$(tests_proof)" && verified'
+run_case "verification-only with its proof" pass \
+  'project && kind_feature AC1 && proof "$(ver_proof)" && verified'
+run_case "verification-only without its proof" pass \
+  'project && kind_feature AC1 && proof "$(ver_proof)" Result &&
+   refused "$ep verification-only is missing: Result" && reproof "$(ver_proof)" && verified'
+run_case "refactoring with its proof" pass \
+  'counted && kind_feature AC1 && before=$(git rev-parse HEAD) && echo "# simpler" >> src/count.py &&
+   commit_all "Simplify the count" && proof "$(refactor_proof "$before" "$(git rev-parse HEAD)")" &&
+   verified'
+run_case "refactoring without its proof" pass \
+  'counted && kind_feature AC1 && before=$(git rev-parse HEAD) && echo "# simpler" >> src/count.py &&
+   commit_all "Simplify the count" && after=$(git rev-parse HEAD) &&
+   proof "$(refactor_proof "$before" "$after")" Covered &&
+   refused "$ep refactoring is missing: Covered" &&
+   reproof "$(refactor_proof "$after" "$before")" &&
+   refused "$ep refactoring has a Before revision that is not a strict ancestor of its After revision" &&
+   reproof "$(refactor_proof "$before" "$after")" && verified'
+run_case "refactoring that changes a test path" pass \
+  'counted && kind_feature AC1 && before=$(git rev-parse HEAD) && echo "# simpler" >> src/count.py &&
+   echo "# renamed" >> tests/test_count.py && commit_all "Simplify the count" &&
+   refactored=$(short) && proof "$(refactor_proof "$before" "$(git rev-parse HEAD)")" &&
+   refused "$ep refactoring has a commit that changes a test path: $refactored tests/test_count.py" &&
+   git reset -q --hard HEAD~2 && echo "# simpler" >> src/count.py && commit_all "Simplify the count" &&
+   proof "$(refactor_proof "$before" "$(git rev-parse HEAD)")" && verified'
+run_case "unknown kind" pass \
+  'project && kind_feature AC1 && proof "cleanup | Command: none" &&
+   refused "$ep has an unknown kind: cleanup" &&
+   reproof "verification-only extra | Command: scripts/run-checks.sh | Revision: $(git rev-parse HEAD) | Result: pass" &&
+   refused "$ep has an unknown kind: verification-only extra" && reproof "$(ver_proof)" && verified'
+run_case "walkthrough without the before result" pass \
+  'project && kind_feature AC1 && walk="Test: walkthrough plan.md T1 | Command: fresh session" &&
+   echo steps >> "$fp" && commit_all "Record the missing behavior
+
+Red 999 T1: Criterion: AC1 | $walk | Revision: working tree | Expected: no stop" &&
+   echo rule >> .claude/skills/anchor/help.md && first_task "- Done: yes" && commit_all "Stop before the edit
+
+Green 999 T1: $walk | Result: pass" &&
+   refused "$tf has a record with a missing field: Red:Observed" &&
+   git reset -q --hard HEAD~2 && echo steps >> "$fp" && commit_all "Record the missing behavior
+
+Red 999 T1: Criterion: AC1 | $walk | Revision: working tree | Expected: no stop | Observed: no stop" &&
+   echo rule >> .claude/skills/anchor/help.md && first_task "- Done: yes" && commit_all "Stop before the edit
+
+Green 999 T1: $walk | Result: pass" && verified'
+run_case "older task with no record" pass \
+  'older_done && verified "NOTICE older tasks: 1 task(s)" &&
+   [ "$(grep -c "NOTICE older tasks" "$tmp/check.out")" -eq 1 ] &&
+   ! grep -q "NOTICE.*verified" "$tmp/check.out" &&
+   echo note >> docs/handoff.md && commit_all "Record a note" && verified "NOTICE older tasks: 1 task(s)"'
+run_case "new task in an older feature" pass \
+  'older_done && printf "\n## T2: Later task\n- Criteria: AC1\n- Test commit: none\n- Done: yes\n" >> "$ft" &&
+   commit_all "Add a task" && refused "test-first evidence: 999 T2 is done but has no record" &&
+   git commit -q --amend -m "Verify the task
+
+Proof 999 T2: verification-only | Command: scripts/run-checks.sh | Revision: $(git rev-parse HEAD~1) | Result: pass" &&
+   verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

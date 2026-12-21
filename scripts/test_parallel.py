@@ -307,6 +307,12 @@ class RecoveryRecordTests(unittest.TestCase):
 
 class BatchFixture(unittest.TestCase):
     def setUp(self):
+        if not getattr(self, "real_progress", False):
+            # These unit repositories omit the project history and checker.
+            from unittest.mock import patch
+            guard = patch("anchor_parallel._verify_progress", create=True, return_value=None)
+            guard.start()
+            self.addCleanup(guard.stop)
         from anchor_parallel import Recovery
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -4492,6 +4498,112 @@ class ProgressRepairRaceTests(WorkflowFixture):
 
     def test_ac7_paired_changed(self):
         self.exercise(True, "manual", "changed")
+
+
+class MergeProgressTests(WorkflowFixture):
+    real_progress = True
+
+    def prepare(self, paired, mode, count):
+        import anchor_parallel as a
+        self.binding["mode"] = mode
+        self.layout(paired)
+        folder = self.repo / self.feature
+        (self.repo / "SPEC.md").write_text("Status: approved\n")
+        with (folder / "spec.md").open("a") as f:
+            f.write("## Acceptance criteria\n- AC1: Each item exists\n")
+        tasks = folder / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("- Done:", "- Criteria: AC1\n- Done:"))
+        with (self.repo / "CLAUDE.md").open("a") as f:
+            f.write("- Test paths: tests/**\n")
+            if paired:
+                f.write("@docs/adopted-repo.md\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Approve\n\nApproval: user")
+        self.binding.update(project_commit=git(self.repo, "rev-parse", "HEAD"),
+                            code_commit=git(self.team, "rev-parse", "HEAD"))
+        git(self.team, "update-ref", "refs/remotes/origin/main", "HEAD")
+        ids = ["T2", "T3", "T8"][:count]
+        record = self.reserve(ids)
+        for index, task in enumerate(ids):
+            owner = "host-" + task
+            record = a.confirm_launch(self.store, self.stage(record, task), task, owner)
+            code = Path(record["state"]["workers"][task]["checkout"]["code"])
+            test = "test_item_" + str(index)
+            (code / "tests").mkdir(exist_ok=True)
+            path = code / ("item" + str(index))
+            (code / "tests" / test).write_text(test)
+            self.assertFalse(path.exists())
+            fields = dict(Criterion="AC1", Test=test, Command=test, Revision="tree", Expected="absent", Observed="absent")
+            red = "Red 001 " + task + ": " + " | ".join(k + ": " + v for k, v in fields.items())
+            git(code, "add", ".")
+            git(code, "commit", "-qm", "Test" if paired else "Test\n\n" + red)
+            first = git(code, "rev-parse", "HEAD")
+            if paired:
+                record = a.save_red(self.store, record, task, owner, first, fields)
+            path.write_text("ready")
+            green = f"Green 001 {task}: Test: {test} | Command: {test} | Result: pass"
+            git(code, "add", ".")
+            git(code, "commit", "-qm", "Implement" if paired else "Implement\n\n" + green)
+            tip = git(code, "rev-parse", "HEAD")
+            proof = dict(task=task, kind="build", test=first, revision=tip, decisions=["approved"],
+                         cwd=str(code), sequence="sequenceDiagram\n    A->>B: Check",
+                         checks=[dict(command=test, revision=tip, count=1, status=0)])
+            record = a.collect(self.store, record, task, owner, proof, approved=True)
+        return record, ids
+
+    def exercise(self, paired, mode, count):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(paired, mode, count)
+        selected = a.choose(record, ids if mode == "manual" else (), automatic=mode == "auto",
+                            approved=set(ids))["selected"]
+        self.assertEqual(selected, ids)
+        calls = []
+        def check(project, code, revision, tasks):
+            checks = []
+            for index, key in enumerate(tasks):
+                self.assertEqual((code / ("item" + str(index))).read_text(), "ready")
+                checks.extend(record["state"]["workers"][key]["proof"]["checks"])
+            calls.append(revision)
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(c, revision=revision) for c in checks])
+
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        self.assertEqual(len(calls), count - 1)
+        before = git(self.team, "rev-parse", "HEAD")
+        incomplete = dict(candidate, report=dict(candidate["report"], checks=candidate["report"]["checks"][:-1]))
+        with self.assertRaisesRegex(ValueError, "evidence"):
+            a.advance(self.store, record, self.team, incomplete, default="main", approved=True)
+        self.assertEqual(self.store.read(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), before)
+        pending = a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        pending = a.reconcile(self.store, pending, self.team, continuing=True)["record"]
+        with patch.object(a, "_save", side_effect=OSError("reply lost")), self.assertRaises(OSError):
+            a.save_progress(self.store, pending, self.repo, self.team)
+        landed = git(self.repo, "rev-parse", "HEAD")
+        saved = a.save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
+        self.assertFalse(saved["state"]["pending"])
+        self.assertEqual(git(self.team, "rev-list", "--count", "--merges", before + "..HEAD"), str(count-1))
+        progress = json.loads(git(self.repo, "log", "-1", "--format=%b"))
+        self.assertEqual([step["revision"] for step in progress.get("intermediate", [])] +
+                         [progress["revision"]], calls)
+        if paired:
+            self.assertNotIn("001 T", git(self.team, "log", "--format=%B"))
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), calls[-1])
+
+    def test_standalone_automatic_merge_retries_only_progress(self):
+        self.exercise(False, "auto", 2)
+
+    def test_companion_manual_merge_retries_only_progress(self):
+        self.exercise(True, "manual", 2)
+
+    def test_three_automatic_workers_check_both_merges(self):
+        self.exercise(True, "auto", 3)
+
+    def test_three_manual_workers_check_both_merges(self):
+        self.exercise(False, "manual", 3)
 
 
 class RedEvidenceTests(IntegrationFixture):

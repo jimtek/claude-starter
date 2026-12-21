@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -IS
 """Trusted controller for disposable checks. Never mount a host path."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -14,12 +15,12 @@ import tempfile
 ANCHOR_WORKER_PROTOCOL = 1
 
 
-def docker(runtime, *argv, stdin=None):
+def docker(runtime, *argv, stdin=None, capture=False):
     env = dict(PATH=os.defpath, HOME=runtime["client"], DOCKER_CONFIG=runtime["client"],
                DOCKER_HOST="unix://" + runtime["socket"])
     proc = subprocess.run([runtime["docker"], *argv], cwd=runtime["client"], env=env,
                           stdin=stdin or subprocess.DEVNULL, timeout=1800 if argv[0] == "run" else 30,
-                          stdout=sys.stderr if argv[0] == "run" else subprocess.PIPE,
+                          stdout=sys.stderr if argv[0] == "run" and not capture else subprocess.PIPE,
                           stderr=sys.stderr if argv[0] == "run" else subprocess.DEVNULL, check=True)
     return (proc.stdout or b"").strip()
 
@@ -51,7 +52,7 @@ def archive_permissions(info):
     return info
 
 
-def run_container(runtime, tree, directory, checks):
+def run_container(runtime, tree, directory, checks, *, capture=False):
     name = "anchor-" + secrets.token_hex(16)
     image = runtime["image"]
     common = ["--name", name, "--network=none", "--read-only", "--cap-drop=ALL",
@@ -60,9 +61,9 @@ def run_container(runtime, tree, directory, checks):
     scratch = name + "-scratch"
     volumes = []
 
-    def run(*args, stdin=None):
+    def run(*args, stdin=None, capture=False):
         try:
-            docker(runtime, "run", *common, *args, stdin=stdin)
+            return docker(runtime, "run", *common, *args, stdin=stdin, capture=capture)
         finally:
             docker(runtime, "rm", "-f", name)
 
@@ -77,11 +78,13 @@ def run_container(runtime, tree, directory, checks):
             run("-i", "--user=0:0", "-v", name + ":/work", "-v", scratch + ":/tmp",
                 "-w", "/work", "--entrypoint", "/bin/sh", image, "-ec",
                 "chmod 1777 /tmp && exec tar --no-same-owner -xf -", "load", stdin=stream)
+        output = None
         for check in checks:
-            run("--user=65534:65534", "-v", name + ":/work:ro", "-v", scratch + ":/tmp",
+            output = run("--user=65534:65534", "-v", name + ":/work:ro", "-v", scratch + ":/tmp",
                 "-w", "/work/tree/" + directory, "-e", "HOME=/tmp",
                 "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory",
-                "-e", "GIT_CONFIG_VALUE_0=*", "--entrypoint", check[0], image, *check[1:])
+                "-e", "GIT_CONFIG_VALUE_0=*", "--entrypoint", check[0], image, *check[1:], capture=capture)
+        return output
     finally:
         failures = []
         for volume in reversed(volumes):
@@ -114,6 +117,30 @@ def suite(q, session, runtime):
             verifier.clean(root)
 
     verify()
+    report = {}
+    if operation != "readiness":
+        binding = q["evidence"]
+        validator = q["validator"]
+        if (not validator or hashlib.sha256(validator.encode()).hexdigest() != binding["digest"]
+                or not re.fullmatch(verifier.HASH, binding["pin"])
+                or binding["base"] != verifier.session_base()):
+            raise ValueError("invalid protected evidence inputs")
+        # This invocation has its own scratch volume. Only the checker runs
+        # here. Candidate setup and commands receive neither code nor output.
+        command = ["/bin/sh", "-c", validator, "checker", "--protected-evidence",
+                   binding["base"], os.path.relpath(copies[1], copies[0])]
+        try:
+            output = run_container(runtime, tree, str(copies[0].relative_to(tree)), [command], capture=True)
+        except subprocess.CalledProcessError as error:
+            # The command includes the full checker. Return its private
+            # diagnostic as data instead of formatting the argument vector.
+            detail = (error.output or b"")[:8192].decode(errors="replace")
+            raise ValueError("independent workflow evidence failed: " + json.dumps(detail)) from None
+        notices = output.decode().splitlines()
+        if "Workflow evidence verified" not in notices:
+            raise ValueError("independent evidence is incomplete")
+        report = dict(receipt=binding, notices=notices)
+        verify()
     checks = list(runtime.get("setup", []))
     selection = session / "selection.json"
     targeted = operation == "review" and selection.is_file()
@@ -135,7 +162,8 @@ def suite(q, session, runtime):
     verify()
     if targeted:
         (session / "selection-passed").touch(exist_ok=False)
-    return {key: q[key] for key in ("run_id", "operation", "project_commit", "code_commit")}
+    report.update({key: q[key] for key in ("run_id", "operation", "project_commit", "code_commit")})
+    return report
 
 
 def hook_checks(q, session, runtime):

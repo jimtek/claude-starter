@@ -202,6 +202,21 @@ all descendants. Protect Git metadata. If any protection is unavailable,
 refuse before starting candidate processes. A clean environment alone
 does not protect host files or sockets.
 
+For protected review, merge and verification the supervisor also receives
+`validator` (the pinned checker text) and `evidence` (the base revision,
+pin and SHA-256 digest of that text). Check these bindings against the
+request and snapshot. Run the validator alone in fresh isolation at the
+workflow root with `--protected-evidence`, the base and the relative code
+root. Keep both trees read-only. Require exit zero and complete evidence.
+On failure stop before candidate setup. Discard this isolation boundary
+before starting the required project commands. Keep readiness and hooks
+separate. Neither can authorize delivery.
+
+Only after both runs pass, echo the exact evidence binding as `receipt`
+and return the validator output lines as `notices` with the run result.
+Keep that output separate from candidate logs. Treat all values as data.
+An older supervisor without this support cannot verify delivery.
+
 For `verify`, `merge` and full test runs, run the copied project's
 `scripts/run-checks.sh` directly from its root. Only for a local follow-up
 `review` may the installed controller supply selected commands through

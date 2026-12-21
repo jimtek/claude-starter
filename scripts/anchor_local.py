@@ -304,13 +304,27 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
         yield active, env
 
 
-def run_checks(home, project, team, operation, *, default_branch, selection=None, base=None):
+def default_check_base(args, branch):
+    return trusted_base(merge_status(args, branch, None, check_only=True))
+
+
+def run_checks(home, project, team, operation, *, default_branch, selection=None, base=None, notices=None):
     """Start a new protected session without changing the installed verifier."""
     if operation not in ("readiness", "merge", "review", "verify"):
         raise ValueError("unsupported worker operation")
     with git_session(home, project, team, default_branch=default_branch) as (active, env):
+        session = Path(env["ANCHOR_SESSION"])
+        if operation != "readiness":
+            if base is None:
+                base = default_check_base((home, project, team), default_branch)
+            trusted_base(dict(base_sha=base))
+            validator = session / "checker"
+            validator.write_bytes(distribution_git(active.source, "cat-file", "blob",
+                                                   active.pin + ":scripts/check-starter.sh"))
+            env.update(ANCHOR_VALIDATOR=str(validator), ANCHOR_VALIDATOR_PIN=active.pin,
+                       ANCHOR_NOTICES=str(session / "notices"))
         if base:
-            (Path(env["ANCHOR_SESSION"]) / "base").write_text(base)
+            (session / "base").write_text(base)
         if selection is not None:
             if operation != "review":
                 raise ValueError("selection requires a local review")
@@ -326,6 +340,8 @@ def run_checks(home, project, team, operation, *, default_branch, selection=None
             raise ValueError("missing isolated selection result")
         if active != installation(home, project, team):
             raise ValueError("installation changed, retry checks")
+        if notices is not None:
+            notices.extend(json.loads((session / "notices").read_text()))
         return json.loads(result.stdout)
 
 
@@ -909,7 +925,9 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         sources = {}
         verification, selection = review_checks(evidence, feature, base, heads, active.pin, full, sources=sources)
         trusted = merge_base() if merge_base else None
-        checks = run_checks(*args, "review", default_branch=default_branch, selection=selection, base=trusted)
+        notices = []
+        checks = run_checks(*args, "review", default_branch=default_branch, selection=selection,
+                            base=trusted, notices=notices)
         if checks != dict(project_commit=heads[0], code_commit=heads[1]):
             raise ValueError("isolated review inputs changed")
         if trusted:
@@ -940,7 +958,7 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         check_context()
         run_id = secrets.token_hex(24)
         reply = dispatch(dict(info, run_id=run_id, scope=scope, checks=heads.copy(),
-                              verification=json.loads(json.dumps(verification)),
+                              verification=json.loads(json.dumps(verification)), workflow_evidence=notices,
                               skill=str(workflow / ".claude/skills/spec-review/SKILL.md"),
                               project=data["project"], code=data["code"]))
         if not isinstance(reply, dict) or reply.get("run_id") != run_id:

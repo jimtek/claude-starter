@@ -1,7 +1,16 @@
 #!/bin/sh
 # Checks that the starter's files and safeguards are intact and that feature
 # approvals are consistent. Needs jq or python3.
-cd "$(dirname "$0")/.." || exit 1
+independent=no
+if [ "${1-}" = --protected-evidence ]; then
+  [ "$#" = 3 ] || exit 2
+  independent=yes
+  expected_base=$2
+  expected_code=$3
+  shift 3
+else
+  cd "$(dirname "$0")/.." || exit 1
+fi
 
 portable=no
 case "$#:${1-}" in
@@ -45,6 +54,22 @@ check_readable() {
   fi
 }
 
+# Prints each path on CLAUDE.md's "Test paths:" line; fails if there's no line.
+listed_test_paths() {
+  awk '/^- Test paths:/ {
+         sub(/^- Test paths:/, "")
+         gsub(/`/, "")
+         n = split($0, parts, ",")
+         for (i = 1; i <= n; i++) {
+           gsub(/^[ \t]+|[ \t]+$/, "", parts[i])
+           if (parts[i] != "") print parts[i]
+         }
+         found = 1
+         exit
+       }
+       END { exit !found }' CLAUDE.md 2>/dev/null
+}
+if [ "$independent" = no ]; then
 # 1. Required files exist, and the check script and the Git hook can be run.
 for f in \
   README.md CLAUDE.md SPEC.md REVIEW.md .gitignore \
@@ -243,21 +268,6 @@ for name, value in json.load(open(sys.argv[1])).get("permissions", {}).items():
         for rule in value:
             print(name, rule)' "$settings"
   fi 2>/dev/null
-}
-# Prints each path on CLAUDE.md's "Test paths:" line; fails if there's no line.
-listed_test_paths() {
-  awk '/^- Test paths:/ {
-         sub(/^- Test paths:/, "")
-         gsub(/`/, "")
-         n = split($0, parts, ",")
-         for (i = 1; i <= n; i++) {
-           gsub(/^[ \t]+|[ \t]+$/, "", parts[i])
-           if (parts[i] != "") print parts[i]
-         }
-         found = 1
-         exit
-       }
-       END { exit !found }' CLAUDE.md 2>/dev/null
 }
 if ! found=$(rules) || [ ! -f "$settings" ]; then
   fail "permission rules: cannot read $settings"
@@ -483,6 +493,8 @@ parts=$(awk -F '[[:blank:]]*[|][[:blank:]]*' '
 5|Review and approve" ] ||
   fail "brief parts: $brief doesn't list Goal, Reasoning, Constraints, Acceptance criteria, Review and approve, in that order"
 
+fi
+
 # 8. In each feature folder, approvals come in order: spec, plan, tasks. Once
 # the tasks are approved, every criterion has a task, and every criterion a
 # task lists is in the spec.
@@ -503,7 +515,7 @@ check_brief_path() {
     }
   ' "$1" || fail "brief path: $1: omit the field in the template, or use one Brief path: Accelerated in a feature"
 }
-check_brief_path specs/_template/spec.md
+[ "$independent" = yes ] || check_brief_path specs/_template/spec.md
 
 # Prints the criteria IDs a spec.md defines, one per line.
 defined_criteria() {
@@ -528,7 +540,7 @@ for dir in specs/*; do
   for f in "$dir/spec.md" "$dir/plan.md" "$dir/tasks.md"; do
     check_readable "$f"
   done
-  check_brief_path "$dir/spec.md"
+  [ "$independent" = yes ] || check_brief_path "$dir/spec.md"
   spec=$(status "$dir/spec.md")
   plan=$(status "$dir/plan.md")
   tasks=$(status "$dir/tasks.md")
@@ -573,7 +585,7 @@ if [ -f "$adopted" ]; then
     fail "adopted repo: $path is not a Git repo"
   elif [ "$repo_top" = "$(git rev-parse --show-toplevel 2>/dev/null)" ]; then
     fail "adopted repo: $path is the companion itself"
-  elif [ "$portable" = no ]; then
+  elif [ "$portable" = no ] && [ "$independent" = no ]; then
     # A full test path starts with two slashes and the repo's path. Compare it
     # as plain text, not as a pattern.
     while IFS= read -r tp; do
@@ -588,7 +600,7 @@ $paths
 EOF
   fi
   # No starter remote is fine.
-  if [ "$portable" = no ] && urls=$(git remote get-url --push --all starter 2>/dev/null) &&
+  if [ "$independent" = no ] && [ "$portable" = no ] && urls=$(git remote get-url --push --all starter 2>/dev/null) &&
     printf '%s\n' "$urls" | grep -qvx DISABLED; then
     fail "starter remote: still accepts a push; run: git remote set-url --push starter DISABLED"
   fi
@@ -860,12 +872,17 @@ if [ "$history" = yes ] && git -C "$code" rev-parse -q --verify HEAD >/dev/null 
     base=$(git -C "$code" rev-parse -q --verify "refs/remotes/origin/${branch:-main}^{commit}" 2>/dev/null)
   fi
 fi
+if [ "$independent" = yes ]; then
+  if [ "$protected" != yes ] || [ "$base" != "$expected_base" ] || ! [ "$code" -ef "$expected_code" ]; then
+    history_failure "the registered code repository and protected base"
+  fi
+fi
 evidence=
 base_spec=
 if [ "$code" = . ] && [ -n "$base" ]; then
   base_spec=$(document_at "$base" SPEC.md) || history_failure "the project spec at the base"
 fi
-if grep -q "$approved_status" SPEC.md 2>/dev/null || [ -f "$adopted" ] ||
+if [ "$independent" = yes ] || grep -q "$approved_status" SPEC.md 2>/dev/null || [ -f "$adopted" ] ||
   printf '%s\n' "$base_spec" | grep -q "$approved_status"; then
   evidence=none
   [ "$history" = no ] || evidence=verified

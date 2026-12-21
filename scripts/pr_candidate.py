@@ -94,9 +94,11 @@ def snapshot_roots(registered, target):
 def session_base():
     """Only the trusted controller writes the merge check's base into its session."""
     session = os.environ.get("ANCHOR_SESSION")
-    if not session or not Path(session, "base").is_file():
-        return None
-    base = Path(session, "base").read_text().strip()
+    base = os.environ.get("ANCHOR_BASE_SHA")
+    if base is None:
+        if not session or not Path(session, "base").is_file():
+            return None
+        base = Path(session, "base").read_text().strip()
     if not re.fullmatch(HASH, base):
         raise ValueError("invalid base revision: repeat the merge check and retry")
     return base
@@ -609,6 +611,15 @@ def isolated_checks(project, team, operation, worker):
             revisions = {key: copies[key] for key in ("project_commit", "code_commit")}
             run = dict(revisions, run_id=secrets.token_hex(16), operation=operation)
             request = dict(copies, **run)
+            path = os.environ.get("ANCHOR_VALIDATOR")
+            if path and operation != "readiness":
+                script = Path(path).read_text()
+                pin = os.environ["ANCHOR_VALIDATOR_PIN"]
+                base = session_base()
+                if not base or not re.fullmatch(HASH, pin) or not script:
+                    raise ValueError("missing protected base or evidence validator")
+                request.update(validator=script, evidence=dict(base=base, pin=pin,
+                               digest=hashlib.sha256(script.encode()).hexdigest()))
             process = subprocess.run(
                 [worker], cwd=root, input=json.dumps(request).encode(), stdout=subprocess.PIPE,
                 env={"PATH": os.defpath, "HOME": directory, "TMPDIR": directory})
@@ -629,6 +640,17 @@ def isolated_checks(project, team, operation, worker):
                 clean(copy)
                 if head(copy) != revisions[key + "_commit"] or head(repo) != revisions[key + "_commit"]:
                     raise ValueError("candidate moved during checks")
+            if "evidence" in request:
+                notices = result.get("notices")
+                if (result.get("receipt") != request["evidence"] or not isinstance(notices, list)
+                        or not all(isinstance(line, str) for line in notices)):
+                    raise ValueError("missing or stale independent evidence")
+                output = os.environ.get("ANCHOR_NOTICES")
+                if output:
+                    with open(output, "x") as dest:
+                        json.dump(notices, dest)
+                else:
+                    print(json.dumps(dict(workflow_evidence=notices)), file=sys.stderr)
             return revisions
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise ValueError(f"{error}. {retry}") from error
@@ -638,7 +660,7 @@ PIN_PROTOCOL = 1
 EVIDENCE_PROTOCOL = 1
 GIT_POLICY_PROTOCOL = 1
 WORKFLOW_FILES = (
-    "scripts/pr_candidate.py", "scripts/merge_check.py", "docs/workflow.md",
+    "scripts/pr_candidate.py", "scripts/check-starter.sh", "scripts/merge_check.py", "docs/workflow.md",
     ".claude/skills/anchor/actions/pr.md", ".claude/skills/anchor/actions/review.md",
     ".claude/skills/anchor/diagrams.md", ".claude/skills/spec-review/SKILL.md",
 )
@@ -666,6 +688,12 @@ def pinned(project, team, args):
         if resolved != pin:
             raise ValueError("pin must be the full commit ID")
         paths = WORKFLOW_FILES if args.action == "prepare" else WORKFLOW_FILES[:1]
+        independent = (args.command == "protected" and (args.action == "verify" or
+                       args.action == "isolated-checks" and args.argument != "readiness"))
+        if independent:
+            if not args.base_sha or not re.fullmatch(HASH, args.base_sha):
+                raise ValueError("missing protected base, repeat the merge check")
+            paths += ("scripts/check-starter.sh",)
         files = {}
         for path in paths:
             entry = git(source, "ls-tree", pin, "--", path)
@@ -713,7 +741,19 @@ def pinned(project, team, args):
             command[:0] = ["--host-git", GIT]
             if args.registered_roots:
                 command[:0] = ["--registered-roots", *args.registered_roots]
-        result = subprocess.run([sys.executable, "-I", "-S", verifier, *command], cwd=project)
+        env = dict(os.environ)
+        if args.command == "protected" and args.base_sha:
+            env["ANCHOR_BASE_SHA"] = args.base_sha
+        if independent:
+            if args.notices:
+                output = args.notices
+                if not output.is_absolute() or not outside(output) or output.exists():
+                    raise ValueError("choose a fresh private evidence output outside the candidate")
+                env["ANCHOR_NOTICES"] = str(output)
+            checker = verifier.with_name("check-starter.sh")
+            checker.write_bytes(files["scripts/check-starter.sh"])
+            env.update(ANCHOR_VALIDATOR=str(checker), ANCHOR_VALIDATOR_PIN=pin)
+        result = subprocess.run([sys.executable, "-I", "-S", verifier, *command], cwd=project, env=env)
         if result.returncode:
             raise ValueError("pinned command failed: correct the reported problem and retry")
 
@@ -797,6 +837,8 @@ def main():
     trusted.add_argument("--identity")
     trusted.add_argument("--evidence", type=Path)
     trusted.add_argument("--pin")
+    trusted.add_argument("--base-sha")
+    trusted.add_argument("--notices", type=Path)
     trusted.add_argument("--worker", type=Path)
     trusted.add_argument("action", choices=("prepare", "sources", "snapshot", "next-round", "verify", "isolated-checks"))
     trusted.add_argument("argument")

@@ -340,6 +340,8 @@ status use the installed actions from the same approved release. The
 application keeps the controller running, reading one JSON object per
 line. An event has `event`, `nonce` and `details`. Return one JSON line
 with the identical `nonce` and a `result` only from the requested source.
+The controller supplies `workflow_evidence` in the dispatch request.
+Pass these notices to the reviewer as data for the reported revisions.
 Use a private pipe, never a candidate file or a worker log. The last
 object has no event and is the result. On a failed command show the
 refusal and retry the same action after restoring the prerequisite.
@@ -540,6 +542,12 @@ Define this function in the trusted host session. Supply
 the same values to each new shell.
 
     pinned() {
+      case "$1" in
+        snapshot) set -- --base-sha "$base_sha" "$@" ;;
+        verify|isolated-checks)
+          notices_dir=$(mktemp -d "$private/notices.XXXXXXXX") || return 1
+          set -- --base-sha "$base_sha" --notices "$notices_dir/result" "$@" ;;
+      esac
       if ! test . -ef "$project_root"; then
         set -- --snapshot-directory "$private/candidate" "$@"
       fi
@@ -548,6 +556,14 @@ the same values to each new shell.
         --evidence "$evidence" --registered-roots "$project_root" "$code_root" "$@"
     }
     pinned prepare "$private/workflow"
+
+Set `base_sha` only from the trusted merge check for this operation. Keep
+it through the nested snapshot. Repeat the merge check on retry. Stop on
+a missing base, a missing checker at the approved pin or a worker that
+cannot run the independent evidence check in docs/permissions.md.
+After successful review checks read the JSON lines array in
+`$notices_dir/result`. Pass these notices to the reviewer as private data.
+Ignore worker logs for this decision. A missing result stops review.
 
 The shell function uses the protected command. The older CLI command
 `pinned` and direct calls are diagnostics only. For example,

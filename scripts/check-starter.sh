@@ -594,12 +594,95 @@ EOF
   fi
 fi
 
+# 10. Workflow evidence in Git history. An active project has an approved
+# SPEC.md or is a companion. The unconfigured template gets only the
+# structural checks above. A copy without Git history is never verified.
+# refuse WHAT WHY CORRECTION NEXT
+refuse() {
+  fail "$1"
+  printf '  Why: %s\n  Correct: %s\n  Next: %s\n' "$2" "$3" "$4"
+}
+# Prints the value of the Approval line in a file's header.
+approval() {
+  [ -f "$1" ] || return 0
+  awk '/^##[[:space:]]/ { exit }
+       /^Approval:/ { sub(/^Approval:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1"
+}
+evidence=
+if grep -q '^Status:[[:space:]]*approved[[:space:]]*$' SPEC.md 2>/dev/null || [ -f "$adopted" ]; then
+  evidence=none
+  if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] &&
+    git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    evidence=verified
+  fi
+fi
+if [ "$evidence" = verified ]; then
+  # Older work was approved before this rule arrived on the first-parent line.
+  # shortcut: a checker that was copied with no commit has no cutoff, so all work counts as new.
+  cutoff=$(git log --first-parent -m --format=%H -S'Workflow evidence NOT VERIFIED' \
+    -- scripts/check-starter.sh 2>/dev/null | tail -n 1)
+  before=
+  [ -z "$cutoff" ] || before=$(git rev-parse -q --verify "$cutoff^" 2>/dev/null)
+  older=0
+  why='A behavior change needs a scope that a human approved. A status field alone does not prove that decision.'
+  for dir in specs/*; do
+    [ -d "$dir" ] && [ "$dir" != specs/_template ] || continue
+    spec=$dir/spec.md
+    [ "$(status "$spec")" = approved ] || continue
+    if [ -n "$before" ] && git diff --quiet "$before" -- "$spec" 2>/dev/null &&
+      git show "$before:$spec" 2>/dev/null | grep -q '^Status:[[:space:]]*approved[[:space:]]*$'; then
+      older=$((older + 1))
+      continue
+    fi
+    next="Spec drafting, planning and test creation stay possible. Run /anchor spec-feature $dir, then run scripts/check-starter.sh again."
+    for f in "$dir/plan.md" "$dir/tasks.md"; do
+      if [ "$(status "$f")" = approved ] && [ "$(approval "$f")" = pending ]; then
+        refuse "scope approval: $f has Status: approved with Approval: pending" "$why" \
+          "Record who approved $f on its Approval line, or set its Status to draft." "$next"
+      fi
+    done
+    value=$(approval "$spec")
+    case $value in
+      user)
+        commit=$(git log -1 --format=%H --grep='^Approval: user$' -- "$spec" 2>/dev/null)
+        if [ -z "$commit" ]; then
+          refuse "scope approval: $spec has no approval commit" "$why" \
+            "Ask the developer to approve the spec. Commit $spec with the line \"Approval: user\" in the commit message." "$next"
+        elif ! git diff --quiet "$commit" -- "$spec"; then
+          refuse "scope approval: $spec differs from its approval commit $commit" \
+            "A change to approved requirements needs a new approval." \
+            "Restore the approved text, or ask the developer to approve the changed spec in a new commit with the line \"Approval: user\"." "$next"
+        fi ;;
+      '')
+        refuse "scope approval: $spec is approved but has no Approval line" "$why" \
+          "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
+      rule*)
+        refuse "scope approval: $spec is approved only by a rule ($value)" \
+          "Claude cannot approve its own requirements through a risk rule. $why" \
+          "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
+      *)
+        refuse "scope approval: $spec has Status: approved with Approval: $value" "$why" \
+          "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
+    esac
+  done
+  if [ "$older" -gt 0 ]; then
+    echo "NOTICE older work: $older feature(s) approved before this check keep their approval. Their evidence was not checked."
+  fi
+fi
+if [ -n "$evidence" ]; then
+  echo "This check reads the recorded approval. It cannot authenticate the human decision."
+fi
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"
   # Only explicitly marked failures permit independent diagnostic commands.
   if [ "$portable" = yes ] && [ "$diagnostics" -eq "$failures" ]; then exit 3; fi
   exit 1
 fi
+case $evidence in
+  verified) echo "Workflow evidence verified" ;;
+  none) echo "Structure valid. Workflow evidence NOT VERIFIED: no Git history" ;;
+esac
 if [ "$portable" = yes ]; then
   echo "Portable workflow validation passed"
 else

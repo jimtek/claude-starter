@@ -103,6 +103,17 @@ Never overwrite the previous policy or silently reset the runtime.
    baseline advances in that same commit. Then run “Saved usage files”. Report
    the commit, checks and the project's next PR step. Publication is a
    separate approval.
+For a standalone upgrade keep the approved preview in the trusted host
+across verification and retry. For protected checks supply the original
+`source`, `baseline`, `target`, `start` and `tree` in
+`ANCHOR_UPGRADE_PREVIEW` as described in docs/workflow.md. The host
+matches the exact starting parent and resulting tree. The worker receives
+only the matched commit ID. A changed hook invalidates the exemption even
+when the baseline marker and project checks still pass. If the original
+decision cannot be verified, use ordinary task coverage or rebuild the
+preview and ask again. Keep the installed approval setting and custom
+runner. Never supply a companion preview for a team change.
+
 8. On retry, compare the committed baseline, branch tip, approved target
    and active installation before repeating any change. Verify the mode
    and runtime. Reconcile a partial activation against the approved preview.

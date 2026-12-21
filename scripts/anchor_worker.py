@@ -81,6 +81,8 @@ def run_container(runtime, tree, directory, checks, *, capture=False):
         output = None
         mapping = runtime.get("test_paths")
         options = ["-e", "ANCHOR_TEAM_TEST_PATHS=" + "\n".join(mapping)] if mapping else []
+        if runtime.get("approved_upgrade"):
+            options.extend(["-e", "ANCHOR_UPGRADE_COMMIT=" + runtime["approved_upgrade"]])
         for check in checks:
             output = run("--user=65534:65534", "-v", name + ":/work:ro", "-v", scratch + ":/tmp",
                 "-w", "/work/tree/" + directory, "-e", "HOME=/tmp",
@@ -130,7 +132,7 @@ def suite(q, session, runtime):
             raise ValueError("invalid protected evidence inputs")
         # This invocation has its own scratch volume. Only the checker runs
         # here. Candidate setup and commands receive neither code nor output.
-        runtime = dict(runtime, test_paths=binding.get("test_paths"))
+        runtime = dict(runtime, test_paths=binding.get("test_paths"), approved_upgrade=binding.get("upgrade"))
         command = ["/bin/sh", "-c", validator, "checker", "--protected-evidence",
                    binding["base"], os.path.relpath(copies[1], copies[0])]
         try:

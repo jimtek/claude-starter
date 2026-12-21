@@ -645,14 +645,52 @@ starter_path() {
     README.md | CLAUDE.md | SPEC.md | REVIEW.md | .gitignore | tests/README.md | \
     docs/workflow.md | docs/permissions.md | docs/lessons-learned.md | docs/handoff.md | \
     docs/interviews.md | docs/decisions/0000-template.md | .claude/settings.json | \
-    .claude/skills/* | .agents/skills/* | .anchor/* | .githooks/* | .github/* | \
-    specs/_template/* | scripts/run-checks.sh | scripts/check-starter.sh | \
-    scripts/check-risk.sh | scripts/test-check-starter.sh | scripts/anchor_*.py | \
+    .claude/skills/anchor/SKILL.md | .claude/skills/anchor/adopted-repo.md | \
+    .claude/skills/anchor/diagrams.md | .claude/skills/anchor/help.md | \
+    .claude/skills/spec-review/SKILL.md | .agents/skills/anchor | .agents/skills/spec-review | \
+    .anchor/risk-policy.json | .anchor/starter.json | .githooks/pre-commit | \
+    .github/controller_groups.py | .github/pull_request_template.md | .github/test_starter_ci.py | \
+    .github/workflows/starter-checks.yml | specs/_template/spec.md | specs/_template/plan.md | \
+    specs/_template/tasks.md | scripts/run-checks.sh | scripts/check-starter.sh | \
+    scripts/check-risk.sh | scripts/test-check-starter.sh | scripts/anchor_git.py | \
+    scripts/anchor_local.py | scripts/anchor_parallel.py | scripts/anchor_worker.py | \
     scripts/pr_candidate.py | scripts/merge_check.py | scripts/test_anchor_local.py | \
     scripts/test_parallel.py | scripts/test_pr_candidate.py | scripts/test_risk.py | \
     scripts/test_merge_check.py) return 0 ;;
+    .claude/skills/anchor/actions/*)
+      case ${1#.claude/skills/anchor/actions/} in
+        adopt.md | brief.md | build.md | chart.md | diagnose.md | explain.md | feedback.md | \
+        handoff.md | log.md | parallel.md | pr.md | release.md | retro.md | review.md | \
+        security.md | setup.md | test.md | upgrade.md) return 0 ;;
+      esac ;;
+
   esac
   return 1
+}
+# Local checks classify a genuine baseline change. Protected checks also
+# require the single commit matched by the independent verifier.
+upgrade_change() {
+  [ "$protected" = no ] || [ "$1" = "${ANCHOR_UPGRADE_COMMIT-}" ] || return 1
+  [ "$paths" != .anchor/starter.json ] || return 1
+  printf '%s\n' "$paths" | grep -Fxq .anchor/starter.json || return 1
+  python3 -I - "$1" <<'PY'
+import json, subprocess, sys
+def baseline(commit):
+    path = ".anchor/starter.json"
+    entry = subprocess.check_output(["git", "ls-tree", commit, "--", path])
+    if not entry:
+        return None
+    if not entry.startswith(b"100644 blob "):
+        raise ValueError
+    data = json.loads(subprocess.check_output(["git", "show", commit + ":" + path]))
+    return data.get("commit", data.get("baseline"))
+try:
+    current = baseline(sys.argv[1])
+    previous = baseline(sys.argv[1] + "^")
+    sys.exit(not isinstance(current, str) or not current.strip() or current == previous)
+except (ValueError, AttributeError, subprocess.CalledProcessError):
+    sys.exit(1)
+PY
 }
 # Prints "<id> <open or done> <criteria or none> <test commit or none> <test fixes>"
 # for each task.
@@ -1549,7 +1587,7 @@ EOF
     rest=$paths
     if [ "$code" = . ]; then
       upgrade=no
-      if printf '%s\n' "$paths" | grep -Fxq .anchor/starter.json; then upgrade=yes; fi
+      if upgrade_change "$c"; then upgrade=yes; fi
       rest=$(printf '%s\n' "$paths" | while IFS= read -r p; do
         [ -n "$p" ] || continue
         # An opening parenthesis keeps each pattern valid inside the substitution.

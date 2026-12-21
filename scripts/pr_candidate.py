@@ -594,6 +594,43 @@ def verify(project, team, feature, *, worker=None, evidence=None):
     print("Verified code commit " + revisions[team])
 
 
+def approved_upgrade(project, team, revision, base):
+    """Only a trusted host can supply the original private upgrade preview."""
+    raw = os.environ.get("ANCHOR_UPGRADE_PREVIEW")
+    if project != team or not raw:
+        return None
+
+    def marker(commit):
+        path = ".anchor/starter.json"
+        if not git(project, "ls-tree", commit, "--", path).startswith(b"100644 blob "):
+            raise ValueError("missing upgrade baseline")
+        return json.loads(git(project, "show", commit + ":" + path))
+
+    try:
+        preview = json.loads(raw)
+        start = preview["start"]
+        if not all(re.fullmatch(HASH, preview[name]) for name in ("start", "tree", "target", "baseline")):
+            raise ValueError("invalid preview")
+        previous = marker(start)
+        source = preview["source"]
+        if (not isinstance(source, str) or not source or previous["source"] != source
+                or previous["commit"] != preview["baseline"] or preview["target"] == preview["baseline"]):
+            raise ValueError("baseline mismatch")
+        candidates = git(project, "rev-list", "--parents", base + ".." + revision, "--").decode()
+        matches = []
+        for row in candidates.splitlines():
+            commit, *parents = row.split()
+            if parents == [start] and git(project, "rev-parse", commit + "^{tree}").decode().strip() == preview["tree"]:
+                target = marker(commit)
+                if target["source"] == source and target["commit"] == preview["target"]:
+                    matches.append(commit)
+        if len(matches) == 1:
+            return matches[0]
+    except (ValueError, TypeError, KeyError, subprocess.CalledProcessError):
+        pass
+    raise ValueError("cannot match the approved upgrade tree to this branch, refresh the preview and retry")
+
+
 def mapped_test_paths(project, team, revision):
     """Strip only the registered prefix, before the snapshot moves."""
     if project == team or not git(project, "ls-tree", revision, "--", "CLAUDE.md"):
@@ -647,7 +684,8 @@ def isolated_checks(project, team, operation, worker):
                 if not base or not re.fullmatch(HASH, pin) or not script:
                     raise ValueError("missing protected base or evidence validator")
                 paths = mapped_test_paths(project, team, revisions["project_commit"])
-                request.update(validator=script, evidence=dict(base=base, pin=pin, test_paths=paths,
+                upgrade = approved_upgrade(project, team, revisions["project_commit"], base)
+                request.update(validator=script, evidence=dict(base=base, pin=pin, test_paths=paths, upgrade=upgrade,
                                digest=hashlib.sha256(script.encode()).hexdigest()))
             process = subprocess.run(
                 [worker], cwd=root, input=json.dumps(request).encode(), stdout=subprocess.PIPE,

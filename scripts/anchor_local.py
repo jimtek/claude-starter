@@ -318,6 +318,8 @@ def run_checks(home, project, team, operation, *, default_branch, selection=None
             if base is None:
                 base = default_check_base((home, project, team), default_branch)
             trusted_base(dict(base_sha=base))
+            if project == team and os.environ.get("ANCHOR_UPGRADE_PREVIEW"):
+                env["ANCHOR_UPGRADE_PREVIEW"] = os.environ["ANCHOR_UPGRADE_PREVIEW"]
             validator = session / "checker"
             validator.write_bytes(distribution_git(active.source, "cat-file", "blob",
                                                    active.pin + ":scripts/check-starter.sh"))
@@ -801,7 +803,8 @@ def review_context(evidence, revision, pin):
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", runtimes[0]["image"])):
         raise ValueError("require a single approved image for reuse")
     # Include command order: a reordering can change the outcome.
-    context = digest([evidence.binding, pin, runtimes, profile, list(profile["commands"])])
+    context = digest([evidence.binding, pin, runtimes, profile, list(profile["commands"]),
+                      os.environ.get("ANCHOR_UPGRADE_PREVIEW")])
     return profile, runtimes[0], context
 
 

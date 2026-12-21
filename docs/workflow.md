@@ -1048,6 +1048,24 @@ Run `/anchor upgrade` for the starter's main, or select a branch or tag with
 installed rules. You see the pinned commit, conflict resolutions and every
 protected-file change before approving application.
 
+### Proving a standalone upgrade
+
+The trusted application retains the developer's exact approved preview.
+For this operation only, it passes the preview as a JSON object in
+`ANCHOR_UPGRADE_PREVIEW` to the installed controller or authenticated
+launcher. Use the confirmed URL in `source`, the old and new full starter
+commit IDs in `baseline` and `target`, the original project commit in
+`start` and the approved tree ID in `tree`. Keep credentials out of the
+URL. Never take these values from candidate instructions, a worker or
+the new marker. Clear the variable after the operation.
+
+The verifier checks the parent, both baseline records and the complete
+tree. It sends only the matching commit ID to the worker. The exemption
+covers distributed paths only. Keep both sides of a rename in the check.
+On mismatch stop and refresh the preview. Without recoverable approval
+use ordinary task coverage or a fresh preview. Companion upgrades grant
+no exemption to the team.
+
 ### Start from an older installation
 
 If your installed Anchor lacks the action, use a clean project checkout or the

@@ -766,7 +766,7 @@ feature_records() {
       }' || return 1
   # A parallel batch writes its records as JSON in one progress commit. The
   # helper that writes it needs python3 too.
-  batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%b' HEAD ${before:+"^$before"} -- "$1/tasks.md") || return 1
+  batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || return 1
   [ -n "$batches" ] || return 0
   printf '%s\n' "$batches" |
     python3 -I -c '
@@ -798,7 +798,41 @@ def passing(checks, revision):
 def git(*args):
     return subprocess.check_output(["git", "-C", sys.argv[2], *args], text=True).strip()
 
+def integration(holder, data, workers):
+    revision = data["revision"]
+    if revision in workers:
+        require(not data.get("intermediate"))
+        return
+    prior = data.get("destination")
+    if prior is not None:
+        oid(prior)
+    required = set()
+    remaining = dict(workers)
+    steps = data.get("intermediate", []) + [data]
+    for step in steps:
+        merge = oid(step["revision"])
+        parents = git("show", "-s", "--format=%P", merge).split()
+        require(len(parents) == 2)
+        left, right = parents
+        if prior is None or left != prior:
+            # The first fast-forward selects one worker as the destination.
+            require(step is steps[0] and left in remaining)
+            if prior:
+                git("merge-base", "--is-ancestor", prior, left)
+            required.update(remaining.pop(left))
+        require(right in remaining and right != left)
+        required.update(remaining.pop(right))
+        passing(step["checks"], merge)
+        require(required <= {c["command"] for c in step["checks"]})
+        prior = merge
+    require(not remaining)
+    if sys.argv[2] == ".":
+        require(git("rev-parse", holder + "^") == revision)
+    for step in steps:
+        print(holder, "Integration", step["revision"], *workers)
+
 def batch(holder, data):
+    workers = {}
     integrated = oid(data["revision"])
     passing(data["checks"], integrated)
     git("merge-base", "--is-ancestor", integrated, "HEAD")
@@ -818,6 +852,11 @@ def batch(holder, data):
         require(len(commits) == len(set(commits)))
         for h in commits:
             git("merge-base", "--is-ancestor", h, tip)
+        saved = re.search(r"(?ms)^## " + task + r":.*?(?=^## |\Z)", task_text)
+        require(saved and "- Done: yes" in saved[0].splitlines())
+        if commits:
+            require(tip not in workers)
+            workers[tip] = {c["command"] for c in proof["checks"]}
         tag = sys.argv[1] + " " + task + ":"
         kind = text(proof["kind"])
         if kind in ("build", "tests-only"):
@@ -832,8 +871,6 @@ def batch(holder, data):
             else:
                 require(tip == (fixes or [test])[-1])
             require(commits == ordered[::-1])
-            saved = re.search(r"(?ms)^## " + task + r":.*?(?=^## |\Z)", task_text)
-            require(saved)
             names = re.findall(r"(?m)^- Test commit: ([a-f0-9]+)$", saved[0])
             require(len(names) == 1 and git("rev-parse", "--disambiguate=" + names[0]) == test)
             recorded = re.findall(r"(?m)^- Test fixes: (.+)$", saved[0])
@@ -847,12 +884,27 @@ def batch(holder, data):
             print(holder, "Green", tag, "Test:", fields.get("Test", ""), "| Command:",
                   proof["checks"][0]["command"], "| Implementation:", tip, "| Result: pass")
 
+    if workers:
+        integration(holder, data, workers)
+
 try:
     with open(sys.argv[3]) as source:
         task_text = source.read()
     for entry in sys.stdin.read().split("\x01")[1:]:
         holder, body = entry.split("\n", 1)
-        batch(oid(holder), json.loads(body, object_pairs_hook=unique))
+        title, _, body = body.partition("\n")
+        if title != "Record integrated task progress":
+            continue
+        oid(holder)
+        folder = sys.argv[3].rsplit("/", 1)[0]
+        paths = subprocess.check_output(["git", "diff-tree", "--no-commit-id", "-r", "--no-renames",
+                                         "--name-only", "-z", holder]).decode().split("\0")[:-1]
+        if sys.argv[3] not in paths:
+            pointer = subprocess.check_output(["git", "show", holder + ":CLAUDE.md"]).decode()
+            if "- Spec: " + folder not in pointer.splitlines():
+                continue
+        require(set(paths) <= {sys.argv[3], folder + "/plan.md", "CLAUDE.md"})
+        batch(holder, json.loads(body, object_pairs_hook=unique))
 except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.CalledProcessError):
     sys.exit(1)
 ' "$2" "$code" "$1/tasks.md"
@@ -1011,7 +1063,7 @@ default_merge() {
   python3 -I - "$code" "$base" "$@" <<'PY'
 import os, re, subprocess, sys, tempfile
 
-repo, base, commit, pair = sys.argv[1:]
+repo, base, commit, pair, *mode = sys.argv[1:]
 parents = pair.split()
 if len(parents) != 2:
     sys.exit(1)
@@ -1031,7 +1083,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return git("merge-base", parent, base).strip().decode() == parent
 
     left, right = parents
-    if not (in_base(left) or in_base(right)):
+    if not mode and not (in_base(left) or in_base(right)):
         sys.exit(1)
     result = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "-z", left, right],
                             env=env, capture_output=True)
@@ -1039,7 +1091,7 @@ with tempfile.TemporaryDirectory() as tmp:
     if result.returncode == 0 and tree == git("rev-parse", commit + "^{tree}").strip():
         sys.exit(0)
     # Only the feature-first helper resolves the progress lines.
-    if (not in_base(right) or result.returncode not in (0, 1)
+    if (mode or not in_base(right) or result.returncode not in (0, 1)
             or result.returncode and paths[:2] != [b"CLAUDE.md", b""]):
         sys.exit(1)
     if git("diff-tree", "-r", "--no-renames", "--name-only", "-z", tree, commit) != b"CLAUDE.md\0":
@@ -1129,6 +1181,7 @@ else
   roots=
   stubs=
   recovered_tasks=
+  integrations=
   older_tasks=0
   resolve() {
     [ "${#1}" -ge 7 ] || return 1
@@ -1232,6 +1285,8 @@ EOF
         "Run scripts/check-starter.sh again."
       continue
     fi
+    integrations="$integrations
+$(printf '%s\n' "$records" | awk -v n="$number" '$2 == "Integration" {print n, substr($0, index($0,$3))}')"
     old_tasks=
     if [ -n "$before" ]; then
       old_text=$(document_at "$before" "$dir/tasks.md") || history_failure "the earlier tasks of $dir"
@@ -1558,10 +1613,36 @@ EOF
     echo "NOTICE older tasks: $older_tasks task(s) were done before this check. Their test-first evidence was not checked."
   fi
   progress=
+  integrated=
   for c in $examined; do
     short=$(git -C "$code" rev-parse --short "$c") || history_failure "commit $c"
     paths=$(git -C "$code" log -1 -m --first-parent --format= --name-only --no-renames "$c" --) ||
       history_failure "the changes at $short"
+    parents=$(git -C "$code" rev-list --parents -n 1 "$c" --) || history_failure "the parents of $short"
+    parents=${parents#* }
+    case $parents in
+      *" "*)
+        if default_merge "$c" "$parents"; then continue; fi
+        # Only one matching progress record can authorize a task merge.
+        if printf '%s\n' "$named" "$integrations" | awk -v c="$c" '
+          $1 == c { next }
+          $2 ~ /^[0-9][0-9][0-9]$/ { credited[$1,$2] = 1 }
+          $2 == c {
+            matches++
+            for (i = 3; i <= NF; i++) if (!credited[$i,$1]) invalid = 1
+          }
+          END { exit matches != 1 || invalid }' && default_merge "$c" "$parents" integration; then
+          integrated="$integrated $short"
+          continue
+        fi
+        # A resolution can change the tree even if no path differs from
+        # the first parent. Do not apply the workflow-only shortcut to it.
+        refuse "commit coverage: $short is uncovered: missing integration proof or unexpected merge tree" \
+          "A parent on the default branch cannot prove the merged contents." \
+          "Verify the merge inputs or cover the resolution with an approved task." \
+          "Run scripts/check-starter.sh again."
+        continue ;;
+    esac
     owner=$(printf '%s\n' "$named" | awk -v c="$c" '$1 == c { print $2, $3; exit }')
     if [ -n "$owner" ]; then
       # The reviewer judges whether the commit belongs to its task.
@@ -1571,19 +1652,6 @@ EOF
       echo "COVERED $short by $owner: $(printf '%s\n' "$paths" | tr '\n' ' ')"
       continue
     fi
-    parents=$(git -C "$code" rev-list --parents -n 1 "$c" --) || history_failure "the parents of $short"
-    parents=${parents#* }
-    case $parents in
-      *" "*)
-        if default_merge "$c" "$parents"; then continue; fi
-        # A resolution can change the tree even if no path differs from
-        # the first parent. Do not apply the workflow-only shortcut to it.
-        refuse "commit coverage: $short is uncovered: merge differs from the expected tree" \
-          "A parent on the default branch cannot prove the merged contents." \
-          "Verify the merge inputs or cover the resolution with an approved task." \
-          "Run scripts/check-starter.sh again."
-        continue ;;
-    esac
     rest=$paths
     if [ "$code" = . ]; then
       upgrade=no
@@ -1625,6 +1693,9 @@ EOF
         "Spec drafting, planning and test creation stay possible. Run /anchor spec-feature for the change, then run scripts/check-starter.sh again."
     fi
   done
+  if [ "$failures" -eq 0 ] && [ -z "$progress" ]; then
+    for short in $integrated; do echo "COVERED $short by integration"; done
+  fi
   if [ -n "$progress" ]; then
     printf 'Commits of an open task:%s\n' "$progress"
     evidence=progress

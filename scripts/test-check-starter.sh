@@ -1771,6 +1771,45 @@ run_case "an extra parent cannot exempt a merge" pass \
    git reset -q --hard "$bad" && both_bases refused "commit coverage: $(short) is uncovered" &&
    git reset -q --hard "$good" && both_bases verified'
 
+section "Companion test path mapping"
+# An isolated clone has a different root from the registered team checkout.
+relocated() {
+  team_setup && full_test_path "//original/team/tests/**" && planned_feature &&
+    git -C ../team update-ref refs/anchor/base HEAD &&
+    ANCHOR_TEAM_TEST_PATHS="tests/**" && export ANCHOR_TEAM_TEST_PATHS
+}
+restore_team_paths() {
+  unset ANCHOR_TEAM_TEST_PATHS
+  full_test_path "/$(git -C ../team rev-parse --show-toplevel)/tests/**" && verified
+}
+run_case "relocated test paths keep valid tests and approved corrections" pass \
+  'relocated && team_red && team_green &&
+   portable_result 0 "Workflow evidence verified" && team_undo &&
+   (cd ../team && change tests/test_count.py) && fix=$(short ../team) && team_green &&
+   portable_result 1 "unlisted change to a test path" &&
+   echo "- Test fixes: $fix correction" >> "$ft" && commit_all "Approve the correction" &&
+   portable_result 0 "Workflow evidence verified" && restore_team_paths'
+run_case "relocation rejects combined commits and missing mappings" pass \
+  'relocated && echo extra > ../team/app && team_red && team_green &&
+   portable_result 1 "combined commit" &&
+   git -C ../team reset -q --hard HEAD~2 && git reset -q --hard HEAD~2 && team_red && team_green &&
+   unset ANCHOR_TEAM_TEST_PATHS && portable_result 1 "test path mapping" &&
+   export ANCHOR_TEAM_TEST_PATHS="tests/**" && portable_result 0 "Workflow evidence verified" && restore_team_paths'
+for kind in documentation refactoring; do
+  run_case "relocated tests cannot be claimed as $kind" pass \
+    'relocated && (cd ../team && change tests/example) &&
+     old=$(git -C ../team rev-parse HEAD~1) && tip=$(git -C ../team rev-parse HEAD) &&
+     case $kind in
+       documentation) proof "$doc_proof | Commits: $tip" ;;
+       refactoring) proof "$(refactor_proof "$old" "$tip")" ;;
+     esac && portable_result 1 "changes a test path" &&
+     team_undo && (cd ../team && change guide.md) && tip=$(git -C ../team rev-parse HEAD) &&
+     case $kind in
+       documentation) proof "$doc_proof | Commits: $tip" ;;
+       refactoring) proof "$(refactor_proof "$old" "$tip")" ;;
+     esac && portable_result 0 "Workflow evidence verified" && restore_team_paths'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

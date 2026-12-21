@@ -3007,6 +3007,39 @@ exec "{real}" "$@"
             git(repo, "branch", "trunk", expected)
             self.assertEqual(local.merge_status(args, "trunk", None, check_only=True)["base_sha"], expected)
 
+    def test_relocated_companion_preserves_test_paths(self):
+        from test_pr_candidate import git, commit
+        import json
+        seen = self.root / "seen"
+        worker = f"""import json
+q = json.load(sys.stdin)
+with open({str(seen)!r}, "w") as target:
+    json.dump(q["evidence"].get("test_paths"), target)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+"""
+        for args, _ in self.git_fixture(worker):
+            home, project, team = args
+            if project == team:
+                continue
+            (project / "docs").mkdir()
+            (project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            base = git(team, "rev-parse", "HEAD")
+            for path in (f"/{team}-old/tests/**", f"/{team}/../other/**", "//unknown/root/tests/**"):
+                rules = project / "CLAUDE.md"
+                rules.write_text(f"- Test paths: {path}\n")
+                commit(project)
+                with self.assertRaisesRegex(ValueError, "test path"):
+                    local.run_checks(*args, "review", default_branch="main", base=base)
+                self.assertFalse(seen.exists())
+                rules.write_text(f"- Test paths: \x60/{team}/tests/**\x60, \x60/{team}/scripts/test_*.py\x60\n")
+                head = commit(project)
+                local.run_checks(*args, "verify", default_branch="main", base=base)
+                self.assertEqual(json.loads(seen.read_text()), ["tests/**", "scripts/test_*.py"])
+                self.assertEqual(git(project, "rev-parse", "HEAD"), head)
+                self.assertEqual(git(team, "rev-parse", "HEAD"), base)
+                self.assertEqual(git(team, "status", "--porcelain"), "")
+                seen.unlink()
+
     def test_installed_evidence_check_precedes_project_commands(self):
         import anchor_worker as worker
         import pr_candidate as verifier

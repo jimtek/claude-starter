@@ -513,8 +513,16 @@ class RunningFixture(BatchFixture):
                                     task, "host-" + task)
         return record
 
+    import threading
+    red_lock = threading.Lock()
+
     def save_red(self, record, task):
         """A companion worker saves its failing result after its test commit."""
+        # Race tests prepare two proofs at once with one shared record.
+        with self.red_lock:
+            self._save_red(record, task)
+
+    def _save_red(self, record, task):
         from anchor_parallel import save_red
         state = record["state"]
         worker = state["workers"][task]

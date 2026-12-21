@@ -1527,6 +1527,165 @@ run_case "new task in an older feature" pass \
 Proof 999 T2: verification-only | Command: scripts/run-checks.sh | Revision: $(git rev-parse HEAD~1) | Result: pass" &&
    verified'
 
+section "Eligible task coverage"
+# Exercise the same committed inputs with the tracking ref and the protected ref.
+both_bases() {
+  "$@" && git -C "$code_repo" update-ref refs/anchor/base refs/remotes/origin/main &&
+    "$@" && git -C "$code_repo" update-ref -d refs/anchor/base
+}
+covered() {
+  verified "COVERED $1 by 999 T1: " &&
+    grep -F "COVERED $1 by 999 T1: " "$tmp/check.out" | grep -Fq "$2"
+}
+uncovered() {
+  refused "commit coverage: $1 is uncovered: $2" &&
+    ! grep -Fq "COVERED $1 " "$tmp/check.out"
+}
+# Select a separate approved feature. Only the other folder claims the change.
+claimed_change() {
+  if [ "$layout" = companion ]; then
+    team_setup && code_repo=../team
+  else
+    project && code_repo=.
+  fi || return 1
+  planned_feature && cp -R specs/999-fixture specs/998-selected &&
+    edit CLAUDE.md "s|^- Spec: .*|- Spec: specs/998-selected|" &&
+    edit specs/998-selected/tasks.md "s/^- Done: no/- Done: yes/" &&
+    commit_all "$approved
+
+Proof 998 T1: verification-only | Command: check | Revision: $(git -C "$code_repo" rev-parse HEAD) | Result: pass" || return 1
+  if [ "$layout" = companion ]; then
+    team_red && team_green && app=count.py
+  else
+    red && green && app=src/count.py
+  fi && tip=$(short "$code_repo")
+}
+scope_claim() {
+  claimed_change || return 1
+  for part in spec plan tasks; do
+    case $part in
+      spec) edit "$fp" "s/^Status: approved/Status: draft/" || return 1 ;;
+    esac
+    edit "$ft" "s/^Status: approved/Status: draft/" &&
+      file=specs/999-fixture/$part.md &&
+      edit "$file" "s/^Status: approved/Status: draft/" &&
+      commit_all "Return the feature to draft" && both_bases uncovered "$tip" "$app" &&
+      git rm -q "$file" && git commit -qm "Remove the draft" &&
+      both_bases uncovered "$tip" "$app" && git reset -q --hard HEAD~2 &&
+      both_bases covered "$tip" "$app" || return 1
+  done
+  mkdir specs/997-draft && echo "Status: draft" > specs/997-draft/spec.md &&
+    commit_all "Start an unrelated draft" && both_bases covered "$tip" "$app"
+}
+for layout in standalone companion; do
+  run_case "a draft or missing document cannot authorize a $layout change" pass 'scope_claim'
+  run_case "a $layout record needs an unambiguous feature and task" pass \
+    'claimed_change && cp -R specs/999-fixture specs/999-other &&
+     commit_all "$approved" && both_bases refused "task identity: duplicate feature 999" &&
+     git reset -q --hard HEAD~1 && both_bases covered "$tip" "$app" &&
+     printf "\n## T1: Duplicate\n- Done: no\n" >> "$ft" && commit_all "Duplicate the task" &&
+     both_bases refused "task identity: duplicate task 999 T1" &&
+     git reset -q --hard HEAD~1 && both_bases covered "$tip" "$app"'
+done
+code_repo=.
+run_case "the failing test must name a criterion of its own task" pass \
+  'project && planned_feature && red && green && tip=$(short) &&
+   first_task "- Criteria: AC2" && printf "\n## T2: Other\n- Criteria: AC1\n- Done: no\n" >> "$ft" &&
+   commit_all "Move the criterion" &&
+   both_bases refused "$tf names a criterion outside its task" &&
+   ! grep -Fq "COVERED $tip " "$tmp/check.out" &&
+   git reset -q --hard HEAD~1 && both_bases covered "$tip" src/count.py'
+
+run_case "a later quote cannot transfer coverage to a different commit" pass \
+  'project && planned_feature && red && green && original=$(short) &&
+   echo extra > extra.py && commit_all "Quote the passing result
+
+$green_line" && both_bases uncovered "$(short)" extra.py &&
+   git reset -q --hard HEAD~1 && both_bases covered "$original" src/count.py'
+
+run_case "only the current companion record supplies the implementation" pass \
+  'team_setup && code_repo=../team && planned_feature && team_red &&
+   (cd ../team && change extra.py) && other=$(short ../team) &&
+   git commit -q --allow-empty -m "Earlier result
+
+$green_line | Implementation: $(git -C ../team rev-parse HEAD)" && team_green &&
+   both_bases uncovered "$other" extra.py &&
+   git reset -q --hard HEAD~2 && git -C ../team reset -q --hard HEAD~2 && team_green &&
+   both_bases verified "COVERED $(short ../team) by 999 T1: count.py"'
+
+run_case "a test correction cannot include application code" pass \
+  'project && planned_feature && echo stub > stub.py && commit_all "Add a stub" &&
+   stub=$(short) && red_line="$red_line | Stub: $(git rev-parse HEAD)" && red &&
+   change src/extra.py && extra=$(short) && echo "- Test fixes: $extra correction" >> "$ft" && green &&
+   both_bases uncovered "$extra" src/extra.py &&
+   git reset -q --hard HEAD~2 && change tests/test_count.py && correction=$(short) &&
+   echo "- Test fixes: $correction correction" >> "$ft" && green &&
+   both_bases verified "COVERED $stub by 999 T1: stub.py" "COVERED $correction by 999 T1: tests/test_count.py"'
+
+run_case "a verification record cannot claim implementation work" pass \
+  'project && kind_feature AC1 && change extra.py && extra=$(short) &&
+   proof "$(ver_proof) | Implementation: $(git rev-parse HEAD)" &&
+   both_bases uncovered "$extra" extra.py && git reset -q --hard HEAD~2 &&
+   proof "$(ver_proof)" && both_bases verified'
+
+run_case "a rejected exception gives no coverage to its holder" pass \
+  'project && kind_feature AC1 && echo guide > docs/guide.md && proof "$doc_proof" Verified &&
+   both_bases uncovered "$(short)" docs/guide.md && reproof "$doc_proof" &&
+   both_bases verified "COVERED $(short) by 999 T1: docs/guide.md"'
+
+run_case "historical tasks cannot authorize later records or test fixes" pass \
+  'older_done && echo extra > extra.py && commit_all "Use an older task
+
+$green_line" && both_bases uncovered "$(short)" extra.py &&
+   git reset -q --hard HEAD~1 && change tests/new.py && new=$(short) &&
+   echo "- Test fixes: $new correction" >> "$ft" && commit_all "Claim the correction" &&
+   both_bases uncovered "$new" tests/new.py &&
+   git reset -q --hard HEAD~2 && both_bases verified "NOTICE older tasks: 1 task" &&
+   printf "\n## T2: New\n- Criteria: AC1\n- Done: no\n" >> "$ft" &&
+   commit_all "Plan the new task" && red_line=$(echo "$red_line" | sed "s/ T1:/ T2:/") &&
+   green_line=$(echo "$green_line" | sed "s/ T1:/ T2:/") && red &&
+   echo new > new.py && edit "$ft" "s/^- Done: no/- Done: yes/" && commit_all "Implement the new task
+
+$green_line" && both_bases verified "NOTICE older tasks: 1 task" "COVERED $(short) by 999 T2: new.py"'
+
+run_case "a historical companion task cannot claim a new team commit" pass \
+  'older_done && companion && identity ../team && code_repo=../team &&
+   (cd ../team && change app) && base_here ../team && commit_all "Set up the companion" &&
+   (cd ../team && change extra.py) && git commit -q --allow-empty -m "Record the result
+
+$green_line | Implementation: $(git -C ../team rev-parse HEAD)" &&
+   both_bases uncovered "$(short ../team)" extra.py &&
+   team_undo && both_bases verified "NOTICE older tasks: 1 task"'
+
+run_case "an ineligible open task cannot excuse work in progress" pass \
+  'project && planned_feature && red && change src/count.py && tip=$(short) &&
+   edit "$ft" "s/^Status: approved/Status: draft/" && commit_all "Withdraw the task list" &&
+   both_bases uncovered "$tip" src/count.py && git reset -q --hard HEAD~1 &&
+   in_progress "$tip: in progress, not verified" &&
+   git update-ref refs/anchor/base refs/remotes/origin/main &&
+   refused "commit coverage: $tip is in progress" &&
+   git reset -q --hard HEAD~1 && green && covered "$(short)" src/count.py'
+
+# A failed Git read is different from an empty result.
+break_history_read() {
+  real_git=$(command -v git) && export real_git && mkdir bin &&
+    cat > bin/git <<'EOF'
+#!/bin/sh
+case " $* " in
+  *" $broken "*) echo "$broken" > "$observed"; exit 1 ;;
+esac
+exec "$real_git" "$@"
+EOF
+  chmod +x bin/git && PATH="$PWD/bin:$PATH" && observed="$tmp/observed" && export PATH observed broken
+}
+run_case "incomplete history never produces a verified result" pass \
+  'project && planned_feature && red && green && tip=$(short) && break_history_read &&
+   for broken in "rev-list" "log -E" "log -1 -m"; do
+     : > "$observed" && both_bases refused "workflow evidence: cannot read" &&
+       grep -Fxq "$broken" "$observed" && ! grep -q "Workflow evidence verified" "$tmp/check.out" &&
+       broken=disabled && both_bases covered "$tip" src/count.py || exit 1
+   done'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

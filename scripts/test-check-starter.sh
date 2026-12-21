@@ -1030,7 +1030,8 @@ $red_line"
 }
 # green: commits the implementation with its Green line and closes the task.
 green() {
-  test_commit=$(git rev-parse HEAD) && mkdir -p src && echo count >> src/count.py &&
+  test_commit=$(git log -1 --format=%H --grep="^Red 999 T1:") && mkdir -p src &&
+    echo count >> src/count.py &&
     edit "$ft" "s/^- Test commit: none/- Test commit: $test_commit/
 s/^- Done: no/- Done: yes/" &&
     commit_all "Count the words

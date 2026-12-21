@@ -1686,6 +1686,58 @@ run_case "incomplete history never produces a verified result" pass \
        broken=disabled && both_bases covered "$tip" src/count.py || exit 1
    done'
 
+section "Exact evidence records"
+for ref in HEAD HEAD~0; do
+  run_case "a proof cannot follow $ref" pass \
+    'project && kind_feature AC1 && rev=$(short) &&
+     proof "verification-only | Command: check | Revision: $ref | Result: pass" &&
+     refused "$ep verification-only" && reproof "verification-only | Command: check | Revision: $rev | Result: pass" &&
+     change docs/handoff.md && verified'
+done
+for extra in "Batch: yes" "Observed: another" "Implementation: HEAD"; do
+  run_case "a direct failure rejects $extra" pass \
+    'project && planned_feature && original=$red_line && red_line="$original | $extra" &&
+     red && green && refused "workflow evidence: cannot read" &&
+     git reset -q --hard HEAD~2 && red_line=$original && red && green && verified'
+done
+run_case "a walkthrough cannot use a batch flag to backdate its failure" pass \
+  'project && planned_feature && first_task "- Done: yes" &&
+   walk="Test: walkthrough plan.md T1 | Command: fresh session" &&
+   git add -A && git commit -qm "Both results
+
+Red 999 T1: Criterion: AC1 | $walk | Revision: working tree | Expected: missing | Observed: missing | Batch: yes
+Green 999 T1: $walk | Result: pass" && refused "workflow evidence: cannot read" &&
+   git reset -q --hard HEAD~1 && red && green && verified'
+bad_batch() {
+  python3 -I - "$1" "$2" <<'PY'
+import json, sys
+key, message = sys.argv[1:]
+title, body = message.split("\n\n")
+data = json.loads(body)
+item = data["tasks"]["T1"]
+p = item["proof"]
+if key == "task": p["task"] = "T2"
+if key == "test": p["test"] = p["revision"]
+if key == "fixes": p["fixes"] = [p["test"]]
+if key == "commits": item["commits"].pop()
+if key == "checks": p["checks"] = []
+if key == "count": p["checks"][0]["count"] = 0
+if key == "revision": p["checks"][0]["revision"] = p["test"]
+if key == "fields": p["evidence"]["Observed"] = "failure | Batch: yes"
+print(title + "\n\n" + json.dumps(data, sort_keys=True))
+PY
+}
+run_case "a batch binds the task, commits, fixes and passing checks" pass \
+  'team_setup && planned_feature && (cd ../team && plain_test) &&
+   first_task "- Test commit: $(git -C ../team rev-parse HEAD)" &&
+   (cd ../team && change count.py) && first_task "- Done: yes" &&
+   message=$(batch_message evidence) && commit_all "$message" &&
+   for edit_json in task test fixes commits checks count revision fields; do
+     changed=$(bad_batch "$edit_json" "$message") && git commit -q --amend -m "$changed" &&
+       refused "workflow evidence: cannot read" && ! grep -q "^COVERED " "$tmp/check.out" &&
+       git commit -q --amend -m "$message" && verified || exit 1
+   done'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

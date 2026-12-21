@@ -4521,6 +4521,18 @@ class RedEvidenceTests(IntegrationFixture):
                     sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
                     checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
 
+    def test_progress_keeps_evidence_values_separate_from_control_fields(self):
+        from anchor_parallel import save_red
+        r, root = self.worker(True)
+        test = self.commit(root, "test_T3", "test", "Test")
+        for field in (dict(Batch="yes"), dict(Commits=test), dict(Implementation=test),
+                      dict(Observed="failed | Result: pass")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                save_red(self.store, r, "T3", "host-T3", test, dict(self.RED, **field))
+            self.assertEqual(self.store.read(), r)
+        saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+        self.assertEqual(saved["state"]["workers"]["T3"]["red"]["fields"], self.RED)
+
     def test_red_is_saved_after_the_test_commit(self):
         from anchor_parallel import save_red
         for companion in (False, True):

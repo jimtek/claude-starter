@@ -340,6 +340,8 @@ class BatchFixture(unittest.TestCase):
         self.store = Recovery(self.home, self.repo, self.repo)
         self.binding = dict(feature=self.feature, target="feat/sample", mode="auto",
                             policy=head, project_commit=head, code_commit=head)
+        self.binding["required_checks"] = {
+            key: dict(test="test_" + key, command="run tests", also=[]) for key in ("T2","T3","T8","T9")}
         self.analysis = dict(available=3, owners={}, assessments={t: {} for t in ("T2","T3","T8","T9")},
                              pairs={pair: (True, "different callers") for pair in
                                     itertools.combinations(("T2", "T3", "T8"), 2)})
@@ -1102,7 +1104,8 @@ class ReassessmentTests(WorkflowFixture):
             proof = record["state"]["workers"][task]["proof"]
             tip = git(proof["cwd"], "rev-parse", "HEAD")
             self.assertEqual((Path(proof["cwd"]) / (task + ".txt")).read_text(), task)
-            checks = [dict(command="read task file", revision=tip, count=1, status=0)]
+            checks = [dict(command=command, revision=tip, count=1, status=0)
+                      for command in ("read task file", "run tests")]
             updated = dict(proof, revision=tip, checks=checks, scope="new", project_commit=revision)
             active = collect(self.store, active, task, owner, updated, approved=True)
         self.assertEqual(active["state"]["workers"]["T3"], independent)
@@ -1664,7 +1667,8 @@ class PairedWorkflowTests(IntegrationFixture):
         self.assertEqual((root / "manual").read_text(), "checked")
         self.assertEqual((root / "T8.txt").read_text(), "T8")
         proof = dict(old, revision=tip, checks=[
-            dict(command="read manual and T8.txt", count=2, revision=tip, status=0)])
+            dict(command="read manual and T8.txt", count=2, revision=tip, status=0),
+            dict(command="run tests", count=1, revision=tip, status=0)])
         record = collect(self.store, record, "T8", "returned", proof, approved=True)
         self.assertEqual(record["state"]["workers"]["T8"]["proof"]["checks"], proof["checks"])
 
@@ -4252,7 +4256,8 @@ class AssignmentIdentityTests(CheckoutStateFixture):
             with self.assertRaises(ValueError):
                 a.collect(self.store, assigned, "T8", owner, proof, approved=True)
             proof["revision"] = git(edit.parent, "rev-parse", "HEAD")
-            proof["checks"] = [dict(command="check local", revision=proof["revision"], count=1, status=0)]
+            proof["checks"] = [dict(command=command, revision=proof["revision"], count=1, status=0)
+                               for command in ("check local", "run tests")]
             ready = a.collect(self.store, assigned, "T8", owner, proof, approved=True)
             self.assertFalse(ready["state"]["workers"]["T8"]["recheck"])
 
@@ -4532,6 +4537,8 @@ class MergeProgressTests(WorkflowFixture):
         context.start()
         self.addCleanup(context.stop)
         ids = ["T2", "T3", "T8"][:count]
+        self.binding["required_checks"] = {key: dict(test="test_item_"+str(i), command="test_item_"+str(i),
+                                                      also=[]) for i,key in enumerate(ids)}
         record = self.reserve(ids)
         for index, task in enumerate(ids):
             owner = "host-" + task
@@ -4611,6 +4618,22 @@ class MergeProgressTests(WorkflowFixture):
     def test_three_automatic_workers_check_both_merges(self):
         self.exercise(True, "auto", 3)
 
+    def test_each_merge_requires_the_approved_commands(self):
+        import anchor_parallel as a
+        record, ids = self.prepare(True, "auto", 3)
+        def check(project, code, revision, tasks):
+            commands = ["test_item_" + str(i) for i in range(len(tasks))]
+            if len(tasks) == 2:
+                commands.pop()
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command=c, revision=revision, count=1, status=0) for c in commands])
+        with self.assertRaisesRegex(ValueError, "required"):
+            a.combine(record, self.repo, self.team, self.root / "missing", ids,
+                      check, approved=set(ids), requires={}, integrated=())
+        self.assertEqual(self.restart(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        self.assertEqual(a.choose(record, automatic=True, approved=set(ids))["selected"], ids)
+
     def test_integration_keeps_approved_test_paths(self):
         import os, anchor_parallel as a
         from unittest.mock import patch
@@ -4634,7 +4657,7 @@ class MergeProgressTests(WorkflowFixture):
 
 class RedEvidenceTests(IntegrationFixture):
     """A companion worker saves its failing result before any implementation commit."""
-    RED = dict(Criterion="AC1", Test="test_T3", Command="python3 -m unittest", Revision="working tree",
+    RED = dict(Criterion="AC1", Test="test_T3", Command="run tests", Revision="working tree",
                Expected="the check is missing", Observed="1 failure")
     DOC = dict(Location="README.md", Old="missing", Correction="add the guide", Verified="read in context",
                Diff="no behavior change", Checks="none available")
@@ -4658,6 +4681,23 @@ class RedEvidenceTests(IntegrationFixture):
         return dict(task=task, cwd=str(root), revision=head, test=test, kind=kind,
                     sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
                     checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
+
+    def test_collection_requires_the_red_test_result(self):
+        import anchor_parallel as a
+        self.binding["required_checks"]["T3"]["also"] = ["lint", "caller"]
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
+        self.commit(root, "T3.txt", "T3", "Implement")
+        proof = self.result(root, "T3", first)
+        for commands in (["lint"], ["other test", "lint", "caller"], ["run tests", "lint"]):
+            checks = [dict(proof["checks"][0], command=command) for command in commands]
+            with self.assertRaisesRegex(ValueError, "required"):
+                a.collect(self.store, record, "T3", "host-T3", dict(proof, checks=checks), approved=True)
+            self.assertEqual(self.restart(), record)
+        checks = [dict(proof["checks"][0], command=c) for c in ("caller", "run tests", "lint")]
+        ready = a.collect(self.store, record, "T3", "host-T3", dict(proof, checks=checks), approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_progress_keeps_evidence_values_separate_from_control_fields(self):
         from anchor_parallel import save_red

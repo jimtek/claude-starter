@@ -3082,6 +3082,29 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             git(repo, "reset", "-q", "--hard", upgrade)
             self.assertEqual(checked(approval), upgrade)
 
+    def test_incomplete_batch_cannot_reach_review(self):
+        import os, json
+        from unittest.mock import patch
+        from test_pr_candidate import git
+        worker = """import json
+q = json.load(sys.stdin)
+if "caller" in q["evidence"].get("required_checks", {}).get("001 T1", {}).get("also", []):
+    sys.exit("missing caller")
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+"""
+        for args, installed in self.git_fixture(worker):
+            home, project, team = args
+            if project != team:
+                break
+            plan = dict(roots=[str(project), str(team)], tasks={
+                "001 T1":dict(test="count", command="run count", also=["caller"])})
+            tip = git(team, "rev-parse", "HEAD")
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                with self.assertRaisesRegex(ValueError, "missing caller"):
+                    local.run_checks(*args, "review", default_branch="main", base=tip)
+                self.assertFalse(list(home.glob("session-*")))
+            self.assertEqual(git(team, "rev-parse", "HEAD"), tip)
+
     def test_path_approval_survives_relocation_and_reuse(self):
         import os, json
         from unittest.mock import patch

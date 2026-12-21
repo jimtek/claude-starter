@@ -1204,18 +1204,20 @@ close_task() {
 # batch_message [EVIDENCE]: prints the progress message of a parallel batch
 # for the last two team commits.
 batch_message() {
-  python3 -I - "$(git -C ../team rev-parse HEAD~1)" "$(git -C ../team rev-parse HEAD)" "${1-}" <<'PY'
+  python3 -I - "$(git -C ../team rev-parse HEAD~1)" "$(git -C ../team rev-parse HEAD)" "${1-}" "${2-}" <<'PY'
 import json, sys
-test, tip, evidence = sys.argv[1:]
+test, tip, evidence, callers = sys.argv[1:]
 check = dict(command="python3 tests/test_count.py", revision=tip, count=1, status=0)
-proof = dict(task="T1", kind="build", revision=tip, test=test, decisions=["Approved"], checks=[check])
+checks = [check]
+if callers: checks.insert(0, dict(check,command="check callers"))
+proof = dict(task="T1", kind="build", revision=tip, test=test, decisions=["Approved"], checks=checks)
 if evidence:
     proof["evidence"] = dict(Criterion="AC1", Test="test_count", Command=check["command"],
                              Revision="working tree", Expected="the count is missing",
                              Observed="1 failure")
 task = dict(changes=["count.py", "tests/test_count.py"], commits=[tip, test], proof=proof)
 print("Record integrated task progress\n\n" + json.dumps(
-    dict(revision=tip, tasks=dict(T1=task), checks=[check]), sort_keys=True))
+    dict(revision=tip, tasks=dict(T1=task), checks=checks), sort_keys=True))
 PY
 }
 
@@ -2002,6 +2004,20 @@ run_case "an approved new test path does not cover earlier production edits" pas
    red && test_paths "tests/**, extra/**" && settings add ask "Edit(extra/**)" && green &&
    export ANCHOR_PATH_HISTORY="$(git rev-parse HEAD) tests/**,extra/**" && verified &&
    base_here && unset ANCHOR_PATH_HISTORY && verified'
+
+section "Matched passing results"
+run_case "a passing command must run the original test" pass \
+  'project && planned_feature && red && original=$green_line &&
+   green_line="Green 999 T1: Test: test_count | Command: lint | Result: pass" && green &&
+   refused "$tf has no matching passing command" &&
+   git reset -q --hard HEAD~1 && green_line=$original && green && verified'
+run_case "a batch cannot omit the same required caller at both levels" pass \
+  'team_setup && planned_feature && (cd ../team && plain_test) &&
+   first_task "- Test commit: $(git -C ../team rev-parse HEAD)" &&
+   (cd ../team && change count.py) && first_task "- Done: yes" &&
+   export ANCHOR_CHECK_PLAN="{\"999 T1\":{\"test\":\"test_count\",\"command\":\"python3 tests/test_count.py\",\"also\":[\"check callers\"]}}" &&
+   commit_all "$(batch_message evidence)" && refused "workflow evidence: cannot read" &&
+   git commit -q --amend -m "$(batch_message evidence callers)" && verified'
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

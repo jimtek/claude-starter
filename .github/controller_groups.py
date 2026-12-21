@@ -90,6 +90,7 @@ GROUPS = [
         "test_installed_current_work_merge",
         "test_session_commit_identity",
         "test_local_hook_refusal_blocks_write",
+        "test_incompatible_upgrade_keeps_the_previous_installation",
         "test_unlaunchable_controls_keep_pin",
         "test_setup_registers_local_final_review",
         "test_review_content_survives_presentation_changes",

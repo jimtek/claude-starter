@@ -753,7 +753,9 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
             path.write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
         for tool in ("git", "worker"):
             path = source / ("scripts/anchor_" + tool + ".py")
-            path.write_text("#!/usr/bin/env python3\nANCHOR_" + tool.upper() + "_PROTOCOL = 1\n")
+            path.write_text("#!/usr/bin/env python3\nANCHOR_" + tool.upper() + "_PROTOCOL = 1\n" +
+                            ("INDEPENDENT_EVIDENCE_PROTOCOL = 1\nprint('anchor-evidence-v1')\n"
+                             if tool == "worker" else ""))
             path.chmod(0o755)
         return source, commit(source)
 
@@ -764,7 +766,8 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         script.write_bytes(Path(__file__).with_name("anchor_git.py").read_bytes())
         (source / "scripts/anchor_worker.py").write_text(
             "#!/usr/bin/env python3\nANCHOR_WORKER_PROTOCOL = 1\n"
-            "import sys\nif '--anchor-probe' in sys.argv: sys.exit(0)\n" +
+            "INDEPENDENT_EVIDENCE_PROTOCOL = 1\n"
+            "import sys\nif '--anchor-probe' in sys.argv: print('anchor-evidence-v1'); sys.exit(0)\n" +
             worker.replace("q = json.load(sys.stdin)", "q = json.load(sys.stdin)\n"
                            "if 'evidence' in q: q.update(receipt=q['evidence'], notices=[])"))
         pin = commit(source)
@@ -3862,6 +3865,24 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
                                          capture_output=True, text=True, env=env)
                 self.assertEqual(run.returncode == 0, scenario == "ok", run.stderr)
                 self.assertEqual(git(repo, "rev-parse", "HEAD") == old, scenario != "ok")
+
+    def test_incompatible_upgrade_keeps_the_previous_installation(self):
+        from test_pr_candidate import commit
+        source, good = self.distribution()
+        worker = source / "scripts/anchor_worker.py"
+        original = worker.read_text()
+        worker.write_text(original.replace("anchor-evidence-v1", "ok"))
+        incompatible = commit(source)
+        worker.write_text(original)
+        retry = commit(source)
+        for team in (self.project, self.team):
+            args = self.root / ("controls-" + team.name), self.project, team
+            local.register(*args)
+            prior = local.install(*args, source, good)
+            with self.assertRaisesRegex(ValueError, "evidence"):
+                local.install(*args, source, incompatible)
+            self.assertEqual(local.installation(*args), prior)
+            self.assertEqual(local.install(*args, source, retry).pin, retry)
 
     def test_unlaunchable_controls_keep_pin(self):
         # AC1, AC2: failure before activation leaves the old pair usable.

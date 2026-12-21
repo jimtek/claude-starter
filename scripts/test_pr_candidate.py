@@ -1996,6 +1996,9 @@ import subprocess
 import sys
 
 mode = {mode!r}
+if sys.argv[1:] == ["--anchor-probe"]:
+    print("ok" if mode == "old worker" else "anchor-evidence-v1")
+    sys.exit(0)
 root = Path(__file__).parent
 request = json.load(sys.stdin)
 (root / "request").write_text(json.dumps(request))
@@ -2053,6 +2056,32 @@ if mode == "nonzero":
             path = Path(request[key])
             self.assertFalse(path.exists(), f"snapshot left behind: {path}")
         return proc, request
+
+    def test_protected_pin_requires_evidence_capability(self):
+        self.trusted_source()
+        script = self.source / "scripts/pr_candidate.py"
+        script.write_text(SCRIPT.read_text().replace("INDEPENDENT_EVIDENCE_PROTOCOL = 1", ""))
+        old = commit(self.source)
+        policy = self.source / "policy"
+        policy.write_text("#!/bin/sh\nexec git \"$@\"\n")
+        policy.chmod(0o755)
+        for pin, mode in [(old, "pass"), (old, "old worker"), (self.pin, "old worker"), (self.pin, "pass")]:
+            for operation in ("review", "merge", "verify"):
+                log = self.root / "request"
+                log.unlink(missing_ok=True)
+                worker = self.simulated_worker(mode)
+                proc = subprocess.run([sys.executable, "-IS", SCRIPT, "protected", "--source", self.source,
+                                       "--pin", pin, "--identity", "fixture", "--evidence", self.root / "events",
+                                       "--registered-roots", self.repo, self.repo, "--git-policy", policy,
+                                       "--worker", worker, "--base-sha", self.base, "isolated-checks", operation],
+                                      cwd=self.repo, text=True, capture_output=True)
+                if pin == self.pin and mode == "pass":
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertTrue(log.exists())
+                else:
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("evidence", proc.stderr)
+                    self.assertFalse(log.exists())
 
     def test_protected_verification_requires_independent_evidence(self):
         self.trusted_source()

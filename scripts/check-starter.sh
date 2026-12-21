@@ -629,6 +629,83 @@ starter_path() {
   esac
   return 1
 }
+# Prints "<id> <open or done> <test commit or none> <test fixes>" for each task.
+# shellcheck disable=SC2016
+task_states='
+  function flush() { if (id != "") print id, state, (first == "" ? "none" : first), fixes }
+  function hashes(line,    found) {
+    sub(/^[^:]*:/, "", line)
+    while (match(line, /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+/)) {
+      found = found " " substr(line, RSTART, RLENGTH)
+      line = substr(line, RSTART + RLENGTH)
+    }
+    return found
+  }
+  /^## / {
+    flush()
+    id = ""
+    if ($2 ~ /^T[0-9]+:$/) { id = substr($2, 1, length($2) - 1); state = "open"; first = fixes = "" }
+  }
+  id != "" && /^- Done:[ \t]*yes[ \t\r]*$/ { state = "done" }
+  id != "" && /^- Test commit:/ { first = hashes($0); sub(/^ /, "", first); sub(/ .*/, "", first) }
+  id != "" && /^- Test fixes:/ { fixes = hashes($0) }
+  END { flush() }'
+# feature_records DIR NUMBER: prints "<commit> <line>" for each record line of
+# a feature, newest first. A record line starts with Red, Green, Proof or
+# Recovered, the feature number and the task. Its fields are "Key: value"
+# with " | " between them.
+feature_records() {
+  git log -E --grep="^(Red|Green|Proof|Recovered) $2 T[0-9]+:" --format='%x01%H%n%B' |
+    awk -v n="$2" '
+      substr($0, 1, 1) == "\001" { holder = substr($0, 2); next }
+      $0 ~ "^(Red|Green|Proof|Recovered) " n " T[0-9]+:" { print holder, $0 }'
+  # A parallel batch writes its records as JSON in one progress commit. The
+  # helper that writes it needs python3 too.
+  command -v python3 >/dev/null 2>&1 || return 0
+  git log --grep='^Record integrated task progress$' --format='%x01%H%n%b' -- "$1/tasks.md" |
+    python3 -I -c '
+import json, sys
+def text(value):
+    return " ".join(str(value).split())
+holder = None
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if line.startswith("\x01"):
+        holder = line[1:]
+        continue
+    try:
+        tasks = json.loads(line)["tasks"]
+        for task, item in tasks.items():
+            proof = item["proof"]
+            fields = proof.get("evidence") or {}
+            joined = " | ".join(key + ": " + text(value) for key, value in fields.items())
+            commits = "Commits: " + " ".join(item.get("commits") or [])
+            tag = sys.argv[1] + " " + task + ":"
+            if proof.get("kind") != "build":
+                print(holder, "Proof", tag, text(proof.get("kind")), "|", joined, "|", commits)
+                continue
+            if joined:
+                print(holder, "Red", tag, joined, "| Batch: yes")
+            checks = proof.get("checks") or [{}]
+            result = "pass" if all(check.get("status") == 0 for check in checks) else "fail"
+            print(holder, "Green", tag, "Test:", text(fields.get("Test", "")), "| Command:",
+                  text(checks[0].get("command", "")), "| Implementation:",
+                  text(proof.get("revision", "")), "| Result:", result, "|", commits)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        continue
+' "$2"
+}
+# field LINE KEY: prints the value of one field of a record line.
+field() {
+  printf '%s\n' "$1" | awk -v key="$2" '{
+    at = index($0, " " key ": ")
+    if (!at) exit
+    rest = substr($0, at + length(key) + 3)
+    sub(/ [|] .*/, "", rest)
+    sub(/[ \t]+$/, "", rest)
+    print rest
+  }'
+}
 history=no
 if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] &&
   git rev-parse -q --verify HEAD >/dev/null 2>&1; then
@@ -762,67 +839,68 @@ else
   roots=
   stubs=
   resolve() { git -C "$code" rev-parse -q --verify "$1^{commit}" 2>/dev/null; }
+  # The globs of the "Test paths" line, relative to the code repo. In a case
+  # pattern one star also matches a slash.
+  test_globs=$(listed_test_paths 2>/dev/null | awk -v top="/${repo_top-}/" '
+    { if (top != "//" && index($0, top) == 1) $0 = substr($0, length(top) + 1)
+      gsub(/[*][*]/, "*")
+      print }')
+  is_test_path() {
+    while IFS= read -r glob; do
+      [ -n "$glob" ] || continue
+      # shellcheck disable=SC2254
+      case $1 in $glob) return 0 ;; esac
+    done <<EOF
+$test_globs
+EOF
+    return 1
+  }
   for dir in specs/*; do
     [ -d "$dir" ] && [ "$dir" != specs/_template ] && [ -f "$dir/tasks.md" ] || continue
     case " $unapproved " in *" $dir "*) continue ;; esac
     number=${dir#specs/}
     number=${number%%-*}
-    tasks=$(awk '
-      function flush() { if (id != "") print id, state, (first == "" ? "none" : first), fixes }
-      function hashes(line,    found) {
-        sub(/^[^:]*:/, "", line)
-        while (match(line, /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+/)) {
-          found = found " " substr(line, RSTART, RLENGTH)
-          line = substr(line, RSTART + RLENGTH)
-        }
-        return found
-      }
-      /^## / {
-        flush()
-        id = ""
-        if ($2 ~ /^T[0-9]+:$/) { id = substr($2, 1, length($2) - 1); state = "open"; first = fixes = "" }
-      }
-      id != "" && /^- Done:[ \t]*yes[ \t\r]*$/ { state = "done" }
-      id != "" && /^- Test commit:/ { first = hashes($0); sub(/^ /, "", first); sub(/ .*/, "", first) }
-      id != "" && /^- Test fixes:/ { fixes = hashes($0) }
-      END { flush() }' "$dir/tasks.md")
+    tasks=$(awk "$task_states" "$dir/tasks.md")
+    records=$(feature_records "$dir" "$number")
+    # A task that was done before this rule arrived is older work.
+    old_tasks=
+    if [ -n "$before" ]; then
+      old_tasks=$(git show "$before:$dir/tasks.md" 2>/dev/null | awk "$task_states" |
+        awk '$2 == "done" { print $1 }')
+    fi
     while read -r id state test_commit fixes; do
       [ -n "$id" ] || continue
-      record="^(Red|Green|Proof|Recovered) $number $id:"
+      mine=$(printf '%s\n' "$records" | awk -v tag=" $number $id:" '
+        { line = $0; sub(/^[^ ]+ /, "", line) }
+        index(line, "Red" tag) == 1 || index(line, "Green" tag) == 1 ||
+          index(line, "Proof" tag) == 1 || index(line, "Recovered" tag) == 1')
+      # record KIND: prints the newest "<commit> <line>" of this task.
+      record() {
+        printf '%s\n' "$mine" | awk -v want="$1 $number $id:" '
+          { line = $0; sub(/^[^ ]+ /, "", line) }
+          index(line, want) == 1 { print; exit }'
+      }
       # A record names its own commit in a standalone project. A field names
       # a commit of the code repo: the stub, the implementation, the claimed
-      # commits of a proof and the later revision of a recovered verification.
+      # commits and the later revision of a recovered verification.
       holders=
-      red=
-      if [ "$code" = . ]; then
-        holders=$(git log -E --grep="$record" --format=%H)
-        red=$(git log -E --grep="^Red $number $id:" --format=%H)
-      fi
-      fields=$(git log -E --grep="$record" --format=%B | awk -v tag="$number $id:" '
-        function value(key,    at, rest) {
-          at = index($0, " " key ": ")
-          if (!at) return ""
-          rest = substr($0, at + length(key) + 3)
-          sub(/ [|] .*/, "", rest)
-          gsub(/,/, " ", rest)
-          return rest
-        }
-        index($0, "Red " tag) == 1 { print "stub", value("Stub") }
-        index($0, "Green " tag) == 1 { print "named", value("Implementation") }
-        index($0, "Proof " tag) == 1 { print "named", value("Commits") }
-        index($0, "Recovered " tag) == 1 { print "named", value("Later") }')
-      stub=$(printf '%s\n' "$fields" | awk '$1 == "stub" { $1 = ""; print }')
-      claimed=$(printf '%s\n' "$fields" | awk '$1 == "named" { $1 = ""; print }')
+      if [ "$code" = . ]; then holders=$(printf '%s\n' "$mine" | awk '{ print $1 }'); fi
+      stub=
+      claimed=
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        line=${line#* }
+        stub="$stub $(field "$line" Stub)"
+        claimed="$claimed $(field "$line" Implementation) $(field "$line" Commits) $(field "$line" Later)"
+      done <<EOF
+$mine
+EOF
+      claimed=$(printf '%s' "$claimed" | tr ',' ' ')
       [ "$test_commit" != none ] || test_commit=
-      if [ "$state" = "done" ]; then
-        for h in $test_commit $fixes $holders $stub $claimed; do
-          if full=$(resolve "$h"); then
-            named="$named
-$full $number $id"
-          fi
-        done
-      else
-        for h in $test_commit $red; do
+      if [ "$state" != "done" ]; then
+        red=$(record Red)
+        [ "$code" = . ] || red=
+        for h in $test_commit ${red%% *}; do
           if full=$(resolve "$h"); then roots="$roots $full"; fi
         done
         for h in $stub; do
@@ -830,6 +908,137 @@ $full $number $id"
             stubs="$stubs
 $full"
           fi
+        done
+        continue
+      fi
+      for h in $test_commit $fixes $holders $stub $claimed; do
+        if full=$(resolve "$h"); then
+          named="$named
+$full $number $id"
+        fi
+      done
+      if printf '%s\n' "$old_tasks" | grep -Fxq "$id"; then continue; fi
+      # Evidence integrity. A proof or a recovered record replaces the pair.
+      [ -z "$(record Proof)$(record Recovered)" ] || continue
+      red=$(record Red)
+      green=$(record Green)
+      what="test-first evidence: $number $id"
+      why='Commit order alone does not show that the test failed before the implementation.'
+      next="Planning and test creation stay possible. Correct the record, then run scripts/check-starter.sh again. If nobody saw the failing result, use the recovery path of /anchor build."
+      if [ -z "$red$green" ]; then
+        refuse "$what is done but has no record" "$why" \
+          "Record the failing result and the passing result of the task's test, or the proof for the kind of the task." "$next"
+        continue
+      elif [ -z "$red" ]; then
+        refuse "$what has a Green record without a Red record" "$why" \
+          "Record the expected failure before the implementation. A passing result alone is not test-first evidence." "$next"
+        continue
+      elif [ -z "$green" ]; then
+        refuse "$what has a Red record without a Green record" "$why" \
+          "Record the passing result of the same test for this task." "$next"
+        continue
+      fi
+      red_at=${red%% *} red_line=${red#* } green_at=${green%% *} green_line=${green#* }
+      missing=
+      for key in Criterion Test Command Revision Expected Observed; do
+        [ -n "$(field "$red_line" "$key")" ] || missing="$missing Red:$key"
+      done
+      for key in Test Command Result; do
+        [ -n "$(field "$green_line" "$key")" ] || missing="$missing Green:$key"
+      done
+      if [ "$code" != . ] && [ -z "$(field "$green_line" Implementation)" ]; then
+        missing="$missing Green:Implementation"
+      fi
+      test_name=$(field "$red_line" Test)
+      if [ -n "$missing" ]; then
+        refuse "$what has a record with a missing field:$missing" "$why" \
+          "Write every field of the record." "$next"
+        continue
+      elif [ "$test_name" != "$(field "$green_line" Test)" ]; then
+        refuse "$what names different tests in its Red and Green records" \
+          "The test that failed must be the test that passes." \
+          "Record the passing result of the test that the Red record names." "$next"
+        continue
+      elif [ "$(field "$green_line" Result)" != pass ]; then
+        refuse "$what has a Green record without a passing result" "$why" \
+          "Record the passing result of the test." "$next"
+        continue
+      fi
+      if [ -z "$(field "$red_line" Batch)" ] &&
+        { [ "$red_at" = "$green_at" ] || ! git merge-base --is-ancestor "$red_at" "$green_at"; }; then
+        refuse "$what has a Red commit that is not a strict ancestor of its Green commit" \
+          "A failing result that is first recorded with the implementation is not test-first evidence." \
+          "Use the recovery path: show the failure on an earlier revision and record the developer's decision." "$next"
+        continue
+      fi
+      # A walkthrough has no test commit.
+      case $test_name in walkthrough*) continue ;; esac
+      tested=
+      if [ -n "$test_commit" ]; then tested=$(resolve "$test_commit"); fi
+      if [ "$code" = . ]; then
+        implemented=$green_at
+        [ -n "$test_commit" ] || tested=$red_at
+      else
+        implemented=$(resolve "$(field "$green_line" Implementation)")
+      fi
+      if [ -z "$tested" ]; then
+        refuse "$what names a test commit that is absent from the code repo" "$why" \
+          "Record the commit that holds the test under \"Test commit\" in $dir/tasks.md." "$next"
+      elif [ "$code" = . ] && [ "$tested" != "$red_at" ]; then
+        refuse "$what records a test commit that does not hold the Red line" \
+          "In a standalone project the test commit records the failing result." \
+          "Record the commit with the Red line under \"Test commit\" in $dir/tasks.md." "$next"
+      elif [ -z "$implemented" ] || ! git -C "$code" merge-base --is-ancestor "$implemented" HEAD; then
+        refuse "$what names an implementation revision outside the history of HEAD" \
+          "The record must describe the code that this branch delivers." \
+          "Record the implementation commit of this branch." "$next"
+      elif [ "$tested" = "$implemented" ] ||
+        ! git -C "$code" merge-base --is-ancestor "$tested" "$implemented"; then
+        refuse "$what has a test commit that is not a strict ancestor of the implementation revision" \
+          "$why" "Commit the test alone before the implementation. For existing commits use the recovery path." "$next"
+      else
+        listed=
+        for h in $fixes; do
+          if full=$(resolve "$h"); then listed="$listed $full"; fi
+        done
+        # Each test name is in a file that the test commit or a test fix changed.
+        absent=$(printf '%s\n' "$test_name" | tr ';' '\n' | while IFS= read -r name; do
+          name=$(printf '%s\n' "$name" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+          [ -n "$name" ] || continue
+          part=${name##*::}
+          part=${part##*.}
+          found=no
+          for h in $tested $listed; do
+            files=$(git -C "$code" diff-tree --no-commit-id --name-only -r --root "$h")
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              if git -C "$code" show "$h:$file" 2>/dev/null | grep -Fq -e "$name" -e "$part"; then
+                found=yes
+              fi
+            done <<EOF
+$files
+EOF
+          done
+          [ "$found" = yes ] || printf '%s\n' "$name"
+        done)
+        if [ -n "$absent" ]; then
+          refuse "$what names the test $(printf '%s' "$absent" | tr '\n' ' '), which is in no file of its test commit" \
+            "A test reference that names no test proves nothing." \
+            "Record the name of the test that the test commit holds." "$next"
+        fi
+        # No other commit up to the implementation changes a test path.
+        for h in $(git -C "$code" rev-list "$tested..$implemented"); do
+          case " $listed " in *" $h "*) continue ;; esac
+          changed=$(git -C "$code" log -1 -m --first-parent --format= --name-only "$h")
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            is_test_path "$file" || continue
+            refuse "$what has an unlisted change to a test path in $(git -C "$code" rev-parse --short "$h"): $file" \
+              "A test that changes after its failing result no longer proves that result." \
+              "Ask the developer to approve the correction. Then list the commit under \"Test fixes\" in $dir/tasks.md with the reason." "$next"
+          done <<EOF
+$changed
+EOF
         done
       fi
     done <<EOF

@@ -443,6 +443,7 @@ def main(args):
         elif disposable:
             require((args[:-1] == ["fetch", "-q", "--no-tags", "origin"] and re.fullmatch(HASH, args[-1]))
                     or (args[:-1] == ["checkout", "-q", "--detach"] and re.fullmatch(HASH, args[-1]))
+                    or (args[:-1] == ["update-ref", "refs/anchor/base"] and re.fullmatch(HASH, args[-1]))
                     or args == ["remote", "remove", "origin"] or args == ["config", "core.hooksPath", ".githooks"])
         elif op == "fetch":
             require(len(args) == 4 and args[1] == "--quiet" and args[3] == request["default"]

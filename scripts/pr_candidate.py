@@ -32,6 +32,7 @@ def criterion_ids(text):
 
 
 GIT = "git"
+BASE_REF = "refs/anchor/base"
 SESSION = ContextVar("protected_git", default=None)
 
 
@@ -90,8 +91,20 @@ def snapshot_roots(registered, target):
     return [target.joinpath("tree", *repo.parts[depth:]) for repo in registered]
 
 
+def session_base():
+    """Only the trusted controller writes the merge check's base into its session."""
+    session = os.environ.get("ANCHOR_SESSION")
+    if not session or not Path(session, "base").is_file():
+        return None
+    base = Path(session, "base").read_text().strip()
+    if not re.fullmatch(HASH, base):
+        raise ValueError("invalid base revision: repeat the merge check and retry")
+    return base
+
+
 def snapshot(project, team, target):
     target = target.resolve()
+    base = session_base()
     if any(within(target, repo) for repo in (project, team)):
         raise ValueError("choose a new snapshot directory outside the repositories")
     target.mkdir()  # Refuse to reuse or overwrite a snapshot.
@@ -103,6 +116,13 @@ def snapshot(project, team, target):
         subprocess.run([GIT, "clone", "-q", "--no-checkout", "--no-local", "--", repo, dest], check=True)
         git(dest, "fetch", "-q", "--no-tags", "origin", revision)
         git(dest, "checkout", "-q", "--detach", revision)
+        if base and repo == team:
+            # The coverage check reads this ref. A clone never copies a live ref of this name.
+            try:
+                git(dest, "fetch", "-q", "--no-tags", "origin", base)
+                git(dest, "update-ref", BASE_REF, base)
+            except subprocess.CalledProcessError:
+                raise ValueError(f"base revision {base} is not available: repeat the merge check and retry") from None
         git(dest, "remote", "remove", "origin")
         # A clone doesn't copy this setting, and check-starter.sh needs it.
         hooks = subprocess.run([GIT, "-C", repo, "config", "--local", "core.hooksPath"],

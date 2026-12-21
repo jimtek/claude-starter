@@ -304,11 +304,13 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
         yield active, env
 
 
-def run_checks(home, project, team, operation, *, default_branch, selection=None):
+def run_checks(home, project, team, operation, *, default_branch, selection=None, base=None):
     """Start a new protected session without changing the installed verifier."""
     if operation not in ("readiness", "merge", "review", "verify"):
         raise ValueError("unsupported worker operation")
     with git_session(home, project, team, default_branch=default_branch) as (active, env):
+        if base:
+            (Path(env["ANCHOR_SESSION"]) / "base").write_text(base)
         if selection is not None:
             if operation != "review":
                 raise ValueError("selection requires a local review")
@@ -327,8 +329,17 @@ def run_checks(home, project, team, operation, *, default_branch, selection=None
         return json.loads(result.stdout)
 
 
+def trusted_base(merge):
+    """Each operation stops here before its checks when the merge check gave no base."""
+    base = merge.get("base_sha")
+    if not isinstance(base, str) or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", base):
+        raise ValueError("the merge check reported no base revision, retry the merge check")
+    return base
+
+
 def readiness(args, default_branch):
-    raise NotImplementedError("readiness with the merge check base")
+    merge = merge_status(args, default_branch, None, check_only=True)
+    return run_checks(*args, "readiness", default_branch=default_branch, base=trusted_base(merge))
 
 
 def atomic_save(path, data, prior=None):
@@ -850,7 +861,8 @@ def select_checks(evidence, feature, base, heads, pin, force_full, sources):
         return result, None
 
 
-def local_review(home, project, team, feature, *, default_branch, preflight, dispatch, recover=None):
+def local_review(home, project, team, feature, *, default_branch, preflight, dispatch, recover=None,
+                 merge_base=None):
     """Only the independent host supplies the preflight and fresh reviewer adapters."""
     import pr_candidate as verifier
     args = home, project, team
@@ -896,9 +908,12 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         checked_heads(pair, heads)
         sources = {}
         verification, selection = review_checks(evidence, feature, base, heads, active.pin, full, sources=sources)
-        checks = run_checks(*args, "review", default_branch=default_branch, selection=selection)
+        trusted = merge_base() if merge_base else None
+        checks = run_checks(*args, "review", default_branch=default_branch, selection=selection, base=trusted)
         if checks != dict(project_commit=heads[0], code_commit=heads[1]):
             raise ValueError("isolated review inputs changed")
+        if trusted:
+            (session / "base").write_text(trusted)
         data = json.loads(invoke(active, env, *pair, "snapshot", session / "copies" / "candidate"))
         copies = Path(data["project"]), Path(data["code"])
         checked_heads(copies, heads)
@@ -1008,7 +1023,7 @@ def check_proof(evidence, feature, revision, pin, sources):
         return None
 
 
-def verify_local(home, project, team, feature, *, default_branch):
+def verify_local(home, project, team, feature, *, default_branch, base=None):
     """Return the checked commits. No write or publication is authorized here."""
     args = home, project, team
     evidence = LocalEvidence(*args)
@@ -1016,7 +1031,9 @@ def verify_local(home, project, team, feature, *, default_branch):
     with verified_session(args, default_branch) as (active, _):
         try:
             heads = local_coverage(pair, feature, evidence)
-            checked = run_checks(*args, "verify", default_branch=default_branch)
+            # Callers without a merge check keep the earlier call.
+            checked = run_checks(*args, "verify", default_branch=default_branch,
+                                 **(dict(base=base) if base else {}))
             if checked != dict(project_commit=heads[0], code_commit=heads[1]):
                 raise ValueError("worker checked different revisions")
             if active != installation(*args) or local_coverage(pair, feature, evidence) != heads:
@@ -1263,7 +1280,7 @@ def check_draft(home, project, team, feature, heads, contents, added, title, bod
 
 
 def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit,
-                  existing=None):
+                  existing=None, base=None):
     """The installed host owns all three callbacks. Only the public fields reach the service."""
     import difflib
     import pr_candidate as verifier
@@ -1397,7 +1414,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             heads = [revision, revision if project == team else heads[1]]
             pending = False
         if context is None:
-            verified = verify_local(*args, feature, default_branch=default_branch)
+            verified = verify_local(*args, feature, default_branch=default_branch, base=base)
             checked = [verified["project_commit"], verified["code_commit"]]
         else:
             checked = local_coverage(pair, feature, evidence)
@@ -1507,7 +1524,7 @@ def exchange(event, **details):
     return message["result"]
 
 
-def merge_status(args, default_branch, feature, *, for_pr=False, expected=None):
+def merge_status(args, default_branch, feature, *, for_pr=False, expected=None, check_only=False):
     """A merge ends this attempt. Only a fresh review may cover the new revision."""
     import pr_candidate as verifier
     _, project, team = args
@@ -1530,7 +1547,7 @@ def merge_status(args, default_branch, feature, *, for_pr=False, expected=None):
         if standalone:
             options.append("--current-work")
         result = invoke_merge(env, "check", *options)
-        if result["status"] == "clean":
+        if check_only or result["status"] == "clean":
             return result
         if not standalone or result["status"] != "current-work" or result["paths"] != ["CLAUDE.md"]:
             raise ValueError("resolve merge conflicts and repeat /anchor review: " + json.dumps(result))
@@ -1563,7 +1580,7 @@ def merge_status(args, default_branch, feature, *, for_pr=False, expected=None):
         if not merged["merged"] or verifier.head(team) != revision:
             raise ValueError("inspect the changed merge result before review")
         try:
-            checks = run_checks(*args, "merge", default_branch=default_branch)
+            checks = run_checks(*args, "merge", default_branch=default_branch, base=base)
             if checks != dict(project_commit=revision, code_commit=revision):
                 raise ValueError("isolated merge revisions changed")
             checked_heads(pair, [revision, revision])
@@ -1648,7 +1665,7 @@ def command_line():
     if not opts.base:
         raise ValueError("supply the trusted default branch")
     if opts.action == "readiness":
-        return run_checks(*args, "readiness", default_branch=opts.base)
+        return readiness(args, opts.base)
     if opts.action == "decide":
         key, finding, reason = json.loads(sys.stdin.readline())
         evidence = LocalEvidence(*args)
@@ -1667,19 +1684,24 @@ def command_line():
     if not opts.feature:
         raise ValueError("supply the spec folder")
 
+    reported = {}
+
     def preflight(request):
         merge = merge_status(args, opts.base, opts.feature, expected=request["heads"][1])
         if merge.get("merged"):
             return merge
+        reported["base_sha"] = trusted_base(merge)
         return exchange("preflight", request=request, merge=merge)
 
     if opts.action == "review":
         return local_review(*args, opts.feature, default_branch=opts.base, preflight=preflight,
                             recover=lambda offer: exchange("recovery", **offer),
-                            dispatch=lambda request: exchange("dispatch", request=request))
+                            dispatch=lambda request: exchange("dispatch", request=request),
+                            merge_base=lambda: trusted_base(reported))
     merge = merge_status(args, opts.base, opts.feature, for_pr=True)
     if merge.get("merged"):
         return merge
+    base = trusted_base(merge)
     content = exchange("draft", merge=merge)
 
     def submit(route, previous, title, body, revision):
@@ -1689,7 +1711,7 @@ def command_line():
 
     return publish_local(*args, opts.feature, default_branch=opts.base, title=content["title"],
                          body=content["body"], existing=content.get("existing"),
-                         approve=lambda scope: exchange("approve", scope=scope),
+                         base=base, approve=lambda scope: exchange("approve", scope=scope),
                          lookup=lambda route: exchange("lookup", route=route), submit=submit)
 
 

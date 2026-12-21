@@ -626,7 +626,12 @@ def _evidence_fields(fields):
     if (not isinstance(fields, dict) or not fields
             or not all(isinstance(key, str) and re.fullmatch(r"[A-Z][A-Za-z]*", key) for key in fields)):
         raise ValueError("Supply named evidence fields")
-    return {key: _progress_text(value) for key, value in fields.items()}
+    if fields.keys() & {"Batch", "Commits", "Implementation", "Earlier", "Later", "Stub"}:
+        raise ValueError("Keep control fields separate from worker evidence")
+    values = {key: _progress_text(value) for key, value in fields.items()}
+    if any(" | " in value for value in values.values()):
+        raise ValueError("Keep field separators out of evidence values")
+    return values
 
 
 def save_red(store, record, task, owner, commit, fields):

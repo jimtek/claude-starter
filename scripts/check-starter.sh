@@ -670,7 +670,7 @@ task_states='
     }
   }
   id != "" && /^- Done:[ \t]*yes[ \t\r]*$/ { state = "done" }
-  id != "" && /^- Test commit:/ { first = hashes($0); sub(/^ /, "", first); sub(/ .*/, "", first) }
+  id != "" && /^- Test commit:/ { first = $4; if (NF != 4 || first !~ /^[0-9a-f]+$/ && first != "none" && first != "pending") first = "invalid" }
   id != "" && /^- Test fixes:/ { fixes = hashes($0) }
   END { flush() }'
 # feature_records DIR NUMBER: prints "<commit> <line>" for each record line of
@@ -678,47 +678,134 @@ task_states='
 # Recovered, the feature number and the task. Its fields are "Key: value"
 # with " | " between them.
 feature_records() {
-  direct=$(git log -E --topo-order --grep="^(Red|Green|Proof|Recovered) $2 T[0-9]+:" --format='%x01%H%n%B') || return 1
+  # A message cannot supply the separator used for the next commit ID.
+  separator=$(printf '\001')
+  collision=$(git log -1 -F --grep="$separator" --format=%H HEAD ${before:+"^$before"} --) || return 1
+  [ -z "$collision" ] || return 1
+  direct=$(git log -E --topo-order --grep="^(Red|Green|Proof|Recovered) $2 T[0-9]+:" --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || return 1
   printf '%s\n' "$direct" |
     awk -v n="$2" '
-      substr($0, 1, 1) == "\001" { holder = substr($0, 2); next }
-      $0 ~ "^(Red|Green|Proof|Recovered) " n " T[0-9]+:" { print holder, $0 }' || return 1
+      BEGIN {
+        keys["Red"] = "Criterion Test Command Revision Expected Observed Stub"
+        keys["Green"] = "Test Command Implementation Result"
+        keys["Recovered"] = "Test Command Earlier Failure Later Result Decision"
+        keys["setup"] = "Check Before After Commits"
+        keys["documentation"] = "Location Old Correction Verified Diff Checks Commits"
+        keys["tests-only"] = "Behavior Test Command Revision Unchanged Defect Failure Commits"
+        keys["verification-only"] = "Command Revision Result Commits"
+        keys["refactoring"] = "Tests Command Before After Result Covered Commits"
+      }
+      substr($0, 1, 1) == "\001" {
+        holder = substr($0, 2)
+        if (holder !~ /^[0-9a-f]+$/ || (length(holder) != 40 && length(holder) != 64)) exit 1
+        next
+      }
+      $0 ~ "^(Red|Green|Proof|Recovered) " n " T[0-9]+:" {
+        if (seen[holder,$1,$3]++) exit 1
+        body = $0
+        sub(/^[^:]+:[ \t]*/, "", body)
+        count = split(body, parts, / [|] /)
+        kind = ($1 == "Proof" ? parts[1] : $1)
+        for (i = ($1 == "Proof" ? 2 : 1); i <= count; i++) {
+          key = parts[i]
+          sub(/:.*/, "", key)
+          if (kind in keys && (!index(" " keys[kind] " ", " " key " ") ||
+              parts[i] !~ /^[A-Za-z]+: / || used[NR,key]++)) exit 1
+        }
+        print holder, $0
+      }' || return 1
   # A parallel batch writes its records as JSON in one progress commit. The
   # helper that writes it needs python3 too.
-  batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%b' -- "$1/tasks.md") || return 1
+  batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%b' HEAD ${before:+"^$before"} -- "$1/tasks.md") || return 1
   [ -n "$batches" ] || return 0
   printf '%s\n' "$batches" |
     python3 -I -c '
-import json, sys
+import json, re, subprocess, sys
+
+def require(condition):
+    if not condition:
+        raise ValueError("inconsistent batch")
+
+def unique(items):
+    require(len(items) == len(dict(items)))
+    return dict(items)
+
 def text(value):
-    return " ".join(str(value).split())
-holder = None
-for line in sys.stdin:
-    line = line.rstrip("\n")
-    if line.startswith("\x01"):
-        holder = line[1:]
-        continue
-    try:
-        tasks = json.loads(line)["tasks"]
-        for task, item in tasks.items():
-            proof = item["proof"]
-            fields = proof.get("evidence") or {}
-            joined = " | ".join(key + ": " + text(value) for key, value in fields.items())
-            commits = "Commits: " + " ".join(item.get("commits") or [])
-            tag = sys.argv[1] + " " + task + ":"
-            if proof.get("kind") != "build":
-                print(holder, "Proof", tag, text(proof.get("kind")), "|", joined, "|", commits)
-                continue
+    require(isinstance(value, str) and value.strip() and value.isprintable() and " | " not in value)
+    return value
+
+def oid(value):
+    require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", value))
+    return value
+
+def passing(checks, revision):
+    require(isinstance(checks, list) and checks)
+    for check in checks:
+        require(check["revision"] == revision and type(check["status"]) is int and check["status"] == 0
+                and type(check["count"]) is int and check["count"] > 0)
+        text(check["command"])
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", sys.argv[2], *args], text=True).strip()
+
+def batch(holder, data):
+    integrated = oid(data["revision"])
+    passing(data["checks"], integrated)
+    git("merge-base", "--is-ancestor", integrated, "HEAD")
+    require(data["tasks"])
+    for task, item in data["tasks"].items():
+        require(re.fullmatch("T[1-9][0-9]*", task))
+        proof = item["proof"]
+        require(proof["task"] == task)
+        tip = oid(proof["revision"])
+        git("merge-base", "--is-ancestor", tip, integrated)
+        passing(proof["checks"], tip)
+        fields = proof.get("evidence", {})
+        require(not fields.keys() & {"Batch", "Commits", "Implementation", "Earlier", "Later", "Stub"})
+        require(all(re.fullmatch("[A-Z][A-Za-z]*", key) for key in fields))
+        joined = " | ".join(key + ": " + text(value) for key, value in fields.items())
+        commits = [oid(h) for h in item["commits"]]
+        require(len(commits) == len(set(commits)))
+        for h in commits:
+            git("merge-base", "--is-ancestor", h, tip)
+        tag = sys.argv[1] + " " + task + ":"
+        kind = text(proof["kind"])
+        if kind in ("build", "tests-only"):
+            test = oid(proof["test"])
+            fixes = [oid(f["commit"] if isinstance(f, dict) else f) for f in proof.get("fixes", [])]
+            require(commits and commits[0] == tip and set(commits) == {tip, test, *fixes})
+            require(len(set([test, *fixes])) == len(fixes) + 1)
+            ordered = [test, *fixes]
+            if kind == "build":
+                require(tip not in ordered)
+                ordered.append(tip)
+            else:
+                require(tip == (fixes or [test])[-1])
+            require(commits == ordered[::-1])
+            saved = re.search(r"(?ms)^## " + task + r":.*?(?=^## |\Z)", task_text)
+            require(saved)
+            names = re.findall(r"(?m)^- Test commit: ([a-f0-9]+)$", saved[0])
+            require(len(names) == 1 and git("rev-parse", "--disambiguate=" + names[0]) == test)
+            recorded = re.findall(r"(?m)^- Test fixes: (.+)$", saved[0])
+            require(len(recorded) <= 1)
+            require((json.loads(recorded[0]) if recorded and recorded != ["none"] else []) == proof.get("fixes", []))
+        if kind != "build":
+            print(holder, "Proof", tag, kind, "|", joined, "| Commits:", *commits)
+        elif sys.argv[2] != ".":
             if joined:
                 print(holder, "Red", tag, joined, "| Batch: yes")
-            checks = proof.get("checks") or [{}]
-            result = "pass" if all(check.get("status") == 0 for check in checks) else "fail"
-            print(holder, "Green", tag, "Test:", text(fields.get("Test", "")), "| Command:",
-                  text(checks[0].get("command", "")), "| Implementation:",
-                  text(proof.get("revision", "")), "| Result:", result, "|", commits)
-    except (ValueError, KeyError, TypeError, AttributeError):
-        continue
-' "$2"
+            print(holder, "Green", tag, "Test:", fields.get("Test", ""), "| Command:",
+                  proof["checks"][0]["command"], "| Implementation:", tip, "| Result: pass")
+
+try:
+    with open(sys.argv[3]) as source:
+        task_text = source.read()
+    for entry in sys.stdin.read().split("\x01")[1:]:
+        holder, body = entry.split("\n", 1)
+        batch(oid(holder), json.loads(body, object_pairs_hook=unique))
+except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.CalledProcessError):
+    sys.exit(1)
+' "$2" "$code" "$1/tasks.md"
 }
 # A workflow record holds no code. An instruction file tells Claude how to act.
 record_path() {
@@ -737,14 +824,16 @@ instruction_path() {
 }
 # field LINE KEY: prints the value of one field of a record line.
 field() {
-  printf '%s\n' "$1" | awk -v key="$2" '{
-    at = index($0, " " key ": ")
-    if (!at) exit
-    rest = substr($0, at + length(key) + 3)
-    sub(/ [|] .*/, "", rest)
-    sub(/[ \t]+$/, "", rest)
-    print rest
-  }'
+  printf '%s\n' "$1" | awk -v key="$2: " '
+    {
+      sub(/^[^:]+:[ \t]*/, "")
+      n = split($0, parts, / [|] /)
+      for (i = 1; i <= n; i++) if (index(parts[i], key) == 1) {
+        sub(/[ \t]+$/, "", parts[i])
+        print substr(parts[i], length(key) + 1)
+        exit
+      }
+    }'
 }
 history=no
 if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] &&
@@ -904,7 +993,15 @@ else
   stubs=
   recovered_tasks=
   older_tasks=0
-  resolve() { git -C "$code" rev-parse -q --verify "$1^{commit}" 2>/dev/null; }
+  resolve() {
+    [ "${#1}" -ge 7 ] || return 1
+    case $1 in *[!0-9a-f]*) return 1 ;; esac
+    # Disambiguate object IDs without Git interpreting tags or revision syntax.
+    oid=$(git -C "$code" rev-parse --disambiguate="$1") || return 1
+    case $oid in *[!0-9a-f]* | '') return 1 ;; esac
+    [ "$(git -C "$code" cat-file -t "$oid")" = commit ] || return 1
+    printf '%s\n' "$oid"
+  }
   # The globs of the "Test paths" line, relative to the code repo. In a case
   # pattern one star also matches a slash.
   test_globs=$(listed_test_paths 2>/dev/null | awk -v top="/${repo_top-}/" '
@@ -979,7 +1076,13 @@ EOF
       refuse "task identity: duplicate task $number $duplicate" "$why" "Give each task a unique number." "$next"
       continue
     fi
-    records=$(feature_records "$dir" "$number") || history_failure "the records for $dir"
+    if ! records=$(feature_records "$dir" "$number"); then
+      refuse "workflow evidence: cannot read the records for $dir" \
+        "Incomplete history, ambiguous fields or inconsistent batch data cannot establish coverage." \
+        "Restore access and check record boundaries, field names, revisions and passing checks." \
+        "Run scripts/check-starter.sh again."
+      continue
+    fi
     old_tasks=
     if [ -n "$before" ]; then
       old_text=$(document_at "$before" "$dir/tasks.md") || history_failure "the earlier tasks of $dir"
@@ -1174,7 +1277,7 @@ EOF
           "Record the passing result of the test." "$next"
         continue
       fi
-      if [ -z "$(field "$red_line" Batch)" ] &&
+      if [ "$(field "$red_line" Batch)" != yes ] &&
         { [ "$red_at" = "$green_at" ] || ! git merge-base --is-ancestor "$red_at" "$green_at"; }; then
         refuse "$what has a Red commit that is not a strict ancestor of its Green commit" \
           "A failing result that is first recorded with the implementation is not test-first evidence." \
@@ -1206,7 +1309,7 @@ EOF
         implemented=$(resolve "$(field "$green_line" Implementation)")
       fi
       case $test_name in
-        walkthrough*)
+        "walkthrough "?*)
           if [ -z "$implemented" ] || ! git -C "$code" merge-base --is-ancestor "$implemented" HEAD; then
             refuse "$what names a walkthrough outside the candidate" "$why" \
               "Record the implementation revision for the walkthrough." "$next"

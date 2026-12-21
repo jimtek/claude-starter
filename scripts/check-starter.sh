@@ -838,6 +838,7 @@ else
   named=
   roots=
   stubs=
+  recovered_tasks=
   resolve() { git -C "$code" rev-parse -q --verify "$1^{commit}" 2>/dev/null; }
   # The globs of the "Test paths" line, relative to the code repo. In a case
   # pattern one star also matches a slash.
@@ -918,8 +919,34 @@ $full $number $id"
         fi
       done
       if printf '%s\n' "$old_tasks" | grep -Fxq "$id"; then continue; fi
-      # Evidence integrity. A proof or a recovered record replaces the pair.
-      [ -z "$(record Proof)$(record Recovered)" ] || continue
+      # A recovered verification is proof made after a process violation. It
+      # passes only when it is complete, and it is never test-first evidence.
+      recovered=$(record Recovered)
+      if [ -n "$recovered" ]; then
+        line=${recovered#* }
+        missing=
+        for key in Test Command Earlier Failure Later Result Decision; do
+          [ -n "$(field "$line" "$key")" ] || missing="$missing $key"
+        done
+        earlier=$(resolve "$(field "$line" Earlier)")
+        later=$(resolve "$(field "$line" Later)")
+        why='A recorded exception alone does not satisfy the test-first requirement. The record must show that the test fails without the implementation.'
+        next="Corrective work stays possible. Complete the record and run scripts/check-starter.sh again. Then ask for an independent review with /anchor review."
+        if [ -n "$missing" ] || [ "$(field "$line" Result)" != pass ]; then
+          refuse "recovered verification: $number $id is incomplete:${missing:- Result}" "$why" \
+            "Record the failing result on the earlier revision, the passing result on the later revision, the command and the developer's decision with a reason." "$next"
+        elif [ -z "$earlier" ] || [ -z "$later" ] || [ "$earlier" = "$later" ] ||
+          ! git -C "$code" merge-base --is-ancestor "$earlier" "$later"; then
+          refuse "recovered verification: $number $id has an earlier revision that is not a strict ancestor of the later revision" "$why" \
+            "Show the failure on a revision before the implementation, in a disposable checkout." "$next"
+        else
+          echo "NOTICE $number $id: recovered verification, not test-first: independent review required"
+          recovered_tasks="$recovered_tasks $number:$id"
+        fi
+        continue
+      fi
+      # Evidence integrity. A proof replaces the pair.
+      [ -z "$(record Proof)" ] || continue
       red=$(record Red)
       green=$(record Green)
       what="test-first evidence: $number $id"
@@ -1001,6 +1028,15 @@ $full $number $id"
         for h in $fixes; do
           if full=$(resolve "$h"); then listed="$listed $full"; fi
         done
+        outside=$(git -C "$code" diff-tree --no-commit-id --name-only -r --root "$tested" |
+          while IFS= read -r file; do
+            is_test_path "$file" || printf ' %s' "$file"
+          done)
+        if [ -n "$outside" ]; then
+          refuse "$what has a combined commit: the test commit $(git -C "$code" rev-parse --short "$tested") changes a file outside the test paths:$outside" \
+            "A test that is committed with other changes does not show that it failed before the implementation." \
+            "For unpublished work, split the commit with the developer's approval and show the failure again. For published work, keep the history and record a recovered verification." "$next"
+        fi
         # Each test name is in a file that the test commit or a test fix changed.
         absent=$(printf '%s\n' "$test_name" | tr ';' '\n' | while IFS= read -r name; do
           name=$(printf '%s\n' "$name" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
@@ -1052,6 +1088,9 @@ EOF
     owner=$(printf '%s\n' "$named" | awk -v c="$c" '$1 == c { print $2, $3; exit }')
     if [ -n "$owner" ]; then
       # The reviewer judges whether the commit belongs to its task.
+      case " $recovered_tasks " in
+        *" ${owner% *}:${owner#* } "*) owner="$owner (recovered verification, not test-first)" ;;
+      esac
       echo "COVERED $short by $owner: $(printf '%s\n' "$paths" | tr '\n' ' ')"
       continue
     fi

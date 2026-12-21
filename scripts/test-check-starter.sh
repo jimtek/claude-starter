@@ -1738,6 +1738,39 @@ run_case "a batch binds the task, commits, fixes and passing checks" pass \
        git commit -q --amend -m "$message" && verified || exit 1
    done'
 
+section "Default merge contents"
+check_merge_repair() {
+  project && advanced_main && change docs/handoff.md || return 1
+  if [ "$side" = first ]; then
+    git switch -q --detach refs/remotes/origin/main && git merge -q --no-ff -m Integrate work
+  else
+    git merge -q --no-ff -m Integrate refs/remotes/origin/main
+  fi || return 1
+  good=$(git rev-parse HEAD) || return 1
+  for operation in extra test delete mode; do
+    case $operation in
+      extra) echo extra > new.py ;;
+      test) echo change >> tests/README.md ;;
+      delete) git rm -q src/upstream.txt ;;
+      mode) chmod +x src/upstream.txt ;;
+    esac &&
+      git add -A && git commit -q --amend --no-edit &&
+      both_bases refused "commit coverage: $(short) is uncovered" &&
+      git reset -q --hard "$good" && both_bases verified || return 1
+  done
+  git checkout -qb later refs/remotes/origin/main && change src/later.txt &&
+    base_here && git checkout -q --detach "$good" && both_bases verified
+}
+for side in first second; do
+  run_case "verify the exact merge with the base $side" pass 'check_merge_repair'
+done
+run_case "an extra parent cannot exempt a merge" pass \
+  'project && advanced_main && point=$(git rev-parse HEAD) && change docs/handoff.md &&
+   git merge -q --no-ff -m Integrate refs/remotes/origin/main && good=$(git rev-parse HEAD) &&
+   bad=$(git commit-tree "HEAD^{tree}" -p HEAD^1 -p HEAD^2 -p "$point" -m Integrate) &&
+   git reset -q --hard "$bad" && both_bases refused "commit coverage: $(short) is uncovered" &&
+   git reset -q --hard "$good" && both_bases verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

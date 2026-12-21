@@ -265,6 +265,41 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(self.state(), before)
         self.assertFalse((self.work / ".git/MERGE_HEAD").exists())
 
+    def test_only_the_allowed_current_work_resolution_qualifies(self):
+        import re
+        starter = SCRIPT.parents[1]
+        for item in ("scripts", ".claude/skills", "docs", "specs/_template", ".githooks", ".anchor"):
+            shutil.copytree(starter / item, self.other / item, dirs_exist_ok=True)
+        for item in (".claude/settings.json", "tests/README.md", ".gitignore", "README.md"):
+            (self.other / item).parent.mkdir(exist_ok=True)
+            shutil.copy2(starter / item, self.other / item)
+        files = {item: re.sub(r"\{\{[A-Z_]+\}\}", "filled", (starter / item).read_text())
+                 for item in ("SPEC.md", "CLAUDE.md", "REVIEW.md", "scripts/run-checks.sh")}
+        files["SPEC.md"] = "Status: approved\n"
+        self.advance_base(files)
+        git(self.work, "pull", "--ff-only", "origin", "main")
+        rules = files["CLAUDE.md"]
+        self.feature({"CLAUDE.md": rules.replace("- Task: none", "- Task: T3")})
+        base = self.advance_base({"CLAUDE.md": rules.replace("- Task: none", "- Task: T2")})
+        self.result("--current-work")
+        merged = self.merged(base, "--next", "/anchor review")["merge_sha"]
+
+        def check(ok):
+            before = (self.state(), git(self.work, "show-ref"), (self.work / ".git/index").read_bytes())
+            run = subprocess.run(["scripts/check-starter.sh", "--portable"], cwd=self.work,
+                                 capture_output=True, text=True, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+            self.assertEqual(run.returncode, 0 if ok else 1, run.stdout + run.stderr)
+            self.assertIn("Workflow evidence verified" if ok else "is uncovered", run.stdout)
+            self.assertEqual(before, (self.state(), git(self.work, "show-ref"), (self.work / ".git/index").read_bytes()))
+
+        for change in ("- Task: T7", "- Task: T3\n- New instruction"):
+            path = self.work / "CLAUDE.md"
+            path.write_text(path.read_text().replace("- Task: T3", change))
+            git(self.work, "commit", "-qam", "Alter resolution", "--amend")
+            check(False)
+            git(self.work, "reset", "-q", "--hard", merged)
+            check(True)
+
     def test_merge_keeps_current_work_lines(self):
         base = self.current_work_conflict(**{"docs/other": "from base\n"})
         head = git(self.work, "rev-parse", "HEAD")

@@ -674,6 +674,16 @@ def _require_commands(record, task, checks, revision, red=None):
         raise ValueError("Incomplete evidence. Repeat the required test, callers and lint before integration")
 
 
+def _exception_outcome(kind, fields):
+    if kind == "documentation" and fields.get("Checks") not in ("pass", "none available"):
+        raise ValueError("Documentation proof requires passing checks or none available")
+    if kind == "tests-only" and (fields.get("Unchanged") != "pass" or
+                                 not re.fullmatch(r"fail|[1-9]\d* failures?", fields.get("Failure", ""))):
+        raise ValueError("Tests-only proof requires a pass and an expected failure")
+    if kind == "verification" and fields and fields.get("Result") != "pass":
+        raise ValueError("Verification proof requires a passing result")
+
+
 def collect(store, record, task, owner, proof, *, approved):
     """The main agent confirms the scope and effective controls before collection."""
     _require_mutable(record, task)
@@ -700,6 +710,7 @@ def collect(store, record, task, owner, proof, *, approved):
         red = worker.get("red") or {}
         if red.get("commit") != proof.get("test") or not all(red.get("fields", {}).get(key) for key in required):
             raise ValueError("Save the Red fields of this test commit before collection")
+    _exception_outcome(proof["kind"], (worker.get("red") or {}).get("fields") or proof.get("evidence") or {})
     if required:
         fields = worker["red"]["fields"] if store.project != store.team else None
         _require_commands(record, task, proof["checks"], revision, fields)
@@ -1264,6 +1275,7 @@ def _progress_evidence(team, key, item, revision):
                   decisions=[_progress_text(value) for value in decisions],
                   checks=_progress_checks(proof["checks"], tip, checkout["code"]))
     evidence = item["red"]["fields"] if item.get("red") else proof.get("evidence")
+    _exception_outcome(proof["kind"], evidence or {})
     if evidence:
         public["evidence"] = _evidence_fields(evidence)
     if proof.get("sequence"):

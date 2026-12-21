@@ -962,6 +962,8 @@ def batch(holder, data):
             recorded = re.findall(r"(?m)^- Test fixes: (.+)$", saved[0])
             require(len(recorded) <= 1)
             require((json.loads(recorded[0]) if recorded and recorded != ["none"] else []) == proof.get("fixes", []))
+        if kind in ("tests-only", "verification-only"):
+            require(fields.get("Revision") == tip)
         if kind != "build":
             print(holder, "Proof", tag, kind, "|", joined, "| Commits:", *commits)
         elif sys.argv[2] != ".":
@@ -1559,10 +1561,33 @@ $full"
         problem=
         allowed=
         case $kind in
-          setup) [ "$criteria" = none ] || problem="names criteria. A setup task has none." ;;
+          setup)
+            [ "$criteria" = none ] || problem="names criteria. A setup task has none."
+            case $(field "$line" After) in
+              fail | failed | skipped) problem="requires a successful final demonstration" ;;
+            esac ;;
+          documentation)
+            case $(field "$line" Checks) in
+              pass | "none available") ;;
+              *) problem="needs passing documentation checks or none available" ;;
+            esac ;;
           verification-only)
-            [ -n "$(resolve "$(field "$line" Revision)")" ] ||
-              problem="names a revision that is absent from the code repo" ;;
+            checked=$(resolve "$(field "$line" Revision)")
+            if [ -z "$checked" ] || ! git -C "$code" merge-base --is-ancestor "$checked" HEAD; then
+              problem="names a revision outside the code history"
+            elif [ "$(field "$line" Result)" != pass ]; then
+              problem="requires a passing run"
+            elif [ "$code" = . ] && ! git merge-base --is-ancestor "$checked" "${terminal%% *}^"; then
+              problem="claims a run after the proof"
+            elif [ "$code" = . ]; then
+              delta=$(git diff --name-only --no-renames "$checked" "${terminal%% *}^" --) ||
+                history_failure "the verified inputs"
+              while IFS= read -r file; do
+                [ -z "$file" ] || record_path "$file" || problem="has changed code since the recorded run"
+              done <<EOF
+$delta
+EOF
+            fi ;;
           tests-only)
             if [ -z "$test_commit" ] || ! tested=$(resolve "$test_commit") ||
               ! git -C "$code" merge-base --is-ancestor "$tested" HEAD; then
@@ -1570,9 +1595,18 @@ $full"
             else
               outside=$(outside_tests "$tested") || history_failure "the test changes at $tested"
               [ -z "$outside" ] || problem="has a test commit that changes a file outside the test paths:$outside"
+              if [ "$(field "$line" Unchanged)" != pass ] ||
+                ! printf '%s\n' "$(field "$line" Failure)" | grep -Eq '^(fail|[1-9][0-9]* failures?)$'; then
+                problem="requires a pass on unchanged code and the expected failure on the broken copy"
+              fi
               # A tests-only task can end at the last correction.
               listed=$(test_fixes "$tested" HEAD) || problem="has an invalid test correction"
               allowed="$tested $listed"
+              checked=$(resolve "$(field "$line" Revision)")
+              case " $allowed " in
+                *" $checked "*) [ -n "$checked" ] || problem="has no tested revision" ;;
+                *) problem="names an unrelated tested revision" ;;
+              esac
             fi ;;
           refactoring)
             early=$(resolve "$(field "$line" Before)")
@@ -1580,6 +1614,9 @@ $full"
             if [ -z "$early" ] || [ -z "$late" ] || [ "$early" = "$late" ] ||
               ! git -C "$code" merge-base --is-ancestor "$early" "$late"; then
               problem="has a Before revision that is not a strict ancestor of its After revision"
+            elif ! git -C "$code" merge-base --is-ancestor "$late" HEAD ||
+              [ "$(field "$line" Result)" != pass ]; then
+              problem="requires passing regression results for both revisions in this history"
             fi ;;
         esac
         # Check the commits that the task claims.
@@ -1596,6 +1633,20 @@ $full"
           short=$(git -C "$code" rev-parse --short "$full") || history_failure "commit $full"
           files=$(git -C "$code" log -1 -m --first-parent --format= --name-only --no-renames "$full" --) ||
             history_failure "the changes at $short"
+          if [ "$kind" = refactoring ]; then
+            if [ "$code" = . ] && [ "$full" = "${terminal%% *}" ]; then
+              while IFS= read -r file; do
+                [ -z "$file" ] || record_path "$file" || problem="changes code after verification"
+              done <<EOF
+$files
+EOF
+              continue
+            fi
+            if [ "$early" = "$full" ] || ! git -C "$code" merge-base --is-ancestor "$early" "$full" ||
+              ! git -C "$code" merge-base --is-ancestor "$full" "$late"; then
+              problem="claims a change outside its verified revisions"
+            fi
+          fi
           case $kind in setup | documentation | refactoring) validated="$validated $full" ;; esac
           while IFS= read -r file; do
             [ -n "$file" ] || continue

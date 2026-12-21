@@ -954,6 +954,15 @@ line. In a companion, the lines go in companion progress commits only.
   - verification-only: Command, Revision, Result
   - refactoring: Tests, Command, Before, After, Result, Covered
 
+For verification-only proof, `Result` must be `pass` on the unchanged
+revision. For refactoring, `Result: pass` confirms the regression run
+passed both before and after the claimed changes. Record each revision.
+For tests-only proof, use `Unchanged: pass` and record the expected
+failure on the disposable defect as `Failure: fail` or a positive count
+such as `Failure: 1 failure`. Keep the defect and reason in `Defect`.
+Documentation `Checks` must be `pass` or `none available`. Keep setup
+before and after observations and recovered verification distinct.
+
 ### Recovery
 A test that was committed together with its implementation, or an
 implementation without a Red line, is a process violation. A recorded

@@ -161,9 +161,10 @@ def distribution_git(directory, *args):
 
 
 CONTROLS = {
-    "scripts/pr_candidate.py": ("PIN_PROTOCOL", "EVIDENCE_PROTOCOL", "GIT_POLICY_PROTOCOL"),
+    "scripts/pr_candidate.py": ("PIN_PROTOCOL", "EVIDENCE_PROTOCOL", "GIT_POLICY_PROTOCOL",
+                                 "INDEPENDENT_EVIDENCE_PROTOCOL"),
     "scripts/anchor_git.py": ("ANCHOR_GIT_PROTOCOL",),
-    "scripts/anchor_worker.py": ("ANCHOR_WORKER_PROTOCOL",),
+    "scripts/anchor_worker.py": ("ANCHOR_WORKER_PROTOCOL", "INDEPENDENT_EVIDENCE_PROTOCOL"),
     "scripts/anchor_local.py": (),
     "scripts/merge_check.py": (),
 }
@@ -217,7 +218,9 @@ def install(home, project, team, source, pin):
     controls = validate_installation(stage, pin, create=True)
     # These are directly executed by the verifier. A valid Python file
     # can still lack a usable interpreter or reside on a noexec volume.
-    for executable in (controls.git_policy, controls.worker):
+    from pr_candidate import probe_evidence
+    probe_evidence(controls.worker, stage)
+    for executable in (controls.git_policy,):
         try:
             subprocess.run([executable, "--anchor-probe"], cwd=stage, check=True,
                            env={"PATH": os.environ["PATH"], "PYTHONNOUSERSITE": "1"},
@@ -808,7 +811,8 @@ def review_context(evidence, revision, pin):
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", runtimes[0]["image"])):
         raise ValueError("require a single approved image for reuse")
     # Include command order: a reordering can change the outcome.
-    context = digest([evidence.binding, pin, runtimes, profile, list(profile["commands"]),
+    from pr_candidate import INDEPENDENT_EVIDENCE_PROTOCOL
+    context = digest([evidence.binding, pin, INDEPENDENT_EVIDENCE_PROTOCOL, runtimes, profile, list(profile["commands"]),
                       os.environ.get("ANCHOR_UPGRADE_PREVIEW"), os.environ.get("ANCHOR_TEST_APPROVAL"),
                       os.environ.get("ANCHOR_REQUIRED_CHECKS")])
     return profile, runtimes[0], context

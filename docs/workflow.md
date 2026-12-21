@@ -565,6 +565,12 @@ After successful review checks read the JSON lines array in
 `$notices_dir/result`. Pass these notices to the reviewer as private data.
 Ignore worker logs for this decision. A missing result stops review.
 
+Use a launcher, verifier and supervisor with independent evidence protocol
+1. A successful generic probe or an older review cannot supply the
+required evidence receipt. Preserve older reports. When proof predates
+the current capability, restore compatible controls and run fresh isolated
+checks before publication. Keep the same registered review mode.
+
 The shell function uses the protected command. The older CLI command
 `pinned` and direct calls are diagnostics only. For example,
 `python3 scripts/pr_candidate.py snapshot <new-directory>` returns roots and

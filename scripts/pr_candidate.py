@@ -751,6 +751,18 @@ def mapped_test_paths(project, team, revision):
     return result
 
 
+def probe_evidence(worker, directory):
+    """Probe in private storage, without a candidate request or host secrets."""
+    try:
+        result = subprocess.run([worker, "--anchor-probe"], check=True, cwd=directory,
+                                env={"PATH": os.defpath, "HOME": str(directory), "TMPDIR": str(directory)},
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("cannot probe independent evidence support, restore the worker and retry") from error
+    if result.stdout.strip() != f"anchor-evidence-v{INDEPENDENT_EVIDENCE_PROTOCOL}".encode():
+        raise ValueError("incompatible evidence worker, upgrade the supervisor and retry")
+
+
 def isolated_checks(project, team, operation, worker):
     """Request one run from a trusted, host-selected isolation supervisor.
 
@@ -770,6 +782,8 @@ def isolated_checks(project, team, operation, worker):
     try:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            if os.environ.get("ANCHOR_VALIDATOR") and operation != "readiness":
+                probe_evidence(worker, root)
             copies = snapshot(project, team, root / "candidate")
             revisions = {key: copies[key] for key in ("project_commit", "code_commit")}
             run = dict(revisions, run_id=secrets.token_hex(16), operation=operation)
@@ -824,6 +838,7 @@ def isolated_checks(project, team, operation, worker):
 
 
 PIN_PROTOCOL = 1
+INDEPENDENT_EVIDENCE_PROTOCOL = 1
 EVIDENCE_PROTOCOL = 1
 GIT_POLICY_PROTOCOL = 1
 WORKFLOW_FILES = (
@@ -873,6 +888,9 @@ def pinned(project, team, args):
     if f"PIN_PROTOCOL = {PIN_PROTOCOL}".encode() not in script.splitlines():
         raise ValueError("incompatible pin: retry with a trusted revision supporting isolated verification")
     if args.command == "protected":
+        capability = f"INDEPENDENT_EVIDENCE_PROTOCOL = {INDEPENDENT_EVIDENCE_PROTOCOL}".encode()
+        if capability not in script.splitlines():
+            raise ValueError("incompatible evidence verifier, restore a compatible trusted pin and retry")
         if (not authenticated or not outside(Path(GIT))
                 or b"GIT_POLICY_PROTOCOL = 1" not in script.splitlines()):
             raise ValueError("restore trusted Git policy, independent evidence and compatible pin")

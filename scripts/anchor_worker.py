@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 
 ANCHOR_WORKER_PROTOCOL = 1
+INDEPENDENT_EVIDENCE_PROTOCOL = 1
 
 
 def docker(runtime, *argv, stdin=None, capture=False):
@@ -289,7 +290,9 @@ def main():
     print(json.dumps(dict(result, isolated=True, status="passed")))
 
 
-if __name__ == "__main__" and sys.argv[1:] != ["--anchor-probe"]:
+if __name__ == "__main__" and sys.argv[1:] == ["--anchor-probe"]:
+    print(f"anchor-evidence-v{INDEPENDENT_EVIDENCE_PROTOCOL}")
+elif __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:

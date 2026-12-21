@@ -629,10 +629,11 @@ starter_path() {
   esac
   return 1
 }
-# Prints "<id> <open or done> <test commit or none> <test fixes>" for each task.
+# Prints "<id> <open or done> <criteria count> <test commit or none> <test fixes>"
+# for each task.
 # shellcheck disable=SC2016
 task_states='
-  function flush() { if (id != "") print id, state, (first == "" ? "none" : first), fixes }
+  function flush() { if (id != "") print id, state, criteria + 0, (first == "" ? "none" : first), fixes }
   function hashes(line,    found) {
     sub(/^[^:]*:/, "", line)
     while (match(line, /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+/)) {
@@ -644,8 +645,9 @@ task_states='
   /^## / {
     flush()
     id = ""
-    if ($2 ~ /^T[0-9]+:$/) { id = substr($2, 1, length($2) - 1); state = "open"; first = fixes = "" }
+    if ($2 ~ /^T[0-9]+:$/) { id = substr($2, 1, length($2) - 1); state = "open"; first = fixes = ""; criteria = 0 }
   }
+  id != "" && /^- Criteria:/ { line = $0; while (match(line, /AC[0-9]+/)) { criteria++; line = substr(line, RSTART + RLENGTH) } }
   id != "" && /^- Done:[ \t]*yes[ \t\r]*$/ { state = "done" }
   id != "" && /^- Test commit:/ { first = hashes($0); sub(/^ /, "", first); sub(/ .*/, "", first) }
   id != "" && /^- Test fixes:/ { fixes = hashes($0) }
@@ -694,6 +696,21 @@ for line in sys.stdin:
     except (ValueError, KeyError, TypeError, AttributeError):
         continue
 ' "$2"
+}
+# A workflow record holds no code. An instruction file tells Claude how to act.
+record_path() {
+  case $1 in
+    specs/_template/*) return 1 ;;
+    specs/*/spec.md | specs/*/plan.md | specs/*/tasks.md | docs/handoff.md | \
+    docs/lessons-learned.md | docs/decisions/*.md | SPEC.md | CLAUDE.md) return 0 ;;
+  esac
+  return 1
+}
+instruction_path() {
+  case $1 in
+    CLAUDE.md | */CLAUDE.md | AGENTS.md | */AGENTS.md | REVIEW.md | .claude/* | .agents/*) return 0 ;;
+  esac
+  return 1
 }
 # field LINE KEY: prints the value of one field of a record line.
 field() {
@@ -839,6 +856,7 @@ else
   roots=
   stubs=
   recovered_tasks=
+  older_tasks=0
   resolve() { git -C "$code" rev-parse -q --verify "$1^{commit}" 2>/dev/null; }
   # The globs of the "Test paths" line, relative to the code repo. In a case
   # pattern one star also matches a slash.
@@ -869,7 +887,7 @@ EOF
       old_tasks=$(git show "$before:$dir/tasks.md" 2>/dev/null | awk "$task_states" |
         awk '$2 == "done" { print $1 }')
     fi
-    while read -r id state test_commit fixes; do
+    while read -r id state criteria test_commit fixes; do
       [ -n "$id" ] || continue
       mine=$(printf '%s\n' "$records" | awk -v tag=" $number $id:" '
         { line = $0; sub(/^[^ ]+ /, "", line) }
@@ -918,7 +936,10 @@ $full"
 $full $number $id"
         fi
       done
-      if printf '%s\n' "$old_tasks" | grep -Fxq "$id"; then continue; fi
+      if printf '%s\n' "$old_tasks" | grep -Fxq "$id"; then
+        older_tasks=$((older_tasks + 1))
+        continue
+      fi
       # A recovered verification is proof made after a process violation. It
       # passes only when it is complete, and it is never test-first evidence.
       recovered=$(record Recovered)
@@ -945,8 +966,95 @@ $full $number $id"
         fi
         continue
       fi
-      # Evidence integrity. A proof replaces the pair.
-      [ -z "$(record Proof)" ] || continue
+      # An exception replaces the pair only with every field of its kind.
+      proof=$(record Proof)
+      if [ -n "$proof" ]; then
+        line=${proof#* }
+        kind=$(printf '%s\n' "$line" | sed 's/^Proof [0-9]* T[0-9]*:[[:space:]]*//; s/[[:space:]]*|.*$//')
+        what="exception proof: $number $id"
+        why='An exception replaces test-first evidence only with the proof for its kind.'
+        next="Correct the record, then run scripts/check-starter.sh again."
+        case $kind in
+          setup) keys='Check Before After' ;;
+          documentation) keys='Location Old Correction Verified Diff Checks' ;;
+          tests-only) keys='Behavior Test Command Revision Unchanged Defect Failure' ;;
+          verification-only) keys='Command Revision Result' ;;
+          refactoring) keys='Tests Command Before After Result Covered' ;;
+          *)
+            refuse "$what has an unknown kind: ${kind:-none}" "$why" \
+              "Use one of these kinds: setup, documentation, tests-only, verification-only, refactoring." "$next"
+            continue ;;
+        esac
+        missing=
+        for key in $keys; do
+          [ -n "$(field "$line" "$key")" ] || missing="$missing $key"
+        done
+        if [ -n "$missing" ]; then
+          refuse "$what $kind is missing:$missing" "$why" "Write every field of the $kind proof." "$next"
+          continue
+        fi
+        problem=
+        tested=
+        if [ -n "$test_commit" ]; then tested=$(resolve "$test_commit"); fi
+        allowed=
+        for h in $tested $fixes; do
+          if full=$(resolve "$h"); then allowed="$allowed $full"; fi
+        done
+        case $kind in
+          setup) [ "$criteria" -eq 0 ] || problem="names criteria. A setup task has none." ;;
+          verification-only)
+            [ -n "$(resolve "$(field "$line" Revision)")" ] ||
+              problem="names a revision that is absent from the code repo" ;;
+          tests-only)
+            if [ -z "$tested" ]; then
+              problem="names a test commit that is absent from the code repo"
+            else
+              outside=$(git -C "$code" diff-tree --no-commit-id --name-only -r --root "$tested" |
+                while IFS= read -r file; do is_test_path "$file" || printf ' %s' "$file"; done)
+              [ -z "$outside" ] || problem="has a test commit that changes a file outside the test paths:$outside"
+            fi ;;
+          refactoring)
+            early=$(resolve "$(field "$line" Before)")
+            late=$(resolve "$(field "$line" After)")
+            if [ -z "$early" ] || [ -z "$late" ] || [ "$early" = "$late" ] ||
+              ! git -C "$code" merge-base --is-ancestor "$early" "$late"; then
+              problem="has a Before revision that is not a strict ancestor of its After revision"
+            fi ;;
+        esac
+        # Check the commits that the task claims.
+        here=$(field "$line" Commits | tr ',' ' ')
+        [ "$code" != . ] || here="$here ${proof%% *}"
+        for h in $here; do
+          [ -z "$problem" ] || break
+          if ! full=$(resolve "$h"); then
+            problem="names a commit that is absent from the code repo: $h"
+            break
+          fi
+          case " $allowed " in *" $full "*) continue ;; esac
+          short=$(git -C "$code" rev-parse --short "$full")
+          files=$(git -C "$code" log -1 -m --first-parent --format= --name-only "$full")
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            case $kind in
+              documentation | refactoring)
+                if is_test_path "$file"; then problem="has a commit that changes a test path: $short $file"; fi
+                if [ "$kind" = documentation ] && instruction_path "$file"; then
+                  # The reviewer decides whether the change alters how Claude acts.
+                  echo "REVIEW $number $id: documentation commit $short changes an instruction file: $file"
+                fi ;;
+              tests-only | verification-only)
+                record_path "$file" || problem="claims a code commit: $short" ;;
+            esac
+          done <<EOF
+$files
+EOF
+        done
+        if [ -n "$problem" ]; then
+          refuse "$what $kind $problem" "$why" \
+            "Correct the record, or use the kind that fits the change." "$next"
+        fi
+        continue
+      fi
       red=$(record Red)
       green=$(record Green)
       what="test-first evidence: $number $id"
@@ -1081,6 +1189,9 @@ EOF
 $tasks
 EOF
   done
+  if [ "$older_tasks" -gt 0 ]; then
+    echo "NOTICE older tasks: $older_tasks task(s) were done before this check. Their test-first evidence was not checked."
+  fi
   progress=
   for c in $examined; do
     short=$(git -C "$code" rev-parse --short "$c")

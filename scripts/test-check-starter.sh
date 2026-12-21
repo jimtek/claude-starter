@@ -1836,6 +1836,100 @@ run_case "an upgrade cannot conceal the source of a rename" pass \
    grep -Fq app.py "$tmp/check.out" && git reset -q --hard HEAD~1 &&
    upgrade docs/workflow.md && verified'
 
+section "Task merge coverage"
+merge_fixture() {
+  if [ "$1" = companion ]; then team_setup; else project; fi || return 1
+  planned_feature || return 1
+  python3 -I - "$1" "$2" <<'PY'
+from pathlib import Path
+import json, subprocess, sys
+paired = sys.argv[1] == "companion"
+count = int(sys.argv[2])
+code = Path("../team" if paired else ".")
+def git(*args, root=code):
+    return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+def save(message, root=code):
+    git("add", "-A", root=root)
+    git("commit", "-q", "--allow-empty", "-m", message, root=root)
+    return git("rev-parse", "HEAD", root=root)
+def checks(commands, revision):
+    return [dict(command=c, revision=revision, count=1, status=0) for c in commands]
+def verify(ok, revision):
+    result = subprocess.run(["scripts/check-starter.sh"], capture_output=True, text=True)
+    short = git("rev-parse", "--short", revision)
+    assert result.returncode == (0 if ok else 1), result.stdout + result.stderr
+    if ok:
+        assert "COVERED " + short + " by integration" in result.stdout, result.stdout
+    else:
+        for word in (short, "uncovered", "Why:", "Correct:", "Next:"):
+            assert word in result.stdout, result.stdout
+task_file = Path("specs/999-fixture/tasks.md")
+tasks = ["T" + str(i+1) for i in range(count)]
+initial = "Status: approved\nApproval: user\n\n" + "".join(
+    f"## {t}: Item\n- Criteria: AC1, AC2\n- Test commit: none\n- Done: no\n\n" for t in tasks)
+task_file.write_text(initial)
+save("Plan workers", Path("."))
+start = git("rev-parse", "HEAD")
+project = git("rev-parse", "HEAD", root=Path("."))
+def build(fault):
+    git("reset", "-q", "--hard", project, root=Path("."))
+    items, commands, tips = {}, ["caller", "lint"], []
+    culprit = None
+    for i,t in enumerate(tasks):
+        git("reset", "-q", "--hard", start)
+        if fault == "ancestor" + str(i):
+            (code/"unrelated").write_text("outside")
+            culprit = save("Unrelated")
+        name = "test_" + str(i)
+        (code/"tests").mkdir(exist_ok=True)
+        (code/"tests"/name).write_text(name)
+        fields = dict(Criterion="AC1", Test=name, Command=name, Revision="tree", Expected="missing", Observed="missing")
+        red = "Red 999 " + t + ": " + " | ".join(k + ": " + v for k,v in fields.items())
+        test = save("Test" if paired else "Test\n\n" + red)
+        (code/("work" + str(i))).write_text("ready")
+        green = f"Green 999 {t}: Test: {name} | Command: {name} | Result: pass"
+        tip = save("Implement" if paired else "Implement\n\n" + green)
+        tips.append(tip)
+        proof = dict(task=t, kind="build", revision=tip, test=test, checks=checks([name,"caller","lint"],tip))
+        if paired: proof["evidence"]=fields
+        items[t] = dict(commits=[tip,test], proof=proof)
+    git("reset", "-q", "--hard", tips[0])
+    steps = []
+    for i,tip in enumerate(tips[1:],1):
+        git("merge", "-q", "--no-ff", "-m", "Integrate", tip)
+        if i == 1 and fault in ("extra", "work0", "tests/test_0", "delete", "mode"):
+            if fault == "delete": (code/"work0").unlink()
+            elif fault == "mode": (code/"work0").chmod(0o755)
+            else: (code/fault).write_text("altered")
+            git("add", "-A")
+            git("commit", "-q", "--amend", "--no-edit")
+        revision = git("rev-parse", "HEAD")
+        steps.append(dict(revision=revision, checks=checks(commands+["test_"+str(k) for k in range(i+1)],revision)))
+    data = dict(steps[-1], tasks=items)
+    if count>2 and fault != "missing": data["intermediate"]=steps[:-1]
+    if fault == "partial": data["checks"].pop()
+    if fault == "failed": data["checks"][0]["status"]=1
+    if fault == "copied": data["checks"][0]["revision"]=tips[0]
+    if fault == "unrelated": data["revision"]=start
+    current = initial
+    for item in items.values():
+        current=current.replace("Test commit: none","Test commit: "+item["proof"]["test"],1)
+    task_file.write_text(current.replace("Done: no","Done: yes"))
+    save("Progress" if fault == "absent" else "Record integrated task progress\n\n"+json.dumps(data),Path("."))
+    verify(not fault, culprit or (steps[0]["revision"] if fault=="missing" else revision))
+
+build(None)
+for case in (["missing"] if count>2 else ["absent","extra","work0","tests/test_0","delete","mode",
+                                        "ancestor0","ancestor1","partial","failed","copied","unrelated"]):
+    build(case)
+    build(None)
+PY
+}
+for layout in standalone companion; do
+  run_case "validate a single $layout task merge" pass 'merge_fixture "$layout" 2'
+  run_case "require each intermediate $layout task merge" pass 'merge_fixture "$layout" 3'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

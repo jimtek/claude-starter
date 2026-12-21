@@ -1103,10 +1103,22 @@ else
   }
   # The globs of the "Test paths" line, relative to the code repo. In a case
   # pattern one star also matches a slash.
-  test_globs=$(listed_test_paths 2>/dev/null | awk -v top="/${repo_top-}/" '
-    { if (top != "//" && index($0, top) == 1) $0 = substr($0, length(top) + 1)
+  paths=$(listed_test_paths) || paths=
+  if [ "$protected" = yes ] && [ "$code" != . ] && [ -n "${ANCHOR_TEAM_TEST_PATHS-}" ]; then
+    paths=$ANCHOR_TEAM_TEST_PATHS
+  fi
+  if ! test_globs=$(printf '%s\n' "$paths" | awk -v top="/${repo_top-}/" '
+    {
+      if (top != "//" && index($0, top) == 1) $0 = substr($0, length(top) + 1)
+      if (top != "//" && ($0 ~ /^\// || $0 ~ /(^|\/)\.\.?($|\/)/)) exit 1
       gsub(/[*][*]/, "*")
-      print }')
+      print
+    }'); then
+    refuse "test path mapping: cannot resolve companion tests" \
+      "A stale path hides test changes." "Check the registered team root and test paths." \
+      "Run scripts/check-starter.sh again."
+    exit 1
+  fi
   is_test_path() {
     while IFS= read -r glob; do
       [ -n "$glob" ] || continue

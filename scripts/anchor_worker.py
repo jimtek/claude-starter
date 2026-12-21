@@ -79,11 +79,13 @@ def run_container(runtime, tree, directory, checks, *, capture=False):
                 "-w", "/work", "--entrypoint", "/bin/sh", image, "-ec",
                 "chmod 1777 /tmp && exec tar --no-same-owner -xf -", "load", stdin=stream)
         output = None
+        mapping = runtime.get("test_paths")
+        options = ["-e", "ANCHOR_TEAM_TEST_PATHS=" + "\n".join(mapping)] if mapping else []
         for check in checks:
             output = run("--user=65534:65534", "-v", name + ":/work:ro", "-v", scratch + ":/tmp",
                 "-w", "/work/tree/" + directory, "-e", "HOME=/tmp",
                 "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory",
-                "-e", "GIT_CONFIG_VALUE_0=*", "--entrypoint", check[0], image, *check[1:], capture=capture)
+                "-e", "GIT_CONFIG_VALUE_0=*", *options, "--entrypoint", check[0], image, *check[1:], capture=capture)
         return output
     finally:
         failures = []
@@ -118,6 +120,7 @@ def suite(q, session, runtime):
 
     verify()
     report = {}
+    profile = {k: v for k, v in runtime.items() if k != "client"}
     if operation != "readiness":
         binding = q["evidence"]
         validator = q["validator"]
@@ -127,6 +130,7 @@ def suite(q, session, runtime):
             raise ValueError("invalid protected evidence inputs")
         # This invocation has its own scratch volume. Only the checker runs
         # here. Candidate setup and commands receive neither code nor output.
+        runtime = dict(runtime, test_paths=binding.get("test_paths"))
         command = ["/bin/sh", "-c", validator, "checker", "--protected-evidence",
                    binding["base"], os.path.relpath(copies[1], copies[0])]
         try:
@@ -151,7 +155,6 @@ def suite(q, session, runtime):
     elif targeted:
         # This session is private to the installed controller and worker.
         plan = json.loads(selection.read_text())
-        profile = {k: v for k, v in runtime.items() if k != "client"}
         if (plan["heads"] != [q["project_commit"], q["code_commit"]]
                 or plan["runtime"] != profile or not plan["commands"]):
             raise ValueError("review selection changed, repeat verification")

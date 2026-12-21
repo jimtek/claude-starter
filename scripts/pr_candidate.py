@@ -588,6 +588,28 @@ def verify(project, team, feature, *, worker=None, evidence=None):
     print("Verified code commit " + revisions[team])
 
 
+def mapped_test_paths(project, team, revision):
+    """Strip only the registered prefix, before the snapshot moves."""
+    if project == team or not git(project, "ls-tree", revision, "--", "CLAUDE.md"):
+        return []
+    rules = git(project, "show", revision + ":CLAUDE.md").decode()
+    lines = re.findall(r"(?m)^- Test paths:(.*)$", rules)
+    if not lines:
+        return []
+    if len(lines) != 1:
+        raise ValueError("ambiguous companion test path mapping")
+    prefix = "/" + os.environ.get("ANCHOR_REGISTERED_TEAM", str(team)) + "/"
+    result = []
+    for path in lines[0].replace("\x60", "").split(","):
+        path = path.strip()
+        relative = path.removeprefix(prefix)
+        if (not relative.isprintable() or "\\" in relative
+                or any(part in ("", ".", "..") for part in relative.split("/"))):
+            raise ValueError("invalid companion test path, check the registered team root")
+        result.append(relative)
+    return result
+
+
 def isolated_checks(project, team, operation, worker):
     """Request one run from a trusted, host-selected isolation supervisor.
 
@@ -618,7 +640,8 @@ def isolated_checks(project, team, operation, worker):
                 base = session_base()
                 if not base or not re.fullmatch(HASH, pin) or not script:
                     raise ValueError("missing protected base or evidence validator")
-                request.update(validator=script, evidence=dict(base=base, pin=pin,
+                paths = mapped_test_paths(project, team, revisions["project_commit"])
+                request.update(validator=script, evidence=dict(base=base, pin=pin, test_paths=paths,
                                digest=hashlib.sha256(script.encode()).hexdigest()))
             process = subprocess.run(
                 [worker], cwd=root, input=json.dumps(request).encode(), stdout=subprocess.PIPE,
@@ -744,6 +767,7 @@ def pinned(project, team, args):
         env = dict(os.environ)
         if args.command == "protected" and args.base_sha:
             env["ANCHOR_BASE_SHA"] = args.base_sha
+            env["ANCHOR_REGISTERED_TEAM"] = str(args.live_roots[1] if args.live_roots else team)
         if independent:
             if args.notices:
                 output = args.notices

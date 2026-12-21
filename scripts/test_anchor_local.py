@@ -3011,6 +3011,95 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                     self.assertEqual(policy("-C", copy, "update-ref", "-d", "refs/anchor/base").returncode, 125)
                 self.assertEqual(git(team, "rev-parse", "refs/anchor/base"), head)
 
+    def test_recovered_task_stays_unpublished_until_review_succeeds(self):
+        # A recovered verification can be reviewed. Only a successful independent review opens publication.
+        import re, shutil, subprocess
+        from test_pr_candidate import git, commit
+        starter = Path(__file__).resolve().parents[1]
+        worker = '''import json
+q = json.load(sys.stdin)
+print(json.dumps(dict(q, isolated=True, **({} if '--anchor-hook' in sys.argv else {'clean': True}), status="passed")))
+'''
+
+        def save(repo, message):
+            git(repo, "add", "-A")
+            git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", message)
+            return git(repo, "rev-parse", "HEAD")
+
+        def checker(project, label):
+            run = subprocess.run(["scripts/check-starter.sh", "--portable"], cwd=project,
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn(label, run.stdout)
+            self.assertIn("Workflow evidence verified", run.stdout)
+
+        for home, project, team in (args for args, _ in self.git_fixture(worker)):
+            # The second layout reuses the project as a companion with its own feature.
+            number = "001" if project == team else "002"
+            feature = f"specs/{number}-demo"
+            label = f"NOTICE {number} T1: recovered verification, not test-first: independent review required"
+            args = home, project, team, feature
+            shutil.rmtree(project / "specs", ignore_errors=True)
+            # An approved project that holds the real checker.
+            for name in ("README.md", "CLAUDE.md", "SPEC.md", "REVIEW.md", ".gitignore", "tests/README.md",
+                         ".claude/settings.json"):
+                (project / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(starter / name, project / name)
+            for name in ("docs", "scripts", "specs/_template", ".anchor", ".claude/skills", ".githooks"):
+                shutil.copytree(starter / name, project / name, dirs_exist_ok=True)
+            for name in ("CLAUDE.md", "SPEC.md", "REVIEW.md", "scripts/run-checks.sh"):
+                path = project / name
+                path.write_text(re.sub(r"\{\{[A-Z_]*\}\}", "filled in", path.read_text()))
+            spec = project / "SPEC.md"
+            spec.write_text(re.sub(r"(?m)^Status:.*$", "Status: approved", spec.read_text()))
+            if project != team:
+                (project / "docs/adopted-repo.md").write_text("# Adopted repo\n\n- Code repo: `../team`\n")
+                rules = project / "CLAUDE.md"
+                rules.write_text(re.sub(r"(?m)^If this file still has.*\n", "", rules.read_text()).replace(
+                    "@docs/handoff.md\n", "@docs/handoff.md\n@docs/adopted-repo.md\n"))
+            save(project, "Set up the project")
+            git(team, "update-ref", "refs/remotes/origin/main", "HEAD")
+            remote = self.root / ("remote-" + team.name)
+            remote.mkdir()
+            git(remote, "init", "--bare", "-q")
+            git(team, "remote", "add", "origin", str(remote))
+            # A human approved the scope. One commit then held the test and the implementation.
+            folder = project / feature
+            folder.mkdir(parents=True)
+            (folder / "spec.md").write_text(f"# {number}: Demo\n\nStatus: approved\nApproval: user\n\n"
+                                            "## Acceptance criteria\n- AC1: Demo\n")
+            (folder / "plan.md").write_text(f"# {number}: plan\n\nStatus: approved\nApproval: user\n")
+            path = folder / "tasks.md"
+            path.write_text(f"# {number}: tasks\n\nStatus: approved\nApproval: user\n\n## T1: Demo\n- Criteria: AC1\n"
+                            "- Test commit: none\n- Done: no\n\n## Reviews\n\n## Later\n")
+            save(project, "Approve the demo\n\nApproval: user")
+            earlier = git(team, "rev-parse", "HEAD")
+            (team / "tests").mkdir(exist_ok=True)
+            (team / "tests/test_demo.py").write_text("def test_demo(): pass\n")
+            (team / "app").write_text("new")
+            later = save(team, "Add the demo")
+            path.write_text(path.read_text().replace("- Done: no", "- Done: yes"))
+            save(project, "Record the recovered verification\n\n"
+                 f"Recovered {number} T1: Test: test_demo | Command: python3 tests/test_demo.py | Earlier: {earlier} | "
+                 f"Failure: 1 failure | Later: {later} | Result: pass | Decision: accepted, the work was shared")
+            with self.subTest(layout=team.name):
+                checker(project, label)
+                options = dict(default_branch="main", title="Checks", body="Verified", approve=lambda scope: True)
+                with self.assertRaisesRegex(ValueError, "review"):
+                    local.publish_local(*args, lookup=lambda route: None,
+                                        submit=lambda *a: self.fail("unexpected PR"), **options)
+                self.assertFalse(git(remote, "branch", "--list"))
+                self.save_fixture_review(args, path)
+                records = []
+
+                def submit(route, previous, title, body, revision):
+                    records.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+
+                local.publish_local(*args, lookup=lambda route: records[-1] if records else None,
+                                    submit=submit, **options)
+                self.assertEqual(git(remote, "rev-parse", "topic"), git(team, "rev-parse", "HEAD"))
+                checker(project, label)
+
     def test_worker_refreshes_only_candidate_revisions(self):
         # AC1, AC2: a fresh request can follow either repository moving.
         from test_pr_candidate import git, commit

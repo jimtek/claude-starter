@@ -67,6 +67,7 @@ GROUPS = [
         "test_copied_decision_cannot_authorize_another_report",
         "test_local_save_recovery",
         "test_registration_refuses_redirected_parents",
+        "test_recovered_task_stays_unpublished_until_review_succeeds",
     ],
     [
         "test_review_fields_stop_publication",

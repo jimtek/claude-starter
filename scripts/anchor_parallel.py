@@ -617,6 +617,10 @@ def _test_history(code, worker, proof):
     return commits
 
 
+def save_red(store, record, task, owner, commit, fields):
+    raise NotImplementedError("save the Red fields of a worker's test commit")
+
+
 def collect(store, record, task, owner, proof, *, approved):
     """The main agent confirms the scope and effective controls before collection."""
     _require_mutable(record, task)

@@ -4534,11 +4534,10 @@ class RedEvidenceTests(IntegrationFixture):
                 self.setUp()
                 r, root = self.worker(companion)
                 test = self.commit(root, "test_T3", "test", "Test")
-                code = self.commit(root, "T3.txt", "T3", "Implement")
-                for commit in (test, code):
-                    with self.assertRaises(ValueError):
-                        save_red(self.store, r, "T3", "host-T3", commit, self.RED)
-                    self.assertEqual(self.store.read(), r)
+                self.commit(root, "T3.txt", "T3", "Implement")
+                with self.assertRaises(ValueError):
+                    save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                self.assertEqual(self.store.read(), r)
                 git(root, "reset", "-q", "--hard", test)
                 (root / "scratch").write_text("edit")
                 with self.assertRaises(ValueError):

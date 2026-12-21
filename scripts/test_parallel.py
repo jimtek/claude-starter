@@ -4509,6 +4509,8 @@ class MergeProgressTests(WorkflowFixture):
         self.layout(paired)
         folder = self.repo / self.feature
         (self.repo / "SPEC.md").write_text("Status: approved\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions": {"ask": ["Edit(tests/**)"]}}))
         with (folder / "spec.md").open("a") as f:
             f.write("## Acceptance criteria\n- AC1: Each item exists\n")
         tasks = folder / "tasks.md"
@@ -4522,6 +4524,13 @@ class MergeProgressTests(WorkflowFixture):
         self.binding.update(project_commit=git(self.repo, "rev-parse", "HEAD"),
                             code_commit=git(self.team, "rev-parse", "HEAD"))
         git(self.team, "update-ref", "refs/remotes/origin/main", "HEAD")
+        import os
+        from unittest.mock import patch
+        decision = dict(roots=[str(self.repo),str(self.team)], versions=[
+            dict(workflow=self.binding["project_commit"], code=self.binding["code_commit"], paths=["tests/**"])])
+        context = patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(decision))
+        context.start()
+        self.addCleanup(context.stop)
         ids = ["T2", "T3", "T8"][:count]
         record = self.reserve(ids)
         for index, task in enumerate(ids):
@@ -4601,6 +4610,23 @@ class MergeProgressTests(WorkflowFixture):
 
     def test_three_automatic_workers_check_both_merges(self):
         self.exercise(True, "auto", 3)
+
+    def test_integration_keeps_approved_test_paths(self):
+        import os, anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(True, "manual", 2)
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+        candidate = a.combine(record, self.repo, self.team, self.root / "pair", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=""), self.assertRaisesRegex(ValueError, "test path"):
+            a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(self.store.read(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(git(self.team, 'rev-parse', 'HEAD'), candidate['revision'])
 
     def test_three_manual_workers_check_both_merges(self):
         self.exercise(False, "manual", 3)

@@ -1980,6 +1980,28 @@ run_case "a previously approved file cannot be hidden by a working link" pass \
    mv "$ft" ../held-tasks && ln -s ../../../held-tasks "$ft" &&
    reject_input "$ft" && rm "$ft" && mv ../held-tasks "$ft" && verified'
 
+section "Approved test paths"
+run_case "a broadened pattern cannot turn implementation into tests" pass \
+  'project && planned_feature && git update-ref refs/anchor/base refs/remotes/origin/main &&
+   mkdir -p src && echo early > src/early.py && red &&
+   test_paths "tests/**, src/early.py" && settings add ask "Edit(src/early.py)" && green &&
+   refused "test path approval" && git reset -q --hard HEAD~2 && red && green && verified'
+run_case "removing and restoring a test rule needs approval" pass \
+  'project && planned_feature && test_paths "other/**" && settings add ask "Edit(other/**)" &&
+   commit_all "Move test paths" && git restore --source HEAD~1 CLAUDE.md .claude/settings.json &&
+   commit_all "Restore paths" && refused "test path approval" && git reset -q --hard HEAD~2 && verified'
+run_case "permission removal cannot hide behind an unchanged declaration" pass \
+  'project && planned_feature && settings drop "Edit(tests/**)" && commit_all "Remove protection" &&
+   git restore --source HEAD~1 .claude/settings.json && commit_all "Restore protection" &&
+   portable_result 1 "test path approval" && git reset -q --hard HEAD~2 && verified'
+run_case "an approved new test path does not cover earlier production edits" pass \
+  'project && planned_feature && mkdir -p extra && echo code > extra/new.py && red &&
+   test_paths "tests/**, extra/**" && settings add ask "Edit(extra/**)" && green &&
+   export ANCHOR_PATH_HISTORY="$(git rev-parse HEAD) tests/**,extra/**" &&
+   refused "$tf has a combined commit" && git reset -q --hard HEAD~2 &&
+   red && test_paths "tests/**, extra/**" && settings add ask "Edit(extra/**)" && green &&
+   export ANCHOR_PATH_HISTORY="$(git rev-parse HEAD) tests/**,extra/**" && verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

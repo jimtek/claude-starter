@@ -3082,6 +3082,30 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             git(repo, "reset", "-q", "--hard", upgrade)
             self.assertEqual(checked(approval), upgrade)
 
+    def test_path_approval_survives_relocation_and_reuse(self):
+        import os, json
+        from unittest.mock import patch
+        from test_pr_candidate import commit, git
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, feature = args
+            if project == team:
+                continue
+            (project / "CLAUDE.md").write_text(f"- Test paths: /{team}/tests/**\n")
+            revision = commit(project)
+            version = dict(workflow=revision, code=heads()[1], paths=["tests/**"])
+            approval = dict(roots=[str(project), str(team)], versions=[version])
+            evidence = local.LocalEvidence(home, project, team)
+            with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(approval)):
+                with local.verified_session(args[:3], "main") as (active, unused):
+                    context = local.review_context(evidence, revision, active.pin)[2]
+                local.run_checks(*args[:3], "review", default_branch="main", base=heads()[1])
+            version["paths"] = ["src/**"]
+            with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(approval)):
+                with local.verified_session(args[:3], "main") as (active, unused):
+                    self.assertNotEqual(context, local.review_context(evidence, revision, active.pin)[2])
+                with self.assertRaisesRegex(ValueError, "test path"):
+                    local.run_checks(*args[:3], "verify", default_branch="main", base=heads()[1])
+
     def test_relocated_companion_preserves_test_paths(self):
         from test_pr_candidate import git, commit
         import json
@@ -3108,7 +3132,12 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 self.assertFalse(seen.exists())
                 rules.write_text(f"- Test paths: \x60/{team}/tests/**\x60, \x60/{team}/scripts/test_*.py\x60\n")
                 head = commit(project)
-                local.run_checks(*args, "verify", default_branch="main", base=base)
+                import os
+                from unittest.mock import patch
+                decision = dict(roots=[str(project), str(team)], versions=[
+                    dict(workflow=head, code=base, paths=["tests/**", "scripts/test_*.py"])])
+                with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(decision)):
+                    local.run_checks(*args, "verify", default_branch="main", base=base)
                 self.assertEqual(json.loads(seen.read_text()), ["tests/**", "scripts/test_*.py"])
                 self.assertEqual(git(project, "rev-parse", "HEAD"), head)
                 self.assertEqual(git(team, "rev-parse", "HEAD"), base)
@@ -3162,6 +3191,8 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         (project / "scripts").mkdir()
         (project / "SPEC.md").write_text("Status: approved\n")
         (project / "CLAUDE.md").write_text("- Test paths: tests/**\n")
+        (project / ".claude").mkdir()
+        (project / ".claude/settings.json").write_text(json.dumps({"permissions": {"ask": ["Edit(tests/**)"]}}))
         marker = self.root / "untrusted"
         for name in ("check-starter.sh", "check-risk.sh", "run-checks.sh"):
             path = project / "scripts" / name
@@ -3306,7 +3337,14 @@ print(json.dumps(dict(q, isolated=True, **({} if '--anchor-hook' in sys.argv els
                 rules = project / "CLAUDE.md"
                 rules.write_text(re.sub(r"(?m)^If this file still has.*\n", "", rules.read_text()).replace(
                     "@docs/handoff.md\n", "@docs/handoff.md\n@docs/adopted-repo.md\n"))
-            save(project, "Set up the project")
+            approved_project = save(project, "Set up the project")
+            import os, json
+            from unittest.mock import patch
+            decision = dict(roots=[str(project), str(team)], versions=[
+                dict(workflow=approved_project, code=git(team, "rev-parse", "HEAD"), paths=["tests/**"])])
+            approval = patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(decision))
+            approval.start()
+            self.addCleanup(approval.stop)
             git(team, "update-ref", "refs/remotes/origin/main", "HEAD")
             remote = self.root / ("remote-" + team.name)
             remote.mkdir()

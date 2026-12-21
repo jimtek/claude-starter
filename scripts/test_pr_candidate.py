@@ -1787,6 +1787,29 @@ class CandidateTests(unittest.TestCase):
                 git(self.repo, "commit", "-qm", "Record local final review", "--allow-empty")
                 verifier.check_delta(self.repo, reviewed, FEATURE, [])
 
+    def test_candidate_cannot_reclassify_its_changes(self):
+        import os, pr_candidate as verifier
+        from unittest.mock import patch
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("old")
+        base = commit(team)
+        path = self.repo / "CLAUDE.md"
+        path.write_text(f"- Test paths: /{team}/tests/**\n")
+        approved = commit(self.repo)
+        approval = dict(roots=[str(self.repo),str(team)],
+                        versions=[dict(workflow=approved, code=base, paths=["tests/**"])])
+        with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(approval)):
+            path.write_text(f"- Test paths: /{team}/tests/**, /{team}/src/**\n")
+            changed = commit(self.repo)
+            with self.assertRaisesRegex(ValueError, "test path"):
+                verifier.mapped_test_paths(self.repo, team, changed)
+            git(self.repo, "reset", "--hard", approved)
+            self.assertEqual(verifier.mapped_test_paths(self.repo, team, approved), ["tests/**"])
+        with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=""):
+            with self.assertRaisesRegex(ValueError, "test path"):
+                verifier.mapped_test_paths(self.repo, team, approved)
+
     def test_contributing_records_require_regular_blobs(self):
         import shutil
         other = self.repo / "specs/002-other"

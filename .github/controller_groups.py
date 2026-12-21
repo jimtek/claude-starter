@@ -44,6 +44,7 @@ GROUPS = [
         "test_worker_refreshes_only_candidate_revisions",
         "test_protected_fetch_binds_the_configured_branch",
         "test_upgrade_coverage_matches_the_approved_tree",
+        "test_path_approval_survives_relocation_and_reuse",
         "test_relocated_companion_preserves_test_paths",
         "test_linked_scope_cannot_cover_another_feature",
         "test_installed_evidence_check_precedes_project_commands",

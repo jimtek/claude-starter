@@ -157,6 +157,32 @@ class MergeCheckTests(unittest.TestCase):
         self.assertEqual(self.state(), before)
         self.assertEqual((self.work / "docs/lesson.md").read_text(), "lesson\n")
 
+    def test_concurrent_fetch_keeps_the_requested_base(self):
+        # Complete the other fetch inside the first call, before it returns.
+        head = self.feature({"topic": "feature"})
+        expected = self.advance_base({"later": "base"})
+        shim = self.work.parent / "git"
+        real = shutil.which("git")
+        marker = self.work.parent / "second"
+        shim.write_text(f"""#!/bin/sh
+set -e
+"{real}" "$@"
+if [ "$1" = fetch ]; then
+  "{real}" fetch -q . HEAD
+  "{real}" rev-parse FETCH_HEAD > "{marker}"
+fi
+""")
+        shim.chmod(0o755)
+        before = self.state()
+        run = self.check(env=dict(os.environ, PATH=str(shim.parent) + os.pathsep + os.environ["PATH"]))
+        self.assertEqual(marker.read_text().strip(), head)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout)["base_sha"], expected)
+        self.assertEqual(self.state(), before)
+        git(self.other, "tag", "main", "HEAD^")
+        git(self.other, "push", "origin", "refs/tags/main")
+        self.assertEqual(self.result()["base_sha"], expected)
+
     def test_fetch_fails(self):
         self.feature({"src/feature": "x\n"})
         git(self.work, "remote", "set-url", "origin", str(self.remote) + "-missing")

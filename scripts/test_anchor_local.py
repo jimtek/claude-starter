@@ -391,7 +391,9 @@ exec {real} "$@"
         # Route the policy's HTTPS base fetch to a local branch in this fixture.
         shim = self.root / "git"
         shim.write_text('#!/bin/sh\ncase " $* " in\n'
-                        '  *" fetch --quiet origin main "*) exec "' + shutil.which("git") +
+                        '  *" ls-remote --exit-code --refs origin refs/heads/main "*) rev=$("' + shutil.which("git") +
+                        '" -C "$2" rev-parse refs/heads/main) || exit 1; echo "$rev refs/heads/main"; exit 0;;\n'
+                        '  *" fetch --quiet --no-tags --no-write-fetch-head origin refs/heads/main "*|*" fetch --quiet origin main "*) exec "' + shutil.which("git") +
                         '" -C "$2" fetch -q . main;;\nesac\nexec "' + shutil.which("git") + '" "$@"\n')
         shim.chmod(0o755)
         env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
@@ -2955,6 +2957,49 @@ print(json.dumps(dict(q, status="passed", isolated=True)))
                     self.assertEqual(run.returncode == 0, action == "ok", run.stderr)
                     self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], action != "ok")
 
+    def test_protected_fetch_binds_the_configured_branch(self):
+        import os, shutil, subprocess
+        from test_pr_candidate import git
+        from unittest.mock import patch
+        args, active = next(self.git_fixture("raise SystemExit(1)"))
+        repo = args[2]
+        git(repo, "remote", "add", "origin", "https://example.invalid/fixture")
+        git(repo, "branch", "trunk")
+        expected = git(repo, "rev-parse", "HEAD")
+        git(repo, "commit", "--allow-empty", "-qm", "Other")
+        git(repo, "tag", "trunk")
+        real = shutil.which("git")
+        shim = self.root / "git"
+        shim.write_text(f"""#!/bin/sh
+set -e
+case " $* " in
+  *" ls-remote --exit-code --refs origin refs/heads/trunk "*)
+    exec "{real}" -C "$2" ls-remote --exit-code --refs . refs/heads/trunk ;;
+  *" fetch --quiet --no-tags --no-write-fetch-head origin refs/heads/trunk "*|*" fetch --quiet origin trunk "*)
+    "{real}" -C "$2" fetch -q . refs/heads/trunk
+    exec "{real}" -C "$2" fetch -q . HEAD ;;
+  *" fetch "*|*" ls-remote "*) exit 1 ;;
+esac
+exec "{real}" "$@"
+""")
+        shim.chmod(0o755)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            result = local.merge_status(args, "trunk", None, check_only=True)
+            self.assertEqual(result["base_sha"], expected)
+            self.assertEqual(git(repo, "rev-parse", "FETCH_HEAD"), git(repo, "rev-parse", "HEAD"))
+            with local.git_session(*args, default_branch="trunk") as (_, env):
+                for ref in ("refs/tags/trunk", "refs/heads/main", "refs/heads/trunk:refs/heads/topic"):
+                    for operation in (["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"],
+                                      ["ls-remote", "--exit-code", "--refs"]):
+                        run = subprocess.run([active.git_policy, "-C", repo, *operation, "origin", ref],
+                                             env=env, capture_output=True)
+                        self.assertEqual(run.returncode, 125)
+            git(repo, "branch", "-D", "trunk")
+            with self.assertRaisesRegex(ValueError, "fetch"):
+                local.merge_status(args, "trunk", None, check_only=True)
+            git(repo, "branch", "trunk", expected)
+            self.assertEqual(local.merge_status(args, "trunk", None, check_only=True)["base_sha"], expected)
+
     def test_protected_checks_receive_the_merge_check_base(self):
         # The actual protected path: the controller session, the installed Git wrapper and the snapshot.
         import json, subprocess
@@ -3746,7 +3791,9 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
             shims.mkdir()
             shim = shims / "git"
             shim.write_text('#!/bin/sh\ncase " $* " in\n'
-                            '  *" fetch --quiet origin trunk "*) exec "' + shutil.which("git") +
+                            '  *" ls-remote --exit-code --refs origin refs/heads/trunk "*) rev=$("' + shutil.which("git") +
+                            '" -C "$2" rev-parse refs/heads/main) || exit 1; echo "$rev refs/heads/trunk"; exit 0;;\n'
+                            '  *" fetch --quiet --no-tags --no-write-fetch-head origin refs/heads/trunk "*|*" fetch --quiet origin trunk "*) exec "' + shutil.which("git") +
                             '" -C "$2" fetch -q . main;;\nesac\nexec "' + str(self.root / "git") + '" "$@"\n')
             shim.chmod(0o755)
             path = os.pathsep.join((str(shims), str(self.root), os.environ["PATH"]))

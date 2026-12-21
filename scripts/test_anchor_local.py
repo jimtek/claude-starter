@@ -3080,6 +3080,8 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         project = session / "copies/run/candidate/tree"
         project.mkdir(parents=True)
         git(project, "init", "-q")
+        git(project, "config", "user.name", "Test")
+        git(project, "config", "user.email", "test@example.invalid")
         (project / "scripts").mkdir()
         (project / "SPEC.md").write_text("Status: approved\n")
         (project / "CLAUDE.md").write_text("- Test paths: tests/**\n")

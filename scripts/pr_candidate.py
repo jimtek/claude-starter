@@ -115,6 +115,8 @@ def snapshot(project, team, target):
     for repo, dest in dict(zip(pair, snapshot_roots(pair, target))).items():
         dest.parent.mkdir(parents=True, exist_ok=True)
         revision = head(repo)
+        if repo == project:
+            check_feature_inputs(project, revision)
         subprocess.run([GIT, "clone", "-q", "--no-checkout", "--no-local", "--", repo, dest], check=True)
         git(dest, "fetch", "-q", "--no-tags", "origin", revision)
         git(dest, "checkout", "-q", "--detach", revision)
@@ -563,8 +565,50 @@ def clean(repo):
         raise ValueError("verification needs a clean snapshot")
 
 
+def check_feature_inputs(project, revision):
+    """Validate the whole workflow tree before reading any feature record."""
+    def reject(name):
+        raise ValueError(f"feature input: {name} must match a regular committed document. "
+                         "Restore the feature files and retry verification.")
+
+    entries = git(project, "ls-tree", "-r", "-z", revision, "--", "specs")
+    documents = {}
+    for entry in filter(None, entries.split(b"\0")):
+        metadata, raw = entry.split(b"\t", 1)
+        name = os.fsdecode(raw)
+        parts = name.split("/")
+        if len(parts) <= 2 and metadata.startswith(b"120000 "):
+            reject(name)
+        if len(parts) != 3 or parts[1] == "_template" or parts[2] not in ("spec.md", "plan.md", "tasks.md"):
+            continue
+        if not metadata.startswith(b"100644 blob "):
+            reject(name)
+        documents[name] = metadata.split()[2]
+
+    # Normal edits are checked by clean()/checked_heads(), including the
+    # one permitted pending review. Never let index flags mask a change.
+    staged = git(project, "ls-files", "-v", "--stage", "-z", "--", "specs")
+    for entry in filter(None, staged.split(b"\0")):
+        metadata, raw = entry.split(b"\t", 1)
+        name = os.fsdecode(raw)
+        if name not in documents:
+            continue
+        tag, mode, oid, stage = metadata.split()
+        if (mode, oid, stage) != (b"100644", documents[name], b"0"):
+            reject(name)
+        path = Path(project) / name
+        if any(part.is_symlink() for part in (path.parent.parent, path.parent, path)):
+            reject(name)
+        if tag != b"H" and (not path.is_file() or path.read_bytes() != git(project, "cat-file", "blob", oid.decode())):
+            reject(name)
+        del documents[name]
+    if documents:
+        reject(next(iter(documents)))
+
+
 def verify(project, team, feature, *, worker=None, evidence=None):
     revisions = {repo: head(repo) for repo in (project, team)}
+    check_feature_inputs(project, revisions[project])
     for repo in revisions:
         clean(repo)
     for name in ("spec", "plan", "tasks"):

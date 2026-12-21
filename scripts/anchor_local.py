@@ -663,6 +663,7 @@ def committed_inputs(project, team, feature):
     if not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", feature):
         raise ValueError("expected specs/NNN-name")
     heads = [verifier.head(root) for root in (project, team)]
+    verifier.check_feature_inputs(project, heads[0])
     contents = {}
     for name in ("spec", "plan", "tasks"):
         path = f"{feature}/{name}.md"

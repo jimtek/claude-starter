@@ -32,6 +32,32 @@ fail() {
   if [ "${2-}" = diagnostic ]; then diagnostics=$((diagnostics + 1)); fi
 }
 
+# refuse WHAT WHY CORRECTION NEXT
+refuse() {
+  fail "$1"
+  printf '  Why: %s\n  Correct: %s\n  Next: %s\n' "$2" "$3" "$4"
+}
+history_failure() {
+  refuse "workflow evidence: cannot read $1" \
+    "A partial history cannot prove which commits the task covers." \
+    "Restore the missing Git history or access to the repository." \
+    "Run scripts/check-starter.sh again."
+  exit 1
+}
+feature_failure() {
+  refuse "feature input: $1 $2" \
+    "Only a regular committed document can establish approved scope and evidence." \
+    "Restore regular files and reconcile the index and working copy with the approved revision." \
+    "Keep drafts separate and run scripts/check-starter.sh again."
+  exit 1
+}
+history=no
+if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] &&
+  workflow_head=$(git rev-parse -q --verify HEAD 2>/dev/null); then
+  history=yes
+fi
+if [ -L specs ]; then feature_failure specs "is a link"; fi
+
 # Keep the existing rules for missing files. Block unreadable files
 # before checking approval status or document length. A folder without
 # read or search access hides its records, so they would look absent.
@@ -532,14 +558,57 @@ listed_criteria() {
          }
        }' "$1" 2>/dev/null | sort -u
 }
+# Compare the actual working bytes even when Git index flags hide edits.
+# Read the evidence from committed copies, never from a link target.
+inputs=.
+if [ "$history" = yes ]; then
+  inputs=$(mktemp -d) || history_failure "temporary feature inputs"
+  trap 'rm -rf "$inputs"' EXIT
+  entries=$(git ls-tree -r "$workflow_head" -- specs) || history_failure "the committed feature files"
+  while read -r mode type oid path; do
+    case $path in
+      specs/_template/*) continue ;;
+      specs/*/spec.md | specs/*/plan.md | specs/*/tasks.md) ;;
+      specs/*/*) continue ;;
+      specs/*) [ "$mode" != 120000 ] || feature_failure "$path" "is a link"; continue ;;
+      *) continue ;;
+    esac
+    folder=${path%/*}
+    case ${folder#specs/} in */*) continue ;; esac
+    [ "$mode" = 100644 ] && [ "$type" = blob ] || feature_failure "$path" "is not a regular document"
+    [ ! -L "$folder" ] || feature_failure "$folder" "is a link"
+    [ ! -L "$path" ] || feature_failure "$path" "is a link"
+    mkdir -p "$inputs/$folder" || history_failure "$folder"
+    git cat-file blob "$oid" > "$inputs/$path" || history_failure "$path"
+    [ "$(status "$inputs/$path")" = approved ] || continue
+    staged=$(git --literal-pathspecs ls-files --stage -- "$path") || history_failure "the index for $path"
+    [ "$staged" = "$(printf '100644 %s 0\t%s' "$oid" "$path")" ] ||
+      feature_failure "$path" "differs in the index"
+    if [ ! -f "$path" ] || ! cmp -s "$inputs/$path" "$path"; then
+      feature_failure "$path" "differs in the working copy"
+    fi
+  done <<EOF
+$entries
+EOF
+fi
 check_readable specs
 for dir in specs/*; do
+  if [ "$history" = yes ] && [ -L "$dir" ]; then feature_failure "$dir" "is a link"; fi
   check_link "$dir"
   [ -d "$dir" ] && [ "$dir" != specs/_template ] || continue
   check_readable "$dir"
+  [ ! -L "$dir" ] || continue
   for f in "$dir/spec.md" "$dir/plan.md" "$dir/tasks.md"; do
+    if [ "$history" = yes ] && [ -L "$f" ]; then feature_failure "$f" "is a link"; fi
     check_readable "$f"
+    if [ "$history" = yes ] && [ "$(status "$f")" = approved ] &&
+      [ "$(status "$inputs/$f")" != approved ]; then
+      feature_failure "$f" "has no committed approval"
+    fi
   done
+  # A plain copy has no verified evidence. Preserve its link diagnostics
+  # without reading through links to parse status or criteria.
+  if [ -L "$dir/spec.md" ] || [ -L "$dir/plan.md" ] || [ -L "$dir/tasks.md" ]; then continue; fi
   [ "$independent" = yes ] || check_brief_path "$dir/spec.md"
   spec=$(status "$dir/spec.md")
   plan=$(status "$dir/plan.md")
@@ -609,21 +678,12 @@ fi
 # 10. Workflow evidence in Git history. An active project has an approved
 # SPEC.md or is a companion. The unconfigured template gets only the
 # structural checks above. A copy without Git history is never verified.
-# refuse WHAT WHY CORRECTION NEXT
-refuse() {
-  fail "$1"
-  printf '  Why: %s\n  Correct: %s\n  Next: %s\n' "$2" "$3" "$4"
-}
-history_failure() {
-  refuse "workflow evidence: cannot read $1" \
-    "A partial history cannot prove which commits the task covers." \
-    "Restore the missing Git history or access to the repository." \
-    "Run scripts/check-starter.sh again."
-  exit 1
-}
 # An absent document at an earlier revision is normal. A failed read is not.
 document_at() {
   entry=$(git ls-tree "$1" -- "$2") || return 1
+  case $2 in
+    specs/*) case $entry in "100644 blob "*) ;; *) return 0 ;; esac ;;
+  esac
   [ -z "$entry" ] || git show "$1:$2"
 }
 # Prints the value of the Approval line in a file's header.
@@ -888,7 +948,7 @@ def batch(holder, data):
         integration(holder, data, workers)
 
 try:
-    with open(sys.argv[3]) as source:
+    with open(sys.argv[4]) as source:
         task_text = source.read()
     for entry in sys.stdin.read().split("\x01")[1:]:
         holder, body = entry.split("\n", 1)
@@ -907,7 +967,7 @@ try:
         batch(holder, json.loads(body, object_pairs_hook=unique))
 except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.CalledProcessError):
     sys.exit(1)
-' "$2" "$code" "$1/tasks.md"
+' "$2" "$code" "$1/tasks.md" "$inputs/$1/tasks.md"
 }
 # A workflow record holds no code. An instruction file tells Claude how to act.
 record_path() {
@@ -937,11 +997,6 @@ field() {
       }
     }'
 }
-history=no
-if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] &&
-  git rev-parse -q --verify HEAD >/dev/null 2>&1; then
-  history=yes
-fi
 # The code repo holds the commits to examine. A companion names it.
 code=.
 if [ -f "$adopted" ]; then code=${path:-.}; fi
@@ -999,14 +1054,15 @@ if [ "$evidence" = verified ]; then
   before=$(printf '%s\n' "$cutoffs" | tail -n 1 | cut -d' ' -f2)
   older=0
   why='A behavior change needs a scope that a human approved. A status field alone does not prove that decision.'
-  for dir in specs/*; do
-    [ -d "$dir" ] && [ "$dir" != specs/_template ] || continue
+  for committed_dir in "$inputs"/specs/*; do
+    [ -d "$committed_dir" ] || continue
+    dir=${committed_dir#"$inputs"/}
     spec=$dir/spec.md
-    [ "$(status "$spec")" = approved ] || continue
+    [ "$(status "$inputs/$spec")" = approved ] || continue
     mark=$failures
     next="Spec drafting, planning and test creation stay possible. Run /anchor spec-feature $dir, then run scripts/check-starter.sh again."
     for f in "$dir/plan.md" "$dir/tasks.md"; do
-      if [ "$(status "$f")" = approved ] && [ "$(approval "$f")" = pending ]; then
+      if [ "$(status "$inputs/$f")" = approved ] && [ "$(approval "$inputs/$f")" = pending ]; then
         refuse "scope approval: $f has Status: approved with Approval: pending" "$why" \
           "Record who approved $f on its Approval line, or set its Status to draft." "$next"
       fi
@@ -1014,12 +1070,12 @@ if [ "$evidence" = verified ]; then
     legacy=no
     if [ -n "$before" ]; then
       old_spec=$(document_at "$before" "$spec") || history_failure "the earlier $spec"
-      if printf '%s\n' "$old_spec" | grep -q "$approved_status" && git diff --quiet "$before" -- "$spec"; then
+      if printf '%s\n' "$old_spec" | grep -q "$approved_status" && git diff --quiet "$before" "$workflow_head" -- "$spec"; then
         older=$((older + 1))
         legacy=yes
       fi
     fi
-    value=$(approval "$spec")
+    value=$(approval "$inputs/$spec")
     case $legacy:$value in
       yes:*) ;;
       no:user)
@@ -1027,7 +1083,9 @@ if [ "$evidence" = verified ]; then
         if [ -z "$commit" ]; then
           refuse "scope approval: $spec has no approval commit" "$why" \
             "Ask the developer to approve the spec. Commit $spec with the line \"Approval: user\" in the commit message." "$next"
-        elif ! git diff --quiet "$commit" -- "$spec"; then
+        elif ! git ls-tree "$commit" -- "$spec" | grep -q '^100644 blob '; then
+          feature_failure "$spec" "was not a regular file at approval"
+        elif ! git diff --quiet "$commit" "$workflow_head" -- "$spec"; then
           refuse "scope approval: $spec differs from its approval commit $commit" \
             "A change to approved requirements needs a new approval." \
             "Restore the approved text, or ask the developer to approve the changed spec in a new commit with the line \"Approval: user\"." "$next"
@@ -1044,8 +1102,8 @@ if [ "$evidence" = verified ]; then
           "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
     esac
     # A draft can coexist with an approved feature, but supplies no claims.
-    [ "$failures" -eq "$mark" ] && [ "$(status "$dir/plan.md")" = approved ] &&
-      [ "$(status "$dir/tasks.md")" = approved ] || continue
+    [ "$failures" -eq "$mark" ] && [ "$(status "$inputs/$dir/plan.md")" = approved ] &&
+      [ "$(status "$inputs/$dir/tasks.md")" = approved ] || continue
     if ! printf '%s\n' "$dir" | awk 'NR != 1 || !/^specs\/[0-9][0-9][0-9]-[a-z0-9-]+$/ { exit 1 }'; then
       refuse "task identity: invalid feature $dir" "$why" "Use a numbered feature folder." "$next"
       continue
@@ -1271,8 +1329,8 @@ EOF
       refuse "task identity: duplicate feature $number" "$why" "Give each feature a unique number." "$next"
       continue
     fi
-    tasks=$(awk "$task_states" "$dir/tasks.md") || history_failure "$dir/tasks.md"
-    defined=$(defined_criteria "$dir/spec.md") || history_failure "$dir/spec.md"
+    tasks=$(awk "$task_states" "$inputs/$dir/tasks.md") || history_failure "$dir/tasks.md"
+    defined=$(defined_criteria "$inputs/$dir/spec.md") || history_failure "$dir/spec.md"
     duplicate=$(printf '%s\n' "$tasks" | awk 'NF && seen[$1]++ { print $1; exit }')
     if [ -n "$duplicate" ]; then
       refuse "task identity: duplicate task $number $duplicate" "$why" "Give each task a unique number." "$next"

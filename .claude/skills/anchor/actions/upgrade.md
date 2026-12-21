@@ -43,6 +43,11 @@ rules throughout, including when reading instructions from the incoming version.
    Keep approved specs, decisions, handoff notes and team paths. Keep the
    installed `workflowApprovals` value in `.anchor/risk-policy.json`, also
    when the incoming policy changes it.
+   Compare test paths and matching permissions with the original host
+   decision, including intervening edits. Stop for explicit recovery if
+   that decision is missing. Show any widening or narrowing for approval.
+   Keep the old classification for earlier code. Bind approved changes to
+   the registered roots and exact revisions as in docs/permissions.md.
    Compare the whole proposed tree
    to the starting tree, including clean merges. Check for files that could
    overwrite local ignored files at the destination. If Git tracks

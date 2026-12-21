@@ -675,6 +675,30 @@ def approved_upgrade(project, team, revision, base):
     raise ValueError("cannot match the approved upgrade tree to this branch, refresh the preview and retry")
 
 
+def path_approvals(project, team):
+    """Receive existing setup decisions only from the independent host."""
+    raw = os.environ.get("ANCHOR_TEST_APPROVAL")
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+        roots = [os.environ.get("ANCHOR_REGISTERED_PROJECT", str(project)),
+                 os.environ.get("ANCHOR_REGISTERED_TEAM", str(team))]
+        versions = data["versions"]
+        if data["roots"] != roots or not isinstance(versions, list) or not versions:
+            raise ValueError
+        for entry in versions:
+            paths = entry["paths"]
+            if (not re.fullmatch(HASH, entry["workflow"]) or not re.fullmatch(HASH, entry["code"])
+                    or not isinstance(paths, list) or not paths or len(set(paths)) != len(paths)
+                    or any(not p.isprintable() or "\\" in p or "," in p or
+                           any(part in ("", ".", "..") for part in p.split("/")) for p in paths)):
+                raise ValueError
+        return [dict(workflow=v["workflow"], code=v["code"], paths=v["paths"]) for v in versions]
+    except (AttributeError, ValueError, KeyError, TypeError):
+        raise ValueError("restore the approved test paths for this registration") from None
+
+
 def mapped_test_paths(project, team, revision):
     """Strip only the registered prefix, before the snapshot moves."""
     if project == team or not git(project, "ls-tree", revision, "--", "CLAUDE.md"):
@@ -694,6 +718,9 @@ def mapped_test_paths(project, team, revision):
                 or any(part in ("", ".", "..") for part in relative.split("/"))):
             raise ValueError("invalid companion test path, check the registered team root")
         result.append(relative)
+    approved = path_approvals(project, team)
+    if not approved or approved[-1]["paths"] != result:
+        raise ValueError("test path approval missing or changed, confirm the registered paths")
     return result
 
 
@@ -729,7 +756,9 @@ def isolated_checks(project, team, operation, worker):
                     raise ValueError("missing protected base or evidence validator")
                 paths = mapped_test_paths(project, team, revisions["project_commit"])
                 upgrade = approved_upgrade(project, team, revisions["project_commit"], base)
-                request.update(validator=script, evidence=dict(base=base, pin=pin, test_paths=paths, upgrade=upgrade,
+                history = path_approvals(project, team)
+                request.update(validator=script, evidence=dict(base=base, pin=pin, test_paths=paths,
+                               path_history=history, upgrade=upgrade,
                                digest=hashlib.sha256(script.encode()).hexdigest()))
             process = subprocess.run(
                 [worker], cwd=root, input=json.dumps(request).encode(), stdout=subprocess.PIPE,
@@ -855,6 +884,7 @@ def pinned(project, team, args):
         env = dict(os.environ)
         if args.command == "protected" and args.base_sha:
             env["ANCHOR_BASE_SHA"] = args.base_sha
+            env["ANCHOR_REGISTERED_PROJECT"] = str(args.live_roots[0] if args.live_roots else project)
             env["ANCHOR_REGISTERED_TEAM"] = str(args.live_roots[1] if args.live_roots else team)
         if independent:
             if args.notices:

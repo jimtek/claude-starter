@@ -1297,14 +1297,15 @@ def _progress_data(record, team, pending):
 def _verify_progress(store, record, candidate):
     """Check the proposed pair without touching the original indexes or refs."""
     import tempfile
-    from pr_candidate import snapshot, mapped_test_paths
+    from pr_candidate import snapshot, mapped_test_paths, path_approvals
 
     project, team = Path(candidate["project"]), Path(candidate["code"])
     paths, evidence, message = _progress_data(record, team, candidate)
     feature = record["binding"]["feature"]
     branch = record["state"]["default_branch"]
     base = _git(team, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}")
-    patterns = mapped_test_paths(project, store.team if project != team else project, candidate["project_commit"])
+    patterns = mapped_test_paths(store.project, store.team, candidate["project_commit"])
+    history = path_approvals(store.project, store.team)
     with tempfile.TemporaryDirectory() as directory:
         copies = snapshot(project, team, Path(directory) / "proposal")
         if (copies["code_commit"] != candidate["revision"]
@@ -1325,7 +1326,7 @@ def _verify_progress(store, record, candidate):
         validator = Path(__file__).with_name("check-starter.sh").read_text()
         env = dict(PATH=os.environ["PATH"], HOME=directory, GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
-                   ANCHOR_TEAM_TEST_PATHS="\n".join(patterns))
+                   ANCHOR_TEAM_TEST_PATHS="\n".join(patterns), ANCHOR_PATH_HISTORY=json.dumps(history))
         result = subprocess.run(["/bin/sh", "-c", validator, "checker", "--protected-evidence",
                                  base, os.path.relpath(code, workflow)], cwd=workflow,
                                 capture_output=True, text=True, env=env)

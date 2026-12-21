@@ -73,6 +73,10 @@ Read `docs/interviews.md` and follow it. The parts are:
 4. Set "Test paths:" in CLAUDE.md to the paths of the tests and test config,
    separated by commas, and propose matching `Edit(...)` ask rules. Change
    `.claude/settings.json` only after I agree to each change.
+   Bind my approved relative patterns to the registered roots and setup
+   commit as described in docs/permissions.md. Use the approved base for
+   standalone checks. Require my decision before any later change. Never
+   use new paths to reclassify earlier code.
 5. Add the stack's dependency, build, cache and tool output folders to
    `.gitignore`, and make the linter skip them too: some linters read folders
    Git ignores. Set up the test runner. If it fails when there are no tests,

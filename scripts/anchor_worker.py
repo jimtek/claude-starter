@@ -81,6 +81,8 @@ def run_container(runtime, tree, directory, checks, *, capture=False):
         output = None
         mapping = runtime.get("test_paths")
         options = ["-e", "ANCHOR_TEAM_TEST_PATHS=" + "\n".join(mapping)] if mapping else []
+        if runtime.get("path_history"):
+            options.extend(["-e", "ANCHOR_PATH_HISTORY=" + json.dumps(runtime["path_history"])])
         if runtime.get("approved_upgrade"):
             options.extend(["-e", "ANCHOR_UPGRADE_COMMIT=" + runtime["approved_upgrade"]])
         for check in checks:
@@ -132,7 +134,8 @@ def suite(q, session, runtime):
             raise ValueError("invalid protected evidence inputs")
         # This invocation has its own scratch volume. Only the checker runs
         # here. Candidate setup and commands receive neither code nor output.
-        runtime = dict(runtime, test_paths=binding.get("test_paths"), approved_upgrade=binding.get("upgrade"))
+        runtime = dict(runtime, test_paths=binding.get("test_paths"), approved_upgrade=binding.get("upgrade"),
+                       path_history=binding.get("path_history"))
         command = ["/bin/sh", "-c", validator, "checker", "--protected-evidence",
                    binding["base"], os.path.relpath(copies[1], copies[0])]
         try:
@@ -146,6 +149,9 @@ def suite(q, session, runtime):
         if "Workflow evidence verified" not in notices:
             raise ValueError("independent evidence is incomplete")
         report = dict(receipt=binding, notices=notices)
+        if copies[0] != copies[1]:
+            # Keep the companion approval history out of team commands.
+            runtime = dict(runtime, path_history=None)
         verify()
     checks = list(runtime.get("setup", []))
     selection = session / "selection.json"

@@ -318,6 +318,8 @@ def run_checks(home, project, team, operation, *, default_branch, selection=None
             if base is None:
                 base = default_check_base((home, project, team), default_branch)
             trusted_base(dict(base_sha=base))
+            if os.environ.get("ANCHOR_TEST_APPROVAL"):
+                env["ANCHOR_TEST_APPROVAL"] = os.environ["ANCHOR_TEST_APPROVAL"]
             if project == team and os.environ.get("ANCHOR_UPGRADE_PREVIEW"):
                 env["ANCHOR_UPGRADE_PREVIEW"] = os.environ["ANCHOR_UPGRADE_PREVIEW"]
             validator = session / "checker"
@@ -805,7 +807,7 @@ def review_context(evidence, revision, pin):
         raise ValueError("require a single approved image for reuse")
     # Include command order: a reordering can change the outcome.
     context = digest([evidence.binding, pin, runtimes, profile, list(profile["commands"]),
-                      os.environ.get("ANCHOR_UPGRADE_PREVIEW")])
+                      os.environ.get("ANCHOR_UPGRADE_PREVIEW"), os.environ.get("ANCHOR_TEST_APPROVAL")])
     return profile, runtimes[0], context
 
 

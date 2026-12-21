@@ -101,6 +101,26 @@ such as `Edit(../acme-api/tests/**)` protects nothing, and Claude Code gives no
 warning. `scripts/check-starter.sh` rejects it in a companion. It also rejects a full
 test path with one slash, or one outside the team's repo.
 
+## Approved test paths
+
+At the existing test protection decision, keep the agreed patterns relative
+to the code root in private application settings. Record the canonical
+workflow and code roots, the committed workflow revision with the matching
+Edit rules, and the code revision after which the decision applies. Repeat
+the workflow root for standalone use. On relocation confirm repository
+identity and the new absolute permissions. Keep earlier decisions.
+
+For the matching registration the trusted host supplies
+`ANCHOR_TEST_APPROVAL` to the controller, verifier and parallel coordinator.
+Use a JSON object with `roots` in workflow and code order and `versions` in
+approval order. Each version has full `workflow` and `code` commit IDs and
+a nonempty list of relative `paths`. For standalone work the established
+default branch supplies the initial rules. Supply later changes since that
+base. For a companion retain the original approved mapping in the private
+host. Never load an approval from the candidate. If missing, compare the
+history with the developer and obtain an explicit recovery decision.
+Keep private paths and approval records out of team files and CI.
+
 ## Change the rules
 
 1. Open `.claude/settings.json` in your editor. You can ask Claude to do it

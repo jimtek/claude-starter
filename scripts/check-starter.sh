@@ -1268,13 +1268,111 @@ else
       "Run scripts/check-starter.sh again."
     exit 1
   fi
+  # A change takes effect after its approved code boundary. Keep those
+  # boundaries with the patterns so later edits cannot relabel earlier work.
+  if [ "$code" = . ] || [ "$independent" = yes ] || [ -n "${ANCHOR_PATH_HISTORY-}${ANCHOR_TEST_APPROVAL-}" ]; then
+    if ! versions=$(python3 -I - "$code" "$start" "$workflow_head" <<'PY'
+import json, os, re, subprocess, sys
+repo, start, head = sys.argv[1:]
+def git(*args, root="."):
+    return subprocess.check_output(["git", "-C", root, *args], text=True, stderr=subprocess.DEVNULL).strip()
+def require(ok):
+    if not ok:
+        raise ValueError
+def read(rev, name):
+    require(git("ls-tree", rev, "--", name).startswith("100644 blob "))
+    return git("show", rev + ":" + name)
+def declared(rev):
+    lines = re.findall(r"(?m)^- Test paths:(.*)$", read(rev,"CLAUDE.md"))
+    require(len(lines) == 1)
+    paths = [p.strip() for p in lines[0].replace("\x60","").split(",")]
+    require(all(paths) and len(set(paths)) == len(paths))
+    rules = json.loads(read(rev,".claude/settings.json"))["permissions"]
+    for p in paths:
+        require(any(isinstance(rules.get(key), list) and "Edit("+p+")" in rules[key]
+                    for key in ("ask","deny")))
+    return paths
+def matches(raw, approved):
+    return len(raw)==len(approved) and all(
+        current == wanted or (repo != "." and current.startswith("//") and current.endswith("/"+wanted))
+        for current,wanted in zip(raw,approved))
+def ancestor(first, last, root="."):
+    git("merge-base","--is-ancestor",first,last,root=root)
+try:
+    raw = os.environ.get("ANCHOR_PATH_HISTORY","")
+    if not raw:
+        decision = os.environ.get("ANCHOR_TEST_APPROVAL","")
+        if decision:
+            data = json.loads(decision)
+            require(data["roots"] == [os.getcwd(), os.path.realpath(repo)])
+            raw = json.dumps(data["versions"])
+    versions = json.loads(raw or "[]") if raw.startswith("[") or not raw else [
+        dict(workflow=r, code=r, paths=p.split(",")) for r,p in (row.split(" ",1) for row in raw.splitlines())]
+    if repo == ".":
+        initial = dict(workflow=start, code=start, paths=declared(start))
+        if versions and versions[0]["workflow"] == start:
+            require(versions[0] == initial)
+        else:
+            versions.insert(0,initial)
+    require(versions)
+    first = versions[0]["workflow"]
+    prior = None
+    for item in versions:
+        rev, code, paths = item["workflow"], item["code"], item["paths"]
+        require(all(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", h) for h in (rev,code)))
+        require(isinstance(paths, list) and paths and all(
+            isinstance(p, str) and p and p.isprintable() and "," not in p for p in paths))
+        require(matches(declared(rev),paths))
+        if repo == ".":
+            require(code == rev)
+        if prior:
+            require(rev != prior["workflow"])
+            ancestor(prior["workflow"],rev)
+            ancestor(prior["code"],code,repo)
+        prior = item
+    if repo != "." or len(versions)>1:
+        ancestor(versions[-1]["workflow"],head)
+        ancestor(versions[-1]["code"],"HEAD",repo)
+    changes = git("log", "--full-history", "--format=%H", first+".."+head, "--",
+                  "CLAUDE.md", ".claude/settings.json")
+    for rev in set(changes.splitlines()+[head]):
+        current = next((item for item in reversed(versions)
+                        if git("merge-base",item["workflow"],rev)==item["workflow"]),versions[0])
+        require(matches(declared(rev),current["paths"]))
+    for item in reversed(versions):
+        print(item["code"], ",".join(item["paths"]))
+except (ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.CalledProcessError):
+    sys.exit(1)
+PY
+    ); then
+      refuse "test path approval: missing or inconsistent test protections" \
+        "A candidate cannot decide which changes count as tests." \
+        "Restore the approved paths and matching permission rules or confirm the changed mapping." \
+        "Run /anchor setup to recover the test path approval, then retry the checks."
+      exit 1
+    fi
+  else
+    versions=
+  fi
   is_test_path() {
+    active_globs=$test_globs
+    if [ -n "$versions" ]; then
+      while read -r boundary entry_patterns; do
+        patterns=$entry_patterns
+        if [ "$boundary" != "$2" ] && git -C "$code" merge-base --is-ancestor "$boundary" "$2"; then
+          break
+        fi
+      done <<EOF
+$versions
+EOF
+      active_globs=$(printf '%s\n' "$patterns" | tr ',' '\n')
+    fi
     while IFS= read -r glob; do
       [ -n "$glob" ] || continue
       # shellcheck disable=SC2254
       case $1 in $glob) return 0 ;; esac
     done <<EOF
-$test_globs
+$active_globs
 EOF
     return 1
   }
@@ -1290,7 +1388,7 @@ $revision $number $id"
   outside_tests() {
     changes=$(git -C "$code" diff-tree --no-commit-id --no-renames --name-only -r -m --root "$1" --) || return 1
     while IFS= read -r file; do
-      [ -n "$file" ] && is_test_path "$file" || printf ' %s' "$file"
+      [ -n "$file" ] && is_test_path "$file" "$1" || printf ' %s' "$file"
     done <<EOF
 $changes
 EOF
@@ -1476,7 +1574,7 @@ $full"
             [ -n "$file" ] || continue
             case $kind in
               documentation | refactoring)
-                if is_test_path "$file"; then problem="has a commit that changes a test path: $short $file"; fi
+                if is_test_path "$file" "$full"; then problem="has a commit that changes a test path: $short $file"; fi
                 if [ "$kind" = documentation ] && instruction_path "$file"; then
                   # The reviewer decides whether the change alters how Claude acts.
                   echo "REVIEW $number $id: documentation commit $short changes an instruction file: $file"
@@ -1649,7 +1747,7 @@ EOF
             history_failure "the changes at $h"
           while IFS= read -r file; do
             [ -n "$file" ] || continue
-            is_test_path "$file" || continue
+            is_test_path "$file" "$h" || continue
             refuse "$what has an unlisted change to a test path in $(git -C "$code" rev-parse --short "$h"): $file" \
               "A test that changes after its failing result no longer proves that result." \
               "Ask the developer to approve the correction. Then list the commit under \"Test fixes\" in $dir/tasks.md with the reason." "$next"

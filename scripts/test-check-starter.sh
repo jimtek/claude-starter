@@ -854,10 +854,13 @@ identity() {
     git -C "$1" config commit.gpgsign false
 }
 commit_all() { git add -A && git commit -qm "$1"; }
+# base_here [REPO]: the default branch of the remote is at this commit.
+base_here() { git -C "${1:-.}" update-ref refs/remotes/origin/main HEAD; }
 # project: an approved standalone project with one commit on a feature branch.
 project() {
   filled_in approved && git init -q . && git symbolic-ref HEAD refs/heads/work &&
-    git config core.hooksPath .githooks && identity . && commit_all "Set up the project"
+    git config core.hooksPath .githooks && identity . && commit_all "Set up the project" &&
+    base_here
 }
 # approval FILE VALUE: sets the Approval line under Status. An empty VALUE removes it.
 approval() {
@@ -919,7 +922,7 @@ older_project() {
         cp -R specs/999-fixture specs/997-late && commit_all "Later older work" &&
         git fetch -q ../upstream HEAD &&
         git merge -q --no-ff --allow-unrelated-histories -m "Upgrade the starter" FETCH_HEAD ;;
-  esac
+  esac && base_here
 }
 
 run_case "approved spec with a user approval commit" pass \
@@ -967,7 +970,7 @@ run_case "plan approved by a rule" pass \
    approval "$fp" "$rule" && commit_all "$approved" && verified'
 run_case "companion approval commit in the companion" pass \
   'companion && identity . && identity ../team && git symbolic-ref HEAD refs/heads/work &&
-   (cd ../team && echo app > app && commit_all "Add the app") &&
+   (cd ../team && echo app > app && commit_all "Add the app") && base_here ../team &&
    commit_all "Set up the companion" && approved_feature && verified &&
    ! git -C ../team log --format=%B | grep -q "^Approval:" &&
    git commit -q --amend -m "Add the fixture spec" &&
@@ -998,6 +1001,171 @@ run_case "the report states the authentication limit" pass \
    project && approved_feature && verified "$limit" &&
    approval "$fs" pending && commit_all "Edit the spec" && check_copy 1 "$limit" &&
    approval "$fs" user && commit_all "$approved"'
+
+section "Commit coverage"
+# The quoted changes of the cases read these.
+# shellcheck disable=SC2034
+ft=specs/999-fixture/tasks.md \
+  red_line='Red 999 T1: Criterion: AC1 | Test: test_count | Command: python3 tests/test_count.py | Revision: working tree | Expected: the count is missing | Observed: 1 failure' \
+  green_line='Green 999 T1: Test: test_count | Command: python3 tests/test_count.py | Result: pass'
+short() { git -C "${1:-.}" rev-parse --short "${2:-HEAD}"; }
+# template_repo: the unconfigured template with one commit on a feature branch.
+template_repo() {
+  git init -q . && git symbolic-ref HEAD refs/heads/work &&
+    git config core.hooksPath .githooks && identity . && commit_all "Add the template"
+}
+# planned_feature: an approved spec, plan and task list with one open task.
+planned_feature() {
+  feature approved approved approved "AC1, AC2" && approval "$fs" user &&
+    approval "$fp" user && approval "$ft" user && commit_all "$approved"
+}
+# change PATH: commits one changed file.
+change() { mkdir -p "$(dirname "$1")" && echo change >> "$1" && commit_all "Change $1"; }
+# red: commits the failing test alone with its Red line.
+red() {
+  mkdir -p tests && echo "assert count" >> tests/test_count.py &&
+    commit_all "Test the word count
+
+$red_line"
+}
+# green: commits the implementation with its Green line and closes the task.
+green() {
+  test_commit=$(git rev-parse HEAD) && mkdir -p src && echo count >> src/count.py &&
+    edit "$ft" "s/^- Test commit: none/- Test commit: $test_commit/
+s/^- Done: no/- Done: yes/" &&
+    commit_all "Count the words
+
+$green_line"
+}
+in_progress() {
+  check_copy 0 "Workflow evidence IN PROGRESS, not verified" "$@" &&
+    ! grep -Fxq "Workflow evidence verified" "$tmp/check.out"
+}
+structure_only() {
+  check_copy 0 "All checks passed" && ! grep -q "Workflow evidence" "$tmp/check.out"
+}
+# shallow_copy: a clone of the copy that holds only the last commit.
+shallow_copy() {
+  rm -rf ../shallow && git clone -q --depth 1 "file://$PWD" ../shallow &&
+    git -C ../shallow config core.hooksPath .githooks &&
+    [ "$(git -C ../shallow rev-parse --is-shallow-repository)" = true ]
+}
+# advanced_main: the default branch got a commit that the feature branch lacks.
+# shellcheck disable=SC2034
+advanced_main() {
+  git checkout -q -b upstream && change src/upstream.txt && upstream=$(short) &&
+    base_here && git checkout -q work && git branch -qD upstream
+}
+# upgrade PATH...: an upgrade commit that also changes each PATH.
+upgrade() {
+  mkdir -p .anchor && echo '{"baseline": "new"}' > .anchor/starter.json &&
+    echo '# upgraded' >> scripts/check-starter.sh || return 1
+  for p; do mkdir -p "$(dirname "$p")" && echo change >> "$p" || return 1; done
+  commit_all "Upgrade the starter"
+}
+team_setup() {
+  companion && identity . && identity ../team && git symbolic-ref HEAD refs/heads/work &&
+    (cd ../team && echo app > app && commit_all "Add the app") && base_here ../team &&
+    commit_all "Set up the companion"
+}
+
+run_case "direct change with no feature folder" pass \
+  'project && verified && change src/app.txt &&
+   refused "commit coverage: $(short) is uncovered: src/app.txt" &&
+   git reset -q --hard HEAD~1 && verified'
+run_case "shallow active project with no feature" pass \
+  'project && git commit -q --allow-empty -m "Second commit" && base_here && verified &&
+   shallow_copy && (cd ../shallow && refused "workflow evidence: this clone is shallow") &&
+   planned_feature && verified &&
+   shallow_copy && (cd ../shallow && refused "workflow evidence: this clone is shallow") &&
+   git -C ../shallow fetch -q --unshallow && (cd ../shallow && verified)'
+run_case "shallow template" pass \
+  'template_repo && git commit -q --allow-empty -m "Second commit" && structure_only &&
+   shallow_copy && (cd ../shallow && structure_only)'
+run_case "fresh setup" pass \
+  'template_repo && base_here && change src/app.txt && structure_only'
+run_case "setup pull request" pass \
+  'template_repo && base_here && filled_in approved && mkdir -p src && echo app > src/app.txt &&
+   commit_all "Set up the project" && verified'
+run_case "behavior change after the SPEC approval" pass \
+  'template_repo && base_here && filled_in approved && commit_all "Set up the project" &&
+   verified && change src/later.txt &&
+   refused "commit coverage: $(short) is uncovered: src/later.txt" &&
+   git reset -q --hard HEAD~1 && verified'
+run_case "open task commits are in progress" pass \
+  'project && planned_feature && verified && red && change src/count.py &&
+   in_progress "$(short): in progress, not verified" \
+     "$(short . HEAD~1): in progress, not verified" &&
+   git reset -q --hard HEAD~1 && green && verified'
+run_case "unrelated commit between red and green" pass \
+  'project && planned_feature && red && change src/other.txt && other=$(short) && green &&
+   refused "commit coverage: $other is uncovered: src/other.txt" &&
+   git reset -q --hard HEAD~2 && green && verified'
+run_case "commit before the test commit" pass \
+  'project && planned_feature && change src/early.txt && early=$(short) && red &&
+   refused "commit coverage: $early is uncovered: src/early.txt" &&
+   git reset -q --hard HEAD~2 && red && in_progress'
+run_case "upgrade commit with application code" pass \
+  'project && verified && upgrade src/app.txt docs/workflow.md &&
+   refused "commit coverage: $(short) is uncovered: src/app.txt" &&
+   git reset -q --hard HEAD~1 && upgrade docs/workflow.md && verified'
+run_case "upgrade commit with starter paths only" pass \
+  'project && upgrade docs/workflow.md .claude/skills/anchor/help.md specs/_template/spec.md &&
+   verified'
+run_case "default branch advanced" pass \
+  'project && advanced_main && verified && change src/app.txt &&
+   refused "commit coverage: $(short) is uncovered: src/app.txt" &&
+   ! grep -Fq "$upstream" "$tmp/check.out" && git reset -q --hard HEAD~1 && verified'
+run_case "default branch merged" pass \
+  'project && advanced_main && change docs/handoff.md &&
+   git merge -q --no-ff -m "Merge the default branch" refs/remotes/origin/main && verified &&
+   change src/app.txt && refused "commit coverage: $(short) is uncovered: src/app.txt" &&
+   ! grep -Fq "$upstream" "$tmp/check.out" && git reset -q --hard HEAD~1 && verified'
+run_case "unresolved base" pass \
+  'project && verified && git update-ref -d refs/remotes/origin/main &&
+   refused "commit coverage: the tip of the default branch is not resolved" &&
+   base_here && verified'
+run_case "snapshot base ref" pass \
+  'project && setup=$(git rev-parse HEAD) && change src/app.txt && base_here && verified &&
+   git update-ref refs/anchor/base "$setup" &&
+   refused "commit coverage: $(short) is uncovered: src/app.txt" &&
+   git update-ref refs/anchor/base HEAD && verified'
+run_case "in progress fails in a snapshot" pass \
+  'project && planned_feature && red && change src/count.py && in_progress &&
+   git update-ref refs/anchor/base refs/remotes/origin/main &&
+   refused "commit coverage: $(short) is in progress, not verified: src/count.py" &&
+   git update-ref -d refs/anchor/base && in_progress'
+run_case "open task in another feature" pass \
+  'project && planned_feature && cp -R specs/999-fixture specs/998-other &&
+   git add -A && git commit -q --amend -m "$approved" && red &&
+   change src/other-feature.txt && in_progress &&
+   git update-ref refs/anchor/base refs/remotes/origin/main &&
+   refused "commit coverage: $(short) is in progress, not verified: src/other-feature.txt" &&
+   git update-ref -d refs/anchor/base && in_progress'
+run_case "workflow records only" pass \
+  'project && planned_feature && echo note >> docs/handoff.md && echo note >> "$fp" &&
+   edit CLAUDE.md "s/^- Task: .*/- Task: T1/" && commit_all "Record progress" && verified &&
+   edit CLAUDE.md "s/^## Commands/& /" && commit_all "Change the rules" &&
+   refused "commit coverage: $(short) is uncovered: CLAUDE.md" &&
+   git reset -q --hard HEAD~1 && verified'
+run_case "companion reads the team repo" pass \
+  'team_setup && planned_feature && verified &&
+   (cd ../team && mkdir tests && echo "assert count" > tests/test_count.py &&
+    commit_all "Test the word count") &&
+   edit "$ft" "s/^- Test commit: none/- Test commit: $(git -C ../team rev-parse HEAD)/" &&
+   commit_all "Record the failing test
+
+$red_line" &&
+   in_progress "$(short ../team): in progress, not verified" &&
+   (cd ../team && echo count > count.py && commit_all "Count the words") &&
+   edit "$ft" "s/^- Done: no/- Done: yes/" &&
+   commit_all "Record the passing test
+
+Green 999 T1: Test: test_count | Command: python3 tests/test_count.py | Implementation: $(git -C ../team rev-parse HEAD) | Result: pass" &&
+   verified && (cd ../team && echo extra > extra.txt && commit_all "Add a file") &&
+   refused "commit coverage: $(short ../team) is uncovered: extra.txt" &&
+   ! git -C ../team log --format=%B | grep -Eq "^(Red|Green|Proof|Recovered|Approval)" &&
+   git -C ../team reset -q --hard HEAD~1 && verified'
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

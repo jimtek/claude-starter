@@ -1053,25 +1053,33 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
     code.parent.mkdir(parents=True, exist_ok=True)
     _git(team, "worktree", "add", "-q", "--detach", code, base)
     registrations = _registrations(dict(project=str(pair), code=str(code)), record["roots"])
-    for task in selected:
+    intermediate = []
+    previous = base
+    for index, task in enumerate(selected, 1):
         tip = record["state"]["workers"][task]["proof"]["revision"]
         try:
             _git(code, "merge", "--no-edit", "--ff", tip)
         except subprocess.CalledProcessError as error:
             raise ValueError(f"Cannot combine {task}. Inspect {code}") from error
-    revision = _git(code, "rev-parse", "HEAD")
-    project_commit = project_base if project != team else revision
-    candidate = dict(base=base, revision=revision, project_commit=project_commit, registrations=registrations,
-                     selected=selected, code=str(code), project=str(pair),
-                     target=binding["target"], source=record["checksum"],
-                     live_roots=[str(project.resolve()), str(team.resolve())])
-    _verify_combined(record, candidate)
-    report = check(pair, code, revision, tuple(selected))
-    _check_results(report.get("checks"), revision)
-    if report.get("project_commit") != project_commit:
-        raise ValueError("Combined inputs changed or wrong project revision")
-    _verify_combined(record, candidate)
-    return dict(candidate, report=report)
+        revision = _git(code, "rev-parse", "HEAD")
+        merged = revision not in (previous, tip)
+        previous = revision
+        if index < len(selected) and not merged:
+            continue
+        project_commit = project_base if project != team else revision
+        candidate = dict(base=base, revision=revision, project_commit=project_commit, registrations=registrations,
+                         selected=selected[:index], code=str(code), project=str(pair),
+                         target=binding["target"], source=record["checksum"],
+                         live_roots=[str(project.resolve()), str(team.resolve())])
+        _verify_combined(record, candidate)
+        report = check(pair, code, revision, tuple(selected[:index]))
+        _check_results(report.get("checks"), revision)
+        if report.get("project_commit") != project_commit:
+            raise ValueError("Combined inputs changed or wrong project revision")
+        _verify_combined(record, candidate)
+        if index == len(selected):
+            return dict(candidate, report=report, intermediate=intermediate)
+        intermediate.append(dict(revision=revision, checks=_progress_checks(report["checks"], revision, code)))
 
 
 def _progress_files(original, current, selected, feature):
@@ -1270,6 +1278,62 @@ def _verification_pending(record):
     return not pending.get("verified_attempt") or pending["verified_attempt"] != _verification_attempt(record)
 
 
+def _progress_data(record, team, pending):
+    feature = record["binding"]["feature"]
+    revision = pending["revision"]
+    selected = {key: record["state"]["workers"][key] for key in pending["selected"]}
+    evidence = {key: _progress_evidence(team, key, item, revision) for key, item in selected.items()}
+    checks = _progress_checks(pending["report"]["checks"], revision, pending["code"])
+    data = dict(revision=revision, tasks=evidence, checks=checks)
+    if "intermediate" in pending:
+        data["destination"] = pending["base"]
+        if pending["intermediate"]:
+            data["intermediate"] = [dict(revision=step["revision"], checks=_progress_checks(
+                step["checks"], step["revision"], pending["code"])) for step in pending["intermediate"]]
+    message = "Record integrated task progress\n\n" + json.dumps(data, sort_keys=True, ensure_ascii=False)
+    return (feature + "/tasks.md", feature + "/plan.md", "CLAUDE.md"), evidence, message
+
+
+def _verify_progress(store, record, candidate):
+    """Check the proposed pair without touching the original indexes or refs."""
+    import tempfile
+    from pr_candidate import snapshot, mapped_test_paths
+
+    project, team = Path(candidate["project"]), Path(candidate["code"])
+    paths, evidence, message = _progress_data(record, team, candidate)
+    feature = record["binding"]["feature"]
+    branch = record["state"]["default_branch"]
+    base = _git(team, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}")
+    patterns = mapped_test_paths(project, store.team if project != team else project, candidate["project_commit"])
+    with tempfile.TemporaryDirectory() as directory:
+        copies = snapshot(project, team, Path(directory) / "proposal")
+        if (copies["code_commit"] != candidate["revision"]
+                or copies["project_commit"] != candidate["project_commit"]):
+            raise ValueError("Combined inputs changed before evidence verification")
+        workflow, code = Path(copies["project"]), Path(copies["code"])
+        files = [workflow / name for name in paths]
+        if any(path.resolve(strict=True) != path or not path.is_file() for path in files):
+            raise ValueError("Unexpected progress path")
+        original = tuple(path.read_bytes().decode() for path in files)
+        planned = _progress_files(original, original, evidence, feature)
+        for path, content in zip(files, planned):
+            path.write_bytes(content.encode())
+        _git(workflow, "add", "--", *paths)
+        subprocess.run(protected_git(workflow, "-c", "user.name=Anchor", "-c", "user.email=checks@example.invalid",
+                                     "commit", "--allow-empty", "-q", "-F", "-"), input=message.encode(), check=True)
+        subprocess.run(protected_git(code, "update-ref", "refs/anchor/base", base), check=True)
+        validator = Path(__file__).with_name("check-starter.sh").read_text()
+        env = dict(PATH=os.environ["PATH"], HOME=directory, GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
+                   ANCHOR_TEAM_TEST_PATHS="\n".join(patterns))
+        result = subprocess.run(["/bin/sh", "-c", validator, "checker", "--protected-evidence",
+                                 base, os.path.relpath(code, workflow)], cwd=workflow,
+                                capture_output=True, text=True, env=env)
+        if result.returncode or "Workflow evidence verified" not in result.stdout.splitlines():
+            raise ValueError("Combined evidence refused: " + result.stdout + result.stderr)
+        return digest([message, planned])
+
+
 def save_progress(store, record, project, team):
     """Repair missing bookkeeping after a verified branch update."""
     from pr_candidate import team_repo
@@ -1293,11 +1357,7 @@ def save_progress(store, record, project, team):
     if not isinstance(revision, str) or not re.fullmatch(HASH, revision):
         raise ValueError("Recheck the integrated revision")
     selected = {key: state["workers"][key] for key in pending["selected"]}
-    evidence = {key: _progress_evidence(team, key, item, revision) for key, item in selected.items()}
-    checks = _progress_checks(pending["report"]["checks"], revision, pending["code"])
-    message = ("Record integrated task progress\n\n" + json.dumps(
-        dict(revision=revision, tasks=evidence, checks=checks), sort_keys=True, ensure_ascii=False))
-    paths = (feature + "/tasks.md", feature + "/plan.md", "CLAUDE.md")
+    paths, evidence, message = _progress_data(record, team, pending)
     head = _git(project, "rev-parse", "HEAD")
     saved = _git(project, "log", "-1", "--format=%B") == message
     parent = _git(project, "rev-parse", "HEAD^") if saved else head
@@ -1319,6 +1379,8 @@ def save_progress(store, record, project, team):
     if f"- Spec: {feature}" not in working[2].partition("## Current work\n")[2].partition("\n## ")[0].splitlines():
         raise ValueError("Active feature changed during progress save")
     planned = _progress_files(original, original, evidence, feature)
+    if pending.get("progress_proof") and pending["progress_proof"] != digest([message, planned]):
+        raise ValueError("Recheck the original verified progress evidence")
     updates = _progress_files(original, working, evidence, feature)
     branch = "refs/heads/" + (record["binding"]["target"] if project == team else "main")
     index = Path(_git(project, "rev-parse", "--path-format=absolute", "--git-path", "index"))
@@ -1508,7 +1570,9 @@ def advance(store, record, team, candidate, *, default, approved):
         raise ValueError("Recheck the combined candidate")
     _verify_combined(record, candidate)
     _guard_target(team, target, base, revision)
-    pending = _save(store, record, pending=dict(candidate, operation="advance"))
+    proof = _verify_progress(store, record, candidate)
+    _verify_combined(record, candidate)
+    pending = _save(store, record, pending=dict(candidate, operation="advance", progress_proof=proof))
     directory = os.open(store.path.parent, os.O_RDONLY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)

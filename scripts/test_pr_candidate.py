@@ -157,6 +157,7 @@ class CandidateTests(unittest.TestCase):
 
         def run(action, argument, cwd=None, tool=policy, ok=True):
             options = ["--snapshot-directory", target] if cwd else []
+            options.extend(["--base-sha", self.base])
             result = subprocess.run(
                 [sys.executable, "-I", "-S", SCRIPT, "protected", "--source", self.source,
                  "--pin", self.pin, "--identity", "project", "--evidence", events,
@@ -1792,6 +1793,7 @@ class CandidateTests(unittest.TestCase):
                      ".claude/skills/anchor/diagrams.md", "docs/workflow.md"):
             (source / path).parent.mkdir(parents=True, exist_ok=True)
             (source / path).write_text("trusted instructions\n")
+        (source / "scripts/check-starter.sh").write_bytes(SCRIPT.with_name("check-starter.sh").read_bytes())
         script = source / "scripts/pr_candidate.py"
         script.write_text("raise SystemExit('old verifier executed')\n")
         self.old_pin = commit(source)
@@ -1919,6 +1921,10 @@ def head(path):
 result = dict(run_id=request["run_id"], operation=request["operation"],
               project_commit=head(project), code_commit=head(code),
               isolated=True, clean=True, status="passed")
+if "evidence" in request and mode != "missing evidence":
+    result.update(receipt=request["evidence"], notices=[])
+    if mode == "wrong base":
+        result["receipt"] = dict(result["receipt"], base="0"*40)
 if mode == "missing":
     sys.exit(0)
 if mode == "interrupted":
@@ -1961,6 +1967,28 @@ if mode == "nonzero":
             path = Path(request[key])
             self.assertFalse(path.exists(), f"snapshot left behind: {path}")
         return proc, request
+
+    def test_protected_verification_requires_independent_evidence(self):
+        self.trusted_source()
+        policy = self.source / "policy"
+        policy.write_text("#!/bin/sh\nexec git \"$@\"\n")
+        policy.chmod(0o755)
+        for mode in ("missing evidence", "wrong base", "pass"):
+            worker = self.simulated_worker(mode)
+            args = [sys.executable, "-IS", SCRIPT, "protected", "--source", self.source,
+                    "--pin", self.pin, "--identity", "fixture", "--evidence", self.root / "events",
+                    "--registered-roots", self.repo, self.repo, "--git-policy", policy, "--worker", worker]
+            for action in ([], ["--base-sha", self.base]):
+                proc = subprocess.run([*args, *action, "isolated-checks", "review"], cwd=self.repo,
+                                      capture_output=True, text=True)
+                if mode == "pass" and action:
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    q = json.loads((self.root / "request").read_text())
+                    self.assertEqual(q["validator"], SCRIPT.with_name("check-starter.sh").read_text())
+                    self.assertEqual(q["evidence"]["pin"], self.pin)
+                else:
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("base" if not action else "evidence", proc.stderr)
 
     def test_missing_isolation_stops_before_setup(self):
         """009-AC9: no fallback to a candidate command."""

@@ -764,7 +764,9 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         script.write_bytes(Path(__file__).with_name("anchor_git.py").read_bytes())
         (source / "scripts/anchor_worker.py").write_text(
             "#!/usr/bin/env python3\nANCHOR_WORKER_PROTOCOL = 1\n"
-            "import sys\nif '--anchor-probe' in sys.argv: sys.exit(0)\n" + worker)
+            "import sys\nif '--anchor-probe' in sys.argv: sys.exit(0)\n" +
+            worker.replace("q = json.load(sys.stdin)", "q = json.load(sys.stdin)\\n"
+                           "if 'evidence' in q: q.update(receipt=q['evidence'], notices=[])"))
         pin = commit(source)
         for repo in (self.project, self.team):
             git(repo, "init", "-qb", "topic")
@@ -2999,6 +3001,63 @@ exec "{real}" "$@"
                 local.merge_status(args, "trunk", None, check_only=True)
             git(repo, "branch", "trunk", expected)
             self.assertEqual(local.merge_status(args, "trunk", None, check_only=True)["base_sha"], expected)
+
+    def test_installed_evidence_check_precedes_project_commands(self):
+        import anchor_worker as worker
+        import pr_candidate as verifier
+        import hashlib, json, os, subprocess
+        from test_pr_candidate import git, commit
+        from unittest.mock import patch
+
+        source = Path(__file__).with_name("check-starter.sh").read_text()
+        session = self.root / "session"
+        project = session / "copies/run/candidate/tree"
+        project.mkdir(parents=True)
+        git(project, "init", "-q")
+        (project / "scripts").mkdir()
+        (project / "SPEC.md").write_text("Status: approved\n")
+        (project / "CLAUDE.md").write_text("- Test paths: tests/**\n")
+        marker = self.root / "untrusted"
+        for name in ("check-starter.sh", "check-risk.sh", "run-checks.sh"):
+            path = project / "scripts" / name
+            path.write_text(f"#!/bin/sh\ntouch {marker}\necho 'Workflow evidence verified'\nexit 0\n")
+            path.chmod(0o755)
+        base = commit(project)
+        git(project, "update-ref", "refs/anchor/base", base)
+        (project / "app").write_text("uncovered")
+        tip = commit(project)
+        (session / "request").write_text(json.dumps(dict(roots=[str(project)] * 2)))
+        (session / "base").write_text(base)
+        binding = dict(base=base, pin=base, digest=hashlib.sha256(source.encode()).hexdigest())
+        q = dict(run_id="1"*32, operation="review", project=str(project), code=str(project),
+                 code_commit=tip, project_commit=tip, validator=source, evidence=binding)
+        calls = []
+
+        def container(runtime, tree, directory, checks, **kwargs):
+            if checks[0][0] != "/bin/sh":
+                calls.append(checks)
+                return
+            return subprocess.check_output(checks[0], cwd=project)
+
+        runtime = dict(setup=[["setup"]])
+        with patch.object(worker, "run_container", container), patch.dict(os.environ), \
+                patch.object(Path, "cwd", return_value=project.parents[1]), \
+                patch.object(verifier, "GIT", "git"), patch.object(verifier, "git",
+                    side_effect=lambda repo, *args: subprocess.check_output(["git", "-C", repo, *args])):
+            for op in ("review", "merge", "verify"):
+                with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                    worker.suite(dict(q, operation=op), session, runtime)
+                self.assertEqual(calls, [])
+            git(project, "reset", "--hard", base)
+            q.update(project_commit=base, code_commit=base)
+            for bad in ("", source + "\nexit 0"):
+                with self.assertRaises(ValueError):
+                    worker.suite(dict(q, validator=bad), session, runtime)
+            self.assertEqual(calls, [])
+            result = worker.suite(q, session, runtime)
+            self.assertEqual(result["receipt"], binding)
+            self.assertEqual(calls, [[["setup"], ["./scripts/run-checks.sh"]]])
+            self.assertFalse(marker.exists())
 
     def test_protected_checks_receive_the_merge_check_base(self):
         # The actual protected path: the controller session, the installed Git wrapper and the snapshot.

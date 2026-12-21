@@ -657,6 +657,23 @@ def save_red(store, record, task, owner, commit, fields):
     return _update_worker(store, record, task, red=red)
 
 
+def _require_commands(record, task, checks, revision, red=None):
+    """The coordinator records the selection before worker results arrive."""
+    selection = record["binding"].get("required_checks", {}).get(task, {})
+    test, command, also = (selection.get(key) for key in ("test", "command", "also"))
+    if (not isinstance(test, str) or not test.strip() or not isinstance(command, str) or not command.strip()
+            or not isinstance(also, list) or not all(isinstance(c, str) and c.strip() for c in also)):
+        raise ValueError("Restore the required checks from the approved task")
+    if red is not None and (red.get("Test"), red.get("Command")) != (test, command):
+        raise ValueError("The required test differs from the failing result")
+    ran = {c["command"] for c in checks}
+    observed = selection.get("observed", {})
+    matched = command in ran or (observed.get("revision") == revision and observed.get("test") == test
+                                 and observed.get("command") in ran)
+    if not matched or not set(also) <= ran:
+        raise ValueError("Incomplete evidence. Repeat the required test, callers and lint before integration")
+
+
 def collect(store, record, task, owner, proof, *, approved):
     """The main agent confirms the scope and effective controls before collection."""
     _require_mutable(record, task)
@@ -683,6 +700,9 @@ def collect(store, record, task, owner, proof, *, approved):
         red = worker.get("red") or {}
         if red.get("commit") != proof.get("test") or not all(red.get("fields", {}).get(key) for key in required):
             raise ValueError("Save the Red fields of this test commit before collection")
+    if required:
+        fields = worker["red"]["fields"] if store.project != store.team else None
+        _require_commands(record, task, proof["checks"], revision, fields)
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
                           test_history=dict(test=proof.get("test"), fixes=proof.get("fixes", [])),
@@ -1079,6 +1099,9 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
         _verify_combined(record, candidate)
         if index == len(selected):
             return dict(candidate, report=report, intermediate=intermediate)
+        for key in selected[:index]:
+            if record["state"]["workers"][key]["proof"]["kind"] in RED_FIELDS:
+                _require_commands(record, key, report["checks"], revision)
         intermediate.append(dict(revision=revision, checks=_progress_checks(report["checks"], revision, code)))
 
 
@@ -1302,6 +1325,11 @@ def _verify_progress(store, record, candidate):
     project, team = Path(candidate["project"]), Path(candidate["code"])
     paths, evidence, message = _progress_data(record, team, candidate)
     feature = record["binding"]["feature"]
+    required = {feature.split("/")[1][:3] + " " + key: value
+                for key, value in record["binding"].get("required_checks", {}).items()}
+    for key in candidate["selected"]:
+        if evidence[key]["proof"]["kind"] in RED_FIELDS:
+            _require_commands(record, key, candidate["report"]["checks"], candidate["revision"])
     branch = record["state"]["default_branch"]
     base = _git(team, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}")
     patterns = mapped_test_paths(store.project, store.team, candidate["project_commit"])
@@ -1326,6 +1354,7 @@ def _verify_progress(store, record, candidate):
         validator = Path(__file__).with_name("check-starter.sh").read_text()
         env = dict(PATH=os.environ["PATH"], HOME=directory, GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
+                   ANCHOR_CHECK_PLAN=json.dumps(required),
                    ANCHOR_TEAM_TEST_PATHS="\n".join(patterns), ANCHOR_PATH_HISTORY=json.dumps(history))
         result = subprocess.run(["/bin/sh", "-c", validator, "checker", "--protected-evidence",
                                  base, os.path.relpath(code, workflow)], cwd=workflow,

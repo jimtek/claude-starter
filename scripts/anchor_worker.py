@@ -81,6 +81,8 @@ def run_container(runtime, tree, directory, checks, *, capture=False):
         output = None
         mapping = runtime.get("test_paths")
         options = ["-e", "ANCHOR_TEAM_TEST_PATHS=" + "\n".join(mapping)] if mapping else []
+        if capture and runtime.get("required_checks"):
+            options.extend(["-e", "ANCHOR_CHECK_PLAN=" + json.dumps(runtime["required_checks"])])
         if runtime.get("path_history"):
             options.extend(["-e", "ANCHOR_PATH_HISTORY=" + json.dumps(runtime["path_history"])])
         if runtime.get("approved_upgrade"):
@@ -135,7 +137,7 @@ def suite(q, session, runtime):
         # This invocation has its own scratch volume. Only the checker runs
         # here. Candidate setup and commands receive neither code nor output.
         runtime = dict(runtime, test_paths=binding.get("test_paths"), approved_upgrade=binding.get("upgrade"),
-                       path_history=binding.get("path_history"))
+                       path_history=binding.get("path_history"), required_checks=binding.get("required_checks"))
         command = ["/bin/sh", "-c", validator, "checker", "--protected-evidence",
                    binding["base"], os.path.relpath(copies[1], copies[0])]
         try:

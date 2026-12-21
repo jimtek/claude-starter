@@ -830,7 +830,7 @@ feature_records() {
   [ -n "$batches" ] || return 0
   printf '%s\n' "$batches" |
     python3 -I -c '
-import json, re, subprocess, sys
+import json, os, re, subprocess, sys
 
 def require(condition):
     if not condition:
@@ -862,6 +862,7 @@ def integration(holder, data, workers):
     revision = data["revision"]
     if revision in workers:
         require(not data.get("intermediate"))
+        require(set().union(*workers.values()) <= {c["command"] for c in data["checks"]})
         return
     prior = data.get("destination")
     if prior is not None:
@@ -890,6 +891,20 @@ def integration(holder, data, workers):
         require(git("rev-parse", holder + "^") == revision)
     for step in steps:
         print(holder, "Integration", step["revision"], *workers)
+
+def match_result(selection, fields, commands, revision):
+    test = text(selection["test"])
+    command = text(selection["command"])
+    require(isinstance(selection["also"], list))
+    require({text(c) for c in selection["also"]} <= commands)
+    if fields:
+        require((test, command) == (fields["Test"], fields["Command"]))
+    if command in commands:
+        return command
+    actual = selection.get("observed", {})
+    require(actual.get("test") == test and actual.get("revision") == revision
+            and actual.get("command") in commands)
+    return text(actual["command"])
 
 def batch(holder, data):
     workers = {}
@@ -920,6 +935,17 @@ def batch(holder, data):
         tag = sys.argv[1] + " " + task + ":"
         kind = text(proof["kind"])
         if kind in ("build", "tests-only"):
+            commands = {c["command"] for c in proof["checks"]}
+            selection = plan.get(sys.argv[1]+" "+task)
+            if selection is not None:
+                matched = match_result(selection, fields, commands, tip)
+            else:
+                require(sys.argv[5] != "yes" or
+                        subprocess.run(["git", "-C", sys.argv[2], "merge-base", "--is-ancestor",
+                                        integrated, sys.argv[6]]).returncode == 0)
+                matched = fields.get("Command", "")
+                if fields:
+                    require(text(matched) in commands)
             test = oid(proof["test"])
             fixes = [oid(f["commit"] if isinstance(f, dict) else f) for f in proof.get("fixes", [])]
             require(commits and commits[0] == tip and set(commits) == {tip, test, *fixes})
@@ -942,12 +968,13 @@ def batch(holder, data):
             if joined:
                 print(holder, "Red", tag, joined, "| Batch: yes")
             print(holder, "Green", tag, "Test:", fields.get("Test", ""), "| Command:",
-                  proof["checks"][0]["command"], "| Implementation:", tip, "| Result: pass")
+                  matched, "| Implementation:", tip, "| Result: pass")
 
     if workers:
         integration(holder, data, workers)
 
 try:
+    plan = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}"))
     with open(sys.argv[4]) as source:
         task_text = source.read()
     for entry in sys.stdin.read().split("\x01")[1:]:
@@ -967,7 +994,7 @@ try:
         batch(holder, json.loads(body, object_pairs_hook=unique))
 except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.CalledProcessError):
     sys.exit(1)
-' "$2" "$code" "$1/tasks.md" "$inputs/$1/tasks.md"
+' "$2" "$code" "$1/tasks.md" "$inputs/$1/tasks.md" "$independent" "$base"
 }
 # A workflow record holds no code. An instruction file tells Claude how to act.
 record_path() {
@@ -1636,6 +1663,35 @@ EOF
         refuse "$what has a Green record without a passing result" "$why" \
           "Record the passing result of the test." "$next"
         continue
+      fi
+      expected_command=$(field "$red_line" Command)
+      passed_command=$(field "$green_line" Command)
+      implementation=$green_at
+      [ "$code" = . ] || implementation=$(field "$green_line" Implementation)
+      require_plan=no
+      if [ "$independent" = yes ] && full=$(resolve "$implementation") &&
+        ! git -C "$code" merge-base --is-ancestor "$full" "$base"; then
+        require_plan=yes
+        implementation=$full
+      fi
+      if [ "$require_plan" = yes ] || [ "$expected_command" != "$passed_command" ] || [ -n "${ANCHOR_CHECK_PLAN-}" ]; then
+        if ! python3 -I - "$number $id" "$test_name" "$expected_command" "$passed_command" "$implementation" "$require_plan" <<'PY'
+import json, os, sys
+key, test, expected, passed, revision, required = sys.argv[1:]
+plan = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key)
+if plan is None:
+    sys.exit(required == "yes" or expected != passed)
+if not isinstance(plan.get("also"), list) or (plan.get("test"), plan.get("command")) != (test, expected):
+    sys.exit(1)
+observed = plan.get("observed", {})
+sys.exit(passed != expected and observed != dict(test=test,command=passed,revision=revision))
+PY
+        then
+          refuse "$what has no matching passing command" \
+            "A different successful command cannot prove the failing test passed." \
+            "Repeat the required test or provide a verified suite result for this revision." "$next"
+          continue
+        fi
       fi
       if [ "$(field "$red_line" Batch)" != yes ] &&
         { [ "$red_at" = "$green_at" ] || ! git merge-base --is-ancestor "$red_at" "$green_at"; }; then

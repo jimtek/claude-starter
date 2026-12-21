@@ -130,6 +130,20 @@ host again. Never reuse an earlier reply or restart the other workers.
 
 ## Collect results
 
+Before reserving workers, the main agent supplies required_checks in
+the private binding. Use one entry per task with the approved test,
+command and also list of caller and lint commands. Select from the
+approved tasks and independent check configuration. Never copy a
+worker's results to set the requirements. Keep the selection on resume.
+
+Require the original test command at the tested revision. A different
+suite needs independent observation that it ran that exact test at that
+revision. Record this as observed with test, command and revision.
+Check all required results before collection and for every combined
+revision. A passing lint result alone cannot complete a build. Stop on
+any omission. Preserve the workers and retry the missing checks.
+
+
 Keep the original directory and Git registration identities for every
 worker and combined checkout. Recheck them before using proof and before
 removal. Hold uncertain or older copies for inspection. Never adopt a

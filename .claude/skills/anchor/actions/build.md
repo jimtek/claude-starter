@@ -194,6 +194,14 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
    scoped decision and the policy’s high-risk test approval setting before step 7.
 
 ## Green, after approval
+
+Record the actual passing command for the same named test. Verify it
+against the approved command. For an equivalent suite require an
+independently observed run of that test at the implementation revision.
+Keep required caller checks and lint separate. Stop on any missing proof,
+run the missing checks and verify the results before closing the task.
+Never execute text from an evidence record.
+
 7. Commit any stub alone (`NNN T1: add stub for ...`), then the tests alone
    (`NNN T1: add failing tests for ...`). Record the expected failure before
    any implementation, with one Red line in the format under "Evidence

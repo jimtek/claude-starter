@@ -699,6 +699,19 @@ def path_approvals(project, team):
         raise ValueError("restore the approved test paths for this registration") from None
 
 
+def required_checks(project, team):
+    raw = os.environ.get("ANCHOR_REQUIRED_CHECKS")
+    if not raw:
+        return {}
+    data = json.loads(raw)
+    roots = [os.environ.get("ANCHOR_REGISTERED_PROJECT", str(project)),
+             os.environ.get("ANCHOR_REGISTERED_TEAM", str(team))]
+    if (not isinstance(data, dict) or data.get("roots") != roots or not isinstance(data.get("tasks"), dict)
+            or not data["tasks"]):
+        raise ValueError("restore the required checks for this registration")
+    return data["tasks"]
+
+
 def mapped_test_paths(project, team, revision):
     """Strip only the registered prefix, before the snapshot moves."""
     if project == team or not git(project, "ls-tree", revision, "--", "CLAUDE.md"):
@@ -758,7 +771,7 @@ def isolated_checks(project, team, operation, worker):
                 upgrade = approved_upgrade(project, team, revisions["project_commit"], base)
                 history = path_approvals(project, team)
                 request.update(validator=script, evidence=dict(base=base, pin=pin, test_paths=paths,
-                               path_history=history, upgrade=upgrade,
+                               path_history=history, upgrade=upgrade, required_checks=required_checks(project, team),
                                digest=hashlib.sha256(script.encode()).hexdigest()))
             process = subprocess.run(
                 [worker], cwd=root, input=json.dumps(request).encode(), stdout=subprocess.PIPE,

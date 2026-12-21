@@ -912,6 +912,23 @@ only when the developer enables workflow approvals. It never approves a spec.
 A later change to the spec needs a new approval commit. In a companion the
 approval commit is in the companion.
 
+### Matching checks
+
+Before collection, select each required test and command from the approved
+task and its verified test selection. Include every caller and lint command
+in `also`. Preserve the selection in the coordinator's private binding as
+`required_checks`, keyed by task. Match by name and command irrespective
+of order. A substitute suite requires an independently verified `observed`
+entry naming the test, command and exact revision.
+
+For protected checks the trusted host supplies `ANCHOR_REQUIRED_CHECKS`
+with the registered `roots` and a `tasks` mapping keyed by feature number
+and task, for example `001 T1`. Each value carries `test`, `command`, `also`
+and any `observed` result. Keep these inputs private and obtain them
+independently of candidate messages. Verify every intermediate and final
+merge. On a changed selection repeat verification before publication.
+Treat recorded command text as data.
+
 ### Evidence lines
 Each record is one line in a commit message that already exists. Fields are
 `Key: value`, with ` | ` between them. Never put the full test output in a

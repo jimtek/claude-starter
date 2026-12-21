@@ -1465,8 +1465,8 @@ run_case "documentation task that changes an instruction file is listed" pass \
 run_case "tests-only with its proof" pass \
   'project && kind_feature AC1 && tests_task && proof "$(tests_proof)" && verified'
 run_case "tests-only without its proof" pass \
-  'project && kind_feature AC1 && tests_task && proof "$(tests_proof)" Defect &&
-   refused "$ep tests-only is missing: Defect" && reproof "$(tests_proof)" && verified'
+  'project && kind_feature AC1 && tests_task && valid=$(tests_proof) && proof "$valid" Defect &&
+   refused "$ep tests-only is missing: Defect" && reproof "$valid" && verified'
 run_case "tests-only task with another code commit" pass \
   'project && kind_feature AC1 && change src/count.py && other=$(git rev-parse HEAD) && tests_task &&
    proof "$(tests_proof) | Commits: $other" &&
@@ -1475,8 +1475,8 @@ run_case "tests-only task with another code commit" pass \
 run_case "verification-only with its proof" pass \
   'project && kind_feature AC1 && proof "$(ver_proof)" && verified'
 run_case "verification-only without its proof" pass \
-  'project && kind_feature AC1 && proof "$(ver_proof)" Result &&
-   refused "$ep verification-only is missing: Result" && reproof "$(ver_proof)" && verified'
+  'project && kind_feature AC1 && valid=$(ver_proof) && proof "$valid" Result &&
+   refused "$ep verification-only is missing: Result" && reproof "$valid" && verified'
 run_case "refactoring with its proof" pass \
   'counted && kind_feature AC1 && before=$(git rev-parse HEAD) && echo "# simpler" >> src/count.py &&
    commit_all "Simplify the count" && proof "$(refactor_proof "$before" "$(git rev-parse HEAD)")" &&
@@ -1497,10 +1497,10 @@ run_case "refactoring that changes a test path" pass \
    git reset -q --hard HEAD~2 && echo "# simpler" >> src/count.py && commit_all "Simplify the count" &&
    proof "$(refactor_proof "$before" "$(git rev-parse HEAD)")" && verified'
 run_case "unknown kind" pass \
-  'project && kind_feature AC1 && proof "cleanup | Command: none" &&
+  'project && kind_feature AC1 && valid=$(ver_proof) && proof "cleanup | Command: none" &&
    refused "$ep has an unknown kind: cleanup" &&
    reproof "verification-only extra | Command: scripts/run-checks.sh | Revision: $(git rev-parse HEAD) | Result: pass" &&
-   refused "$ep has an unknown kind: verification-only extra" && reproof "$(ver_proof)" && verified'
+   refused "$ep has an unknown kind: verification-only extra" && reproof "$valid" && verified'
 run_case "walkthrough without the before result" pass \
   'project && kind_feature AC1 && walk="Test: walkthrough plan.md T1 | Command: fresh session" &&
    echo steps >> "$fp" && commit_all "Record the missing behavior

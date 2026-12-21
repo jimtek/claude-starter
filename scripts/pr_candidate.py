@@ -493,6 +493,12 @@ def check_delta(repo, reviewed, feature=None, additions=None, *, target=None):
         commit, *parents = line.split()
         if not parents:
             raise ValueError(f"{repo} {commit}: unrelated root. Request a fresh review")
+        # Evidence can change without a path delta, even on a side branch.
+        if feature:
+            message = git(repo, "show", "-s", "--format=%B", commit, "--")
+            if re.search(rb"(?m)^(?:Approval:|(?:Red|Green|Proof|Recovered) [0-9]+ T[0-9]+:|"
+                         rb"Record integrated task progress$)", message):
+                raise ValueError(f"{repo} {commit}: workflow evidence changed. Request a fresh review")
         for parent in parents:
             try:
                 check_changes(repo, parent, commit, feature, additions, reviewed)

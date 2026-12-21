@@ -805,13 +805,13 @@ def review_context(evidence, revision, pin):
     return profile, runtimes[0], context
 
 
-def review_checks(evidence, feature, base, heads, pin, force_full, *, sources=None):
+def review_checks(evidence, feature, base, heads, pin, force_full, *, sources=None, coverage_base=None):
     """Reuse checks only when the entire chain still proves coverage."""
     prior = {}
     proof, selection = select_checks(evidence, feature, base, heads, pin, force_full, prior)
     if selection is None:
         return proof, None
-    if check_proof(evidence, feature, heads[0], pin, prior) != proof["context"]:
+    if check_proof(evidence, feature, heads[0], pin, prior, coverage_base) != proof["context"]:
         return dict(ran=["scripts/run-checks.sh"], reused=[], context=proof["context"],
                     reason="incomplete check proof"), None
     if sources is not None:
@@ -923,8 +923,11 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
             raise ValueError("merge or readiness check missing or changed, retry on current commits")
         checked_heads(pair, heads)
         sources = {}
-        verification, selection = review_checks(evidence, feature, base, heads, active.pin, full, sources=sources)
         trusted = merge_base() if merge_base else None
+        verification, selection = review_checks(evidence, feature, base, heads, active.pin, full,
+                                                sources=sources, coverage_base=trusted)
+        if trusted:
+            verification["coverage_base"] = trusted
         notices = []
         checks = run_checks(*args, "review", default_branch=default_branch, selection=selection,
                             base=trusted, notices=notices)
@@ -1002,7 +1005,7 @@ def local_coverage(pair, feature, evidence):
     return heads
 
 
-def check_proof(evidence, feature, revision, pin, sources):
+def check_proof(evidence, feature, revision, pin, sources, coverage_base=None):
     """Replay targeted selections back to a full run. Only check proof is optional."""
     import pr_candidate as verifier
     _, project, _ = evidence.args
@@ -1013,7 +1016,9 @@ def check_proof(evidence, feature, revision, pin, sources):
         chain = sources.copy()
         while True:
             record = evidence.original(key)
-            proof = record["verification"]
+            proof = record["verification"].copy()
+            if proof.pop("coverage_base", None) != coverage_base:
+                return None
             heads = record["heads"]
             header = verifier.FINAL.fullmatch(record["entry"].splitlines()[0])
             if (not header or digest(record) != chain[key] or record["feature"] != feature
@@ -1366,7 +1371,12 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             return found["title"] == title and found["body"] == body
 
         publication = dict(branches=names, policy=evidence.binding, sources=evidence.sources.copy())
-        context = check_proof(evidence, feature, heads[0], active.pin, publication["sources"])
+        # A saved report may still authorize review when its check proof
+        # predates the merge base binding. Run full checks in that case.
+        context = None
+        if base is not None:
+            trusted_base(dict(base_sha=base))
+            context = check_proof(evidence, feature, heads[0], active.pin, publication["sources"], base)
         remote_ref = "refs/heads/" + names[1]
         baseline = remote()
         prior = current()

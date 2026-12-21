@@ -1070,6 +1070,10 @@ for stage approval in all three actions. Always stop on an unresolved product
 decision, a failed verification or a change to an approved test. Continue local
 stages only within the user's request. Stop at the end of the selected task or explicitly requested parallel batch.
 
+A new project starts with `workflowApprovals: false`, so every stage approval
+is manual. Only the developer turns automatic approvals on. This setting is
+separate from the tool permissions in `.claude/settings.json`.
+
 With `workflowApprovals: true`, a low-risk correction can proceed through local
 verification. Medium risk needs an existing approved criterion, the affected
 consumers and a named focused test. Confirm the test proves the criterion.

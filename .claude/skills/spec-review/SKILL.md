@@ -252,6 +252,21 @@ the returned entry.
    diagram its own ID only for a defect that would remain, such as a
    stale reply, a "Proposed behavior" label or a second copy. Omit missing
    sequences for done tasks because they may predate this rule.
+11. **Workflow evidence:** read the evidence lines that `scripts/check-starter.sh`
+   prints in the check results, and the Red, Green, Proof and Recovered lines in
+   the commit messages. The checker verifies the records. You judge them.
+   - Label a task with a Recovered record "recovered verification, not
+     test-first" wherever the report names it. Never call it test-first.
+   - For a task in the "older tasks" notice, state that its test-first
+     evidence was not checked. Never call it verified.
+   - For each Red and Green record, check that the named test proves the
+     task's criterion. Report a test that passes without the behavior or
+     tests another behavior.
+   - For each documentation proof that the checker lists with a REVIEW line,
+     check whether the change alters how Claude acts. If it does, report it:
+     it needs a criterion and evidence, not a documentation proof.
+   - For each COVERED line, compare the commit's paths with its task's Files
+     and plan. Report a named commit with changes outside the task's scope.
 
 ## How to decide
 Work in three steps. Report only the result.

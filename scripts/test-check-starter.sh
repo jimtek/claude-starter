@@ -1331,6 +1331,60 @@ s/^- Done: no/- Done: yes/" &&
    commit_all "$(batch_message)" && refused "$tf has a Green record without a Red record" &&
    git commit -q --amend -m "$(batch_message evidence)" && verified'
 
+section "Recovered verification"
+# shellcheck disable=SC2034
+rv='recovered verification: 999 T1' \
+  rv_notice='NOTICE 999 T1: recovered verification, not test-first: independent review required'
+# combined: one commit holds the test, the implementation and the closed task.
+combined() {
+  mkdir -p tests src && echo "def test_count(): assert count" >> tests/test_count.py &&
+    echo count >> src/count.py && edit "$ft" "s/^- Done: no/- Done: yes/" &&
+    commit_all "Count the words"
+}
+# recovered [DROP [EARLIER LATER]]: records a recovered verification for the
+# last commit. DROP names a field to leave out.
+recovered() {
+  line="Test: test_count | Command: python3 tests/test_count.py | Earlier: ${2:-$(git rev-parse HEAD~1)} | Failure: 1 failure | Later: ${3:-$(git rev-parse HEAD)} | Result: pass | Decision: accepted, because the work was published"
+  if [ -n "${1-}" ]; then
+    line=$(printf '%s\n' "$line" | sed "s/$1: [^|]*| //; s/ | $1: [^|]*$//")
+  fi
+  echo note >> "$fp" && commit_all "Record the recovered verification
+
+Recovered 999 T1: $line"
+}
+
+run_case "test commit with a file outside test paths" pass \
+  'project && planned_feature && mkdir -p src && echo early >> src/count.py && red && green &&
+   refused "$tf has a combined commit: the test commit $(short . HEAD~1) changes a file outside the test paths: src/count.py" &&
+   git reset -q --hard HEAD~2 && red && green && verified'
+run_case "complete recovered record" pass \
+  'project && planned_feature && combined && refused "$tf is done but has no record" &&
+   recovered && verified "$rv_notice" "by 999 T1 (recovered verification, not test-first)"'
+run_case "recovered record without the failing result" pass \
+  'project && planned_feature && combined && recovered Failure &&
+   refused "$rv is incomplete: Failure" &&
+   git reset -q --hard HEAD~1 && recovered && verified "$rv_notice"'
+run_case "recovered record without the passing result" pass \
+  'project && planned_feature && combined && recovered Result &&
+   refused "$rv is incomplete: Result" &&
+   git reset -q --hard HEAD~1 && recovered && verified "$rv_notice"'
+run_case "recovered record without a decision" pass \
+  'project && planned_feature && combined && recovered Decision &&
+   refused "$rv is incomplete: Decision" &&
+   git reset -q --hard HEAD~1 && recovered && verified "$rv_notice"'
+run_case "recorded exception with no corrective verification" pass \
+  'project && planned_feature && combined && echo note >> "$fp" &&
+   commit_all "Record the exception
+
+Recovered 999 T1: Decision: accepted by the developer" &&
+   refused "$rv is incomplete: Test Command Earlier Failure Later Result" &&
+   git reset -q --hard HEAD~1 && recovered && verified "$rv_notice"'
+run_case "recovered revisions out of order" pass \
+  'project && planned_feature && combined &&
+   recovered "" "$(git rev-parse HEAD)" "$(git rev-parse HEAD~1)" &&
+   refused "$rv has an earlier revision that is not a strict ancestor of the later revision" &&
+   git reset -q --hard HEAD~1 && recovered && verified "$rv_notice"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

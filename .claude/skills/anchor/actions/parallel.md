@@ -313,6 +313,40 @@ claim as combined proof. Report conflicts and failed checks with the
 affected tasks and preserve work for retry.
 
 
+### Prove each integration merge
+
+The main agent owns this proof. Keep the original worker commits and
+their test evidence. For a fast-forward there is no new merge to prove.
+For divergent tips, check the product on each temporary merge before
+adding another tip. With three divergent workers this normally means two
+runs. For each run include every applicable worker check so far, caller
+checks and lint. Record the command, that exact revision, a positive case
+count and exit status zero. A result from either parent cannot qualify.
+
+Before moving the destination, advance prepares the proposed
+`Record integrated task progress` commit in a disposable copy. The
+top-level `revision` and `checks` describe the last combined revision.
+`intermediate` holds each earlier merge and its checks in order.
+Verify the selected tasks, ordered parents, complete histories and
+reproduced trees with the checker. Preserve the trusted default branch
+and its base. A preliminary product run alone grants no coverage.
+
+If evidence is incomplete, identify the revision and repeat the missing
+checks on the unchanged candidate. If content differs, preserve the
+worker results and put the change through an approved task. If protected
+Git cannot check a tree, stop. Report the operation and refusal. Keep
+the restrictions in place.
+
+After the verified advance use the reconciliation steps below. Save
+`tasks.md`, the sequences in `plan.md` and the current pointer in
+`CLAUDE.md` with the checked progress message. In a standalone project
+this commit follows the tested revision. In a companion it belongs
+only in the companion. Keep private IDs out of the team history.
+If a hook refuses or the save reply is lost, compare the original record
+and committed progress first. Repair only missing progress on unchanged
+inputs. Never merge a second time.
+
+
 ## Advance and recover
 
 Use one committed companion default branch declaration. Accept the

@@ -839,6 +839,27 @@ verify the combined revision before updating the local feature branch.
 Repeat requests reuse verified results. Preserve pending work and
 unrelated edits. See `/anchor help parallel` for controls and examples.
 
+### Evidence for parallel merges
+
+The main agent verifies the product on each new merge in the temporary
+checkout. For every merge, run all applicable task and caller checks
+and lint. Keep the command, exact revision, positive case count and
+successful exit status. A fast-forward adds no merge. A third divergent
+tip requires evidence for the intermediate merge as well as the final one.
+
+Before advancing the branch, the helper prepares the progress commit in
+a disposable copy. The checker verifies the worker histories, ordered
+parents, reproduced content and combined checks. Missing results, changed
+content or a Git refusal stop the update. Report the revision and cause.
+Keep Git restrictions in force. Recheck missing proof or put new behavior
+through an approved task.
+
+After the update, reconcile the landed revision and save the verified
+progress in the project or, for an adopted repo, only in its companion.
+Keep each worker’s original evidence. If a reply is lost, inspect the
+saved record and repair only missing progress. Never merge again on retry.
+Use `/anchor parallel status` to inspect an interruption.
+
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed
   attempts and open questions to it as you work.

@@ -2460,8 +2460,9 @@ if q.get("argv", [None])[0] == "push":
                 def planned():
                     with local.verified_session(args[:3], "main") as (active, _):
                         heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+                        stable = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
                         proof, _ = local.review_checks(local.LocalEvidence(*args[:3]), feature, tasks.read_text(),
-                                                       heads, active.pin, False)
+                                                       heads, active.pin, False, coverage_base=stable)
                         return proof["ran"]
 
                 self.assertEqual(planned(), ["portable", "lint"])

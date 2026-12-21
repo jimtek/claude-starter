@@ -951,6 +951,88 @@ $dir"
   fi
 fi
 
+# Recompute the tree without repository hooks, merge drivers or live writes.
+default_merge() {
+  python3 -I - "$code" "$base" "$@" <<'PY'
+import os, re, subprocess, sys, tempfile
+
+repo, base, commit, pair = sys.argv[1:]
+parents = pair.split()
+if len(parents) != 2:
+    sys.exit(1)
+
+def git(*args):
+    return subprocess.check_output(["git", *args], env=env)
+
+objects = subprocess.check_output(["git", "-C", repo, "rev-parse", "--path-format=absolute",
+                                   "--git-path", "objects"]).decode().rstrip("\n")
+with tempfile.TemporaryDirectory() as tmp:
+    env = dict(PATH=os.environ["PATH"], HOME=tmp, GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
+    os.chdir(tmp)
+    git("init", "--bare", "-q", "--template=", "--object-format=" + ("sha1" if len(commit) == 40 else "sha256"))
+    env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects
+    def in_base(parent):
+        return git("merge-base", parent, base).strip().decode() == parent
+
+    left, right = parents
+    if not (in_base(left) or in_base(right)):
+        sys.exit(1)
+    result = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "-z", left, right],
+                            env=env, capture_output=True)
+    tree, *paths = result.stdout.split(b"\0")
+    if result.returncode == 0 and tree == git("rev-parse", commit + "^{tree}").strip():
+        sys.exit(0)
+    # Only the feature-first helper resolves the progress lines.
+    if (not in_base(right) or result.returncode not in (0, 1)
+            or result.returncode and paths[:2] != [b"CLAUDE.md", b""]):
+        sys.exit(1)
+    if git("diff-tree", "-r", "--no-renames", "--name-only", "-z", tree, commit) != b"CLAUDE.md\0":
+        sys.exit(1)
+
+    def rules(rev):
+        entry = git("ls-tree", rev, "--", "CLAUDE.md")
+        if not entry.startswith(b"100644 blob "):
+            sys.exit(1)
+        return git("cat-file", "blob", rev + b":CLAUDE.md")
+
+    def lines(data):
+        current = False
+        for line in data.splitlines(keepends=True):
+            if line.startswith((b"# ", b"## ")):
+                current = line.strip() == b"## Current work"
+            match = re.match(rb"- (Spec|Task|Next):", line) if current else None
+            yield line, match[1] if match else None
+
+    prior = {key: line.rstrip(b"\r\n") for line, key in lines(rules(left.encode())) if key}
+    expected = []
+    side = None
+    conflicts = 0
+    for line, key in lines(rules(tree)):
+        raw = line.rstrip(b"\r\n")
+        if not side and raw == b"<<<<<<< " + left.encode():
+            side = "ours"
+            conflicts += 1
+        elif side == "ours" and raw == b"=======":
+            side = "theirs"
+        elif side == "theirs" and raw == b">>>>>>> " + right.encode():
+            side = None
+        elif side and not key:
+            sys.exit(1)
+        elif side != "theirs":
+            expected.append(prior.get(key, raw) + line[len(raw):])
+    if side or bool(conflicts) != bool(result.returncode):
+        sys.exit(1)
+    actual = rules(commit.encode())
+    if actual != b"".join(expected):
+        for i, (line, key) in enumerate(lines(b"".join(expected))):
+            if key == b"Next":
+                expected[i] = b"- Next: /anchor review" + line[len(line.rstrip(b"\r\n")):]
+                break
+    sys.exit(actual != b"".join(expected))
+PY
+}
+
 # Commit coverage. Each commit that HEAD holds and the base does not hold
 # needs a record of a done task, unless it is a merge of the default branch
 # or changes only workflow records. An interval between two commits covers nothing.
@@ -1424,14 +1506,17 @@ EOF
     fi
     parents=$(git -C "$code" rev-list --parents -n 1 "$c" --) || history_failure "the parents of $short"
     parents=${parents#* }
-    merged=no
     case $parents in
       *" "*)
-        for p in $parents; do
-          if git -C "$code" merge-base --is-ancestor "$p" "$base"; then merged=yes; fi
-        done ;;
+        if default_merge "$c" "$parents"; then continue; fi
+        # A resolution can change the tree even if no path differs from
+        # the first parent. Do not apply the workflow-only shortcut to it.
+        refuse "commit coverage: $short is uncovered: merge differs from the expected tree" \
+          "A parent on the default branch cannot prove the merged contents." \
+          "Verify the merge inputs or cover the resolution with an approved task." \
+          "Run scripts/check-starter.sh again."
+        continue ;;
     esac
-    [ "$merged" = no ] || continue
     rest=$paths
     if [ "$code" = . ]; then
       upgrade=no

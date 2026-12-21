@@ -2295,22 +2295,48 @@ if q.get("argv", [None])[0] == "push":
             git(remote, "init", "--bare", "-q")
             git(team, "remote", "add", "origin", str(remote))
 
+            stable = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
+
             def review():
                 a, b = heads()
                 with patch.object(local, "run_checks", return_value=dict(project_commit=a, code_commit=b)):
                     return local.local_review(*args, default_branch="main",
-                                              preflight=lambda r: r["heads"], dispatch=self.reply)
+                                              preflight=lambda r: r["heads"], dispatch=self.reply,
+                                              merge_base=lambda: stable)
 
-            def publish(lookup=lambda route: None):
+            def publish(lookup=lambda route: None, base=stable):
                 submitted = []
                 def submit(route, previous, title, body, revision):
                     submitted.append(dict(route=route, number=1, title=title, body=body, revision=revision))
                 return local.publish_local(*args, default_branch="main", title="Checks", body="Passed",
-                                           approve=lambda scope: True, submit=submit,
+                                           base=base, approve=lambda scope: True, submit=submit,
                                            lookup=lambda route: submitted[-1] if submitted else lookup(route))
 
             marker.unlink(missing_ok=True)
             yield args, remote, review, publish, marker
+
+    def test_publication_rechecks_changed_coverage_inputs(self):
+        from test_pr_candidate import git, commit
+        from unittest.mock import patch
+        for args, remote, review, publish, marker in self.mapped_publications():
+            home, project, team, feature = args
+            earlier = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
+            (team / "app").write_text("later")
+            later = commit(team)
+            heads = dict(project_commit=git(project, "rev-parse", "HEAD"), code_commit=later)
+            with patch.object(local, "run_checks", return_value=heads):
+                local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                   dispatch=self.reply, merge_base=lambda: later)
+            commit(project)
+            with patch.object(local, "run_checks", side_effect=ValueError("uncovered commit")) as worker:
+                with self.assertRaisesRegex(ValueError, "uncovered commit"):
+                    publish(base=earlier)
+                self.assertEqual(worker.call_args.kwargs["base"], earlier)
+            self.assertFalse(marker.exists())
+            self.assertFalse(git(remote, "branch", "--list"))
+            with patch.object(local, "run_checks", side_effect=AssertionError("lost matching coverage")):
+                self.assertEqual(publish(base=later)["revision"], git(team, "rev-parse", "HEAD"))
+            self.assertTrue(marker.exists())
 
     def test_publication_reuses_verified_groups(self):
         # AC1, AC2. Full review with pending bookkeeping, then a committed targeted review.
@@ -2344,6 +2370,7 @@ if q.get("argv", [None])[0] == "push":
         from unittest.mock import patch
         args, remote, review, publish, _ = next(self.mapped_publications())
         home, project, team, feature = args
+        stable = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
         first = review()
         commit(project)
         (team / "app").write_text("changed")
@@ -2364,7 +2391,7 @@ if q.get("argv", [None])[0] == "push":
             with patch.object(local, "run_checks", side_effect=ValueError("failed verification")) as worker:
                 with self.assertRaisesRegex(ValueError, "failed verification"):
                     publish()
-                worker.assert_called_once_with(*args[:3], "verify", default_branch="main")
+                worker.assert_called_once_with(*args[:3], "verify", default_branch="main", base=stable)
             source.write_bytes(saved)
         for path, change in ((runtime, lambda data: [dict(data[0], image="sha256:" + "b"*64)]),
                              (profile, lambda data: dict(data, always=["portable", "app", "lint"]))):
@@ -2373,7 +2400,7 @@ if q.get("argv", [None])[0] == "push":
             with patch.object(local, "run_checks", return_value={}) as worker:
                 with self.assertRaisesRegex(ValueError, "different revisions"):
                     publish()
-                worker.assert_called_once_with(*args[:3], "verify", default_branch="main")
+                worker.assert_called_once_with(*args[:3], "verify", default_branch="main", base=stable)
             path.write_bytes(before)
         self.assertFalse(git(remote, "branch", "--list"))
         with patch.object(local, "run_checks", wraps=local.run_checks) as worker:
@@ -2475,10 +2502,11 @@ if q.get("argv", [None])[0] == "push":
             with self.subTest(companion=project != team), \
                     patch.object(local, "run_checks", side_effect=ValueError("full checks failed")) as worker:
                 with self.assertRaisesRegex(ValueError, "full checks failed"):
+                    stable = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
                     local.publish_local(*args, default_branch="main", title="Checks", body="Passed",
-                                        approve=lambda scope: True, lookup=lambda route: None,
+                                        base=stable, approve=lambda scope: True, lookup=lambda route: None,
                                         submit=lambda *fields: self.fail("submitted without full checks"))
-                worker.assert_called_once_with(home, project, team, "verify", default_branch="main")
+                worker.assert_called_once_with(home, project, team, "verify", default_branch="main", base=stable)
                 self.assertFalse(marker.exists())
                 self.assertFalse(git(remote, "branch", "--list"))
 

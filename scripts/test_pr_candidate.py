@@ -1767,6 +1767,26 @@ class CandidateTests(unittest.TestCase):
             "  - N2 [none]: Unexpected number"))
         self.assertIn("finding details", self.verify(False).stderr)
 
+    def test_post_review_evidence_requires_fresh_review(self):
+        import pr_candidate as verifier
+        for team in (self.repo, self.root / "team"):
+            if team != self.repo:
+                init(team)
+                (team / "app").write_text("ready")
+                commit(team)
+                (self.repo / "docs").mkdir()
+                (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            reviewed = commit(self.repo) if team != self.repo else self.base
+            for line in ("Red 001 T1: Test: new", "Green 001 T1: Result: pass",
+                         "Proof 001 T1: setup", "Recovered 001 T1: Decision: new",
+                         "Record integrated task progress", "Approval: user"):
+                git(self.repo, "commit", "-qm", "Record progress\n\n" + line, "--allow-empty")
+                with self.assertRaisesRegex(ValueError, "evidence"):
+                    verifier.check_delta(self.repo, reviewed, FEATURE, [])
+                git(self.repo, "reset", "-q", "--hard", reviewed)
+                git(self.repo, "commit", "-qm", "Record local final review", "--allow-empty")
+                verifier.check_delta(self.repo, reviewed, FEATURE, [])
+
     def test_changed_test_requires_review(self):
         self.record()
         (self.repo / "test_demo.py").write_text("def test_demo(): pass\n")

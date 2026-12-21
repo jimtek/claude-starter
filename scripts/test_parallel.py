@@ -1302,7 +1302,8 @@ class IntegrationFixture(WorkflowFixture):
                 self.assertEqual((code / (task + ".txt")).read_text(), task)
             return dict(project_commit="0" * 40 if wrong_project else git(project, "rev-parse", "HEAD"),
                         checks=[dict(command="read combined files", revision=revision,
-                                     count=len(selected), status=0)])
+                                     count=len(selected), status=0),
+                                dict(command="run tests", revision=revision, count=len(selected), status=0)])
 
         return combine(record, self.repo, self.team, self.root / folder, ids, check,
                        approved=set(ids), requires={}, integrated=())

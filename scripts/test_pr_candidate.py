@@ -2033,6 +2033,85 @@ if mode == "nonzero":
                                  text=True, capture_output=True).stdout.strip()
         self.assertEqual(setting, ".githooks")
 
+    def base_layouts(self):
+        yield "standalone", self.repo
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        commit(self.repo)
+        yield "companion", team
+
+    def advanced_base(self, team):
+        """The default branch advanced. Only the remote-tracking ref names its tip."""
+        git(team, "checkout", "-q", "-b", "upstream")
+        (team / "upstream").write_text("advanced\n")
+        base = commit(team)
+        git(team, "checkout", "-q", "-")
+        git(team, "update-ref", "refs/remotes/origin/main", base)
+        git(team, "branch", "-qD", "upstream")
+        (team / "feature").write_text("candidate\n")
+        return base, commit(team)
+
+    def session_base(self, base):
+        """The trusted controller records the merge check's base in its session."""
+        import os
+        from unittest.mock import patch
+        session = Path(tempfile.mkdtemp(dir=self.root, prefix="session-"))
+        (session / "base").write_text(base)
+        return patch.dict(os.environ, ANCHOR_SESSION=str(session))
+
+    def test_snapshot_names_the_trusted_base(self):
+        for layout, team in self.base_layouts():
+            base, feature = self.advanced_base(team)
+            git(team, "update-ref", "refs/anchor/base", feature)  # A candidate ref with the same name.
+            with self.subTest(layout=layout), self.session_base(base):
+                proc = self.invoke("snapshot", str(self.root / ("trial-" + layout)))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                copies = json.loads(proc.stdout)
+                refs = git(copies["code"], "for-each-ref", "--format=%(refname) %(objectname)",
+                           "refs/anchor", "refs/remotes")
+                self.assertEqual(refs, "refs/anchor/base " + base)
+                self.assertEqual(git(copies["code"], "remote"), "")
+                self.assertNotIn(str(self.root), git(copies["code"], "config", "--local", "--list"))
+                if layout == "companion":
+                    self.assertEqual(git(copies["project"], "for-each-ref", "refs/anchor"), "")
+
+    def test_snapshot_base_when_the_default_branch_advanced(self):
+        for layout, team in self.base_layouts():
+            base, feature = self.advanced_base(team)
+            expected = {feature}
+            for state in ("advanced", "merged"):
+                if state == "merged":
+                    git(team, "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", "merge", base)
+                    expected.add(git(team, "rev-parse", "HEAD"))
+                with self.subTest(layout=layout, state=state), self.session_base(base):
+                    proc = self.invoke("snapshot", str(self.root / f"trial-{layout}-{state}"))
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    code = json.loads(proc.stdout)["code"]
+                    self.assertEqual(git(code, "rev-parse", "--verify", "-q", "refs/anchor/base"), base)
+                    examined = git(code, "log", "--format=%H", "refs/anchor/base..HEAD").split()
+                    self.assertEqual(set(examined), expected)
+
+    def test_snapshot_refuses_a_missing_base_object(self):
+        worker = self.simulated_worker("pass")
+        log = self.root / "request"
+        for layout, team in self.base_layouts():
+            base, _ = self.advanced_base(team)
+            for value in ("1" * 40, "main"):
+                with self.subTest(layout=layout, base=value), self.session_base(value):
+                    proc = self.invoke("isolated-checks", "review", "--worker", worker)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("retry", proc.stderr)
+                    self.assertFalse(log.exists(), "a check ran without its base")
+            with self.subTest(layout=layout, base="available"), self.session_base(base):
+                proc = self.invoke("isolated-checks", "review", "--worker", worker)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(log.exists())
+                log.unlink()
+
     def test_dirty_log_excluded_from_snapshot(self):
         head = self.record()
         (self.repo / "lesson.txt").write_text("Local note")

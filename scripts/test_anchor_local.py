@@ -2955,6 +2955,62 @@ print(json.dumps(dict(q, status="passed", isolated=True)))
                     self.assertEqual(run.returncode == 0, action == "ok", run.stderr)
                     self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], action != "ok")
 
+    def test_protected_checks_receive_the_merge_check_base(self):
+        # The actual protected path: the controller session, the installed Git wrapper and the snapshot.
+        import json, subprocess
+        from test_pr_candidate import git, commit
+        from unittest.mock import patch
+        seen = self.root / "seen"
+        worker = f'''import json, subprocess
+q = json.load(sys.stdin)
+def read(*args):
+    return subprocess.run(["git", "-C", q["code"], *args], capture_output=True, text=True).stdout.split()
+with open({str(seen)!r}, "w") as log:
+    json.dump([read("for-each-ref", "--format=%(refname) %(objectname)", "refs/anchor", "refs/remotes"),
+               read("remote")], log)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+'''
+        for args, _ in self.git_fixture(worker):
+            team = args[2]
+            if args[1] != team:
+                (args[1] / "docs").mkdir()
+                (args[1] / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                commit(args[1])
+            git(team, "checkout", "-q", "-b", "upstream")
+            (team / "upstream").write_text("advanced")
+            base = commit(team)
+            git(team, "checkout", "-q", "topic")
+            git(team, "update-ref", "refs/remotes/origin/main", base)
+            git(team, "branch", "-qD", "upstream")
+            head = git(team, "rev-parse", "HEAD")
+            git(team, "update-ref", "refs/anchor/base", head)  # A candidate ref with the same name.
+            with self.subTest(layout=team.name):
+                merge = dict(status="clean", base_sha=base, paths=[])
+                with patch.object(local, "merge_status", return_value=merge):
+                    result = local.readiness(args, "main")
+                self.assertEqual(result["code_commit"], head)
+                self.assertEqual(json.loads(seen.read_text()), [["refs/anchor/base", base], []])
+                seen.unlink()
+                for merge in ({}, dict(base_sha="main"), dict(base_sha="1" * 40)):
+                    with patch.object(local, "merge_status", return_value=merge), \
+                            self.assertRaisesRegex(ValueError, "retry"):
+                        local.readiness(args, "main")
+                    self.assertFalse(seen.exists(), "a check ran without its base")
+                with local.git_session(*args, default_branch="main") as (current, env):
+                    copy = Path(env["ANCHOR_SESSION"]) / "copies" / "copy"
+
+                    def policy(*cmd):
+                        return subprocess.run([current.git_policy, *cmd], env=env, capture_output=True, text=True)
+
+                    clone = policy("clone", "-q", "--no-checkout", "--no-local", "--", team, copy)
+                    self.assertEqual(clone.returncode, 0, clone.stderr)
+                    for repo, ref, code in ((copy, "refs/anchor/base", 0), (copy, "refs/anchor/other", 125),
+                                            (copy, "refs/heads/main", 125), (team, "refs/anchor/base", 125)):
+                        run = policy("-C", repo, "update-ref", ref, head)
+                        self.assertEqual(run.returncode, code, (ref, run.stderr))
+                    self.assertEqual(policy("-C", copy, "update-ref", "-d", "refs/anchor/base").returncode, 125)
+                self.assertEqual(git(team, "rev-parse", "refs/anchor/base"), head)
+
     def test_worker_refreshes_only_candidate_revisions(self):
         # AC1, AC2: a fresh request can follow either repository moving.
         from test_pr_candidate import git, commit

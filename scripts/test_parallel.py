@@ -4683,6 +4683,20 @@ class RedEvidenceTests(IntegrationFixture):
                     sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
                     checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
 
+    def test_failed_exception_cannot_advance(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        self.commit(root, "guide.md", "guide", "Guide")
+        proof = self.result(root, "T3", None, "documentation", evidence=self.DOC)
+        for value in ("failed", "skipped", "pass and fail"):
+            invalid = dict(proof, evidence=dict(self.DOC, Checks=value))
+            with self.assertRaisesRegex(ValueError, "proof"):
+                a.collect(self.store, record, "T3", "host-T3", invalid, approved=True)
+            self.assertEqual(self.restart(), record)
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
     def test_collection_requires_the_red_test_result(self):
         import anchor_parallel as a
         self.binding["required_checks"]["T3"]["also"] = ["lint", "caller"]

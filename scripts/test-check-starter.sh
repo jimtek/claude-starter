@@ -2019,6 +2019,39 @@ run_case "a batch cannot omit the same required caller at both levels" pass \
    commit_all "$(batch_message evidence)" && refused "workflow evidence: cannot read" &&
    git commit -q --amend -m "$(batch_message evidence callers)" && verified'
 
+section "Exception outcomes"
+for outcome in failed skipped "pass and fail"; do
+  run_case "verification refuses $outcome" pass \
+    'project && kind_feature AC1 && valid=$(ver_proof) &&
+     proof "$(echo "$valid" | sed "s/Result: pass/Result: $outcome/")" &&
+     refused "$ep verification-only" && reproof "$valid" && verified'
+done
+run_case "verification must belong to the current history" pass \
+  'project && kind_feature AC1 && valid=$(ver_proof) &&
+   other=$(git commit-tree "HEAD^{tree}" -m "Unrelated") &&
+   proof "verification-only | Command: check | Revision: $other | Result: pass" &&
+   refused "$ep verification-only" && reproof "$valid" && verified'
+run_case "refactoring checks must pass on the claimed change" pass \
+  'counted && kind_feature AC1 && first=$(git rev-parse HEAD) && change src/count.py &&
+   last=$(git rev-parse HEAD) && valid=$(refactor_proof "$first" "$last") &&
+   proof "$(echo "$valid" | sed "s/Result: pass/Result: fail/")" &&
+   refused "$ep refactoring" && ! grep -q "^COVERED" "$tmp/check.out" &&
+   reproof "$valid" && verified && change extras.py && extra=$(git rev-parse HEAD) &&
+   git commit -q --allow-empty -m "Another change
+
+Proof 999 T1: $valid $extra" && refused "$ep refactoring" &&
+   git reset -q --hard HEAD~2 && verified'
+run_case "tests-only proof requires opposite observed outcomes" pass \
+  'project && kind_feature AC1 && tests_task && valid=$(tests_proof) &&
+   proof "$(echo "$valid" | sed "s/Unchanged: pass/Unchanged: failed/")" &&
+   refused "$ep tests-only" && reproof "$valid" && verified &&
+   reproof "$(echo "$valid" | sed "s/Failure: 1 failure/Failure: pass/")" &&
+   refused "$ep tests-only" && reproof "$valid" && verified'
+run_case "documentation checks cannot fail" pass \
+  'project && kind_feature AC1 && echo guide > docs/guide.md &&
+   proof "$(echo "$doc_proof" | sed "s/none available/failed/")" &&
+   refused "$ep documentation" && reproof "$doc_proof" && verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

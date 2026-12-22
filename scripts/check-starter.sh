@@ -581,11 +581,13 @@ listed_criteria() {
 }
 # Compare the actual working bytes even when Git index flags hide edits.
 # Read the evidence from committed copies, never from a link target.
+approved_text() { awk '/^## Task sequences/ { exit } !/^- (Test commit|Test fixes|Done):/'; }
 inputs=.
 if [ "$history" = yes ]; then
   inputs=$(mktemp -d) || history_failure "temporary feature inputs"
   trap 'rm -rf "$inputs"' EXIT
   revising=
+  recording=
   entries=$(git ls-tree -r "$workflow_head" -- specs) || history_failure "the committed feature files"
   while read -r mode type oid path; do
     case $path in
@@ -607,6 +609,14 @@ if [ "$history" = yes ]; then
     if [ "$independent" = no ] && [ -f "$path" ] && [ "$(status "$path")" = draft ]; then
       revising="$revising
 $folder"
+      continue
+    fi
+    # A build writes its progress before the last commit. That is not approved text.
+    want=$(approved_text < "$inputs/$path")
+    if [ "$independent" = no ] && [ -f "$path" ] && ! cmp -s "$inputs/$path" "$path" &&
+      [ "$(approved_text < "$path")" = "$want" ] && [ "$(git show ":$path" 2>/dev/null | approved_text)" = "$want" ]; then
+      recording="$recording
+  $folder: progress is not committed, not verified"
       continue
     fi
     staged=$(git --literal-pathspecs ls-files --stage -- "$path") || history_failure "the index for $path"
@@ -1465,12 +1475,13 @@ else
   roots=
   stubs=
   recovered_tasks=
-  progress=
+  progress=$recording
   delivered=
   judged=
   integrations=
   older_tasks=0
   # reaches FIRST LAST: LAST holds FIRST in the history of the code repo.
+  brief() { git -C "$code" rev-parse --short "$1"; }
   reaches() { git -C "$code" merge-base --is-ancestor "$1" "$2"; }
   resolve() {
     [ "${#1}" -ge 7 ] || return 1
@@ -1727,6 +1738,9 @@ for item, found in sorted(states.items(), key=lambda pair: int(pair[0][2:])):
         print(item + (":open" if "open" in found else ":none"))
 PY
   }
+  # in_force REVISION: the approved scope behind the finished task.
+  in_force() { scopes="$scopes
+$id done $criteria $1"; }
   # A companion records approval and implementation in different histories.
   # Compare each revision only within its own repository.
   prior_scope() {
@@ -1746,11 +1760,10 @@ PY
       [ -n "$scope_at" ] && git diff --quiet "$scope_at" "$scope_prior" -- "$scope_spec" || return 1
     fi
     if [ "$code" != . ]; then scope_at=$(host_scope) || return 1; fi
-    scopes="$scopes
-$id done $criteria $scope_at"
+    in_force "$scope_at"
   }
-  # Only a task that can cover a candidate commit needs its evidence again. A
-  # squash replaces the commits that a record names. A merge keeps them.
+  # Check only the evidence that can cover a candidate commit. A squash replaces
+  # the commits that a record names.
   delivered_task() {
     if [ "$code" = . ]; then
       printf '%s\n' "$delivered_tasks" | grep -Fxq "$id" || return 1
@@ -1758,8 +1771,7 @@ $id done $criteria $scope_at"
       for h in $(printf '%s\n' "$mine" | awk '$2 ~ /^(Green|Proof|Recovered)$/ { print $1 }'); do
         git merge-base --is-ancestor "$h" "$base" || git merge-base --is-ancestor "$base" "$h" || return 1
       done
-      scopes="$scopes
-$id done $criteria $base"
+      in_force "$base"
       return 0
     fi
     [ -n "$terminal" ] || return 1
@@ -1784,8 +1796,7 @@ $id done $criteria $base"
     [ "$found" = yes ] || return 1
     at=${terminal%% *}
     [ "${line%% *}" = Proof ] || at=$at^
-    scopes="$scopes
-$id done $criteria $at"
+    in_force "$at"
   }
   # The host can name the approval at launch. A later one leaves it in force.
   host_scope() {
@@ -2408,7 +2419,7 @@ EOF
             break
           fi
           case " $allowed " in *" $full "*) continue ;; esac
-          short=$(git -C "$code" rev-parse --short "$full") || history_failure "commit $full"
+          short=$(brief "$full") || history_failure "commit $full"
           files=$(commit_paths "$full") ||
             history_failure "the changes at $short"
           if [ "$kind" = refactoring ]; then
@@ -2616,7 +2627,7 @@ PY
         fi
         outside=$(outside_tests "$tested") || history_failure "the test changes at $tested"
         if [ -n "$outside" ]; then
-          refuse "$what has a combined commit: the test commit $(git -C "$code" rev-parse --short "$tested") changes a file outside the test paths:$outside" \
+          refuse "$what has a combined commit: the test commit $(brief "$tested") changes a file outside the test paths:$outside" \
             "A test that is committed with other changes does not show that it failed before the implementation." \
             "For unpublished work, split the commit with the developer's approval and show the failure again. For published work, keep the history and record a recovered verification." "$next"
         fi
@@ -2636,7 +2647,7 @@ PY
           while IFS= read -r file; do
             [ -n "$file" ] || continue
             is_test_path "$file" "$h" || continue
-            refuse "$what has an unlisted change to a test path in $(git -C "$code" rev-parse --short "$h"): $file" \
+            refuse "$what has an unlisted change to a test path in $(brief "$h"): $file" \
               "A test that changes after its failing result no longer proves that result." \
               "Ask the developer to approve the correction. Then list the commit under \"Test fixes\" in $dir/tasks.md with the reason." "$next"
           done <<EOF
@@ -2665,8 +2676,7 @@ EOF
   done <<EOF
 $eligible
 EOF
-  # The finished work of a revision in draft is not verified. Name its commits,
-  # so that a local run can tell them from work that no task covers.
+  # Name the finished commits of a revision in draft. They are not verified.
   while IFS= read -r dir; do
     [ -n "$dir" ] || continue
     number=${dir#specs/} number=${number%%-*}
@@ -2701,7 +2711,7 @@ EOF
   fi
   integrated=
   for c in $examined; do
-    short=$(git -C "$code" rev-parse --short "$c") || history_failure "commit $c"
+    short=$(brief "$c") || history_failure "commit $c"
     paths=$(git_paths log -1 -m --first-parent --format= "$c") ||
       history_failure "the changes at $short"
     parents=$(git -C "$code" rev-list --parents -n 1 "$c" --) || history_failure "the parents of $short"

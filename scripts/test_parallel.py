@@ -878,9 +878,14 @@ class WorkflowFixture(RunningFixture):
         self.team = self.repo
         if companion:
             self.team = self.root / "team"
-            git(self.repo, "clone", "-q", str(self.repo), str(self.team))
+            # Copy the fixture files without the workflow approval history.
+            shutil.copytree(self.repo, self.team, ignore=shutil.ignore_patterns(".git"))
+            git(self.team, "init", "-q", "-b", self.binding["target"])
             git(self.team, "config", "user.name", "Test")
             git(self.team, "config", "user.email", "test@example.invalid")
+            git(self.team, "add", ".")
+            git(self.team, "commit", "-qm", "Fixture")
+            self.binding["code_commit"] = git(self.team, "rev-parse", "HEAD")
             git(self.repo, "switch", "-qc", "main")
             (self.repo / "docs").mkdir()
             (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")

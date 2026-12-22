@@ -3203,6 +3203,36 @@ run_case "an upgrade branch cannot hide its earlier work" pass \
   'upgrade_branch && tip=$(git rev-parse HEAD) && git reset -q --hard HEAD~1 && change src/early.py && early=$(short) &&
    git cherry-pick "$tip" && uncovered "$early" src/early.py && git reset -q --hard "$tip" && verified'
 
+section "Advanced default branch"
+# advance [FILE]: another change to FILE lands on the default branch and is fetched.
+advance() {
+  (cd "$code_repo" && at=$(git rev-parse refs/remotes/origin/main) && file=${1-unrelated.txt} &&
+    blob=$( { git show "$at:$file" 2> /dev/null; echo "Another line."; } | git hash-object -w --stdin) &&
+    export GIT_INDEX_FILE="$tmp/advance.index" && git read-tree "$at" &&
+    git update-index --add --cacheinfo "100644,$blob,$file" && tree=$(git write-tree) && unset GIT_INDEX_FILE &&
+    git update-ref refs/remotes/origin/main "$(git commit-tree "$tree" -p "$at" -m "Another change (#2)
+
+Approval: user")")
+}
+for layout in standalone companion; do
+  for how in merge squash records; do
+    run_case "$layout keeps work delivered by $how while the default branch advances" pass \
+      'finished $layout && deliver $how && next_branch && next_feature && advance && both_bases noticed &&
+       build_task 998 T1 AC1 other in_progress && both_bases verified "by 998 T1: " && advance &&
+       both_bases verified "by 998 T1: " && new_work &&
+       git -C "$code_repo" merge -q --no-ff -m "Merge the default branch" refs/remotes/origin/main &&
+       both_bases verified "by 998 T1: "'
+    run_case "$layout keeps the old branch after a delivery by $how" pass \
+      'finished $layout && deliver $how && advance && both_bases verified &&
+       git -C "$code_repo" merge -q --no-ff -m "Merge the default branch" refs/remotes/origin/main && both_bases verified'
+  done
+done
+run_case "a delivered spec that changes on the default branch does not fail an earlier branch" pass \
+  'finished standalone && deliver squash && next_branch && next_feature && advance "$fs" && both_bases noticed && new_work'
+run_case "an advanced default branch gives no approval to a rule" "is approved only by a rule" \
+  'project && code_repo=. && planned_feature && approval "$fs" "$rule" && commit_all "Use the rule" &&
+   base_here && next_feature && advance && refused "scope approval: $fs is approved only by a rule"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

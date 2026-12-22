@@ -1078,6 +1078,20 @@ Supply `primary` for the pass and `defect` for the expected failure with
 the same fields as `red`. Keep the first test commit and every approved
 correction in order. The reviewer checks the relevance of the tests.
 
+### Correct a record
+A refused record stays in the history. Correct it in one of these ways.
+- **Companion:** write the complete corrected line in a new progress commit.
+- **Standalone, not published:** after the developer approves, amend the
+  commit that holds the line.
+- **Standalone, published:** keep the commit. For an exception, write the
+  complete Proof line in a new commit and name the original commit in
+  `Commits`. For test-first work, use a Recovered line. It covers the
+  implementation and the commit under "Test commit" in `tasks.md`, if that
+  commit changes only Test paths.
+
+Never put two records of one kind for one task in one commit. Only a squash
+on the default branch can hold a record together with its correction.
+
 ### Recovery
 A test that was committed together with its implementation, or an
 implementation without a Red line, is a process violation. A recorded

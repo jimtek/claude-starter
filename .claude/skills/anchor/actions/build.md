@@ -115,6 +115,9 @@ paths:
   Record both in a Recovered line, as "Evidence lines" in docs/workflow.md
   shows. Then the independent review can run. Publication waits until that
   review succeeds.
+
+If only the record of finished work is wrong, follow "Correct a record" in
+docs/workflow.md. Do not build the work again.
 Never rewrite shared history. Never amend, rebase or reset without the
 developer's approval.
 

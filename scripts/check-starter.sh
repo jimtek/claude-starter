@@ -1984,7 +1984,8 @@ PY
       [ "$claims" = "$setup_tip" ] || return 1
     else
       if [ "$code" = . ]; then
-        [ -z "$claims" ] || return 1
+        # A later commit can hold the corrected record of a published change.
+        [ -z "$claims" ] || setup_holder=$(resolve "$claims") || return 1
         setup_tip=$setup_holder
       else
         setup_tip=$(resolve "$claims") || return 1
@@ -2261,6 +2262,8 @@ $full"
       # An exact replay from the same source names the same change.
       if ! printf '%s\n' "$mine" | awk '
         $2 == "SetupTip" { batch[$1] = $5 }
+        # A record without a passing result cannot compete with its correction.
+        $2 == "Proof" && $5 == "setup" && !(/ Before: / && / After: / && / Result: pass( |$)/) { next }
         $2 == "Proof" && $5 == "setup" {
           key = (($1 in batch) ? "batch " batch[$1] : "direct") substr($0, length($1)+1)
           identities[key] = 1
@@ -2308,6 +2311,11 @@ $id done $criteria ${terminal%% *}"
           if ! prior_scope "$later" "${terminal%% *}"; then scope_refusal; continue; fi
           echo "NOTICE $number $id: recovered verification, not test-first: independent review required"
           recovered_tasks="$recovered_tasks $number:$id"
+          # A separate test commit belongs to the recovered task too.
+          if [ -n "$test_commit" ] && tested=$(resolve "$test_commit") && reaches "$tested" "$later" &&
+            [ -z "$(outside_tests "$tested")" ] && listed=$(test_fixes "$tested" "$later"); then
+            later="$later $tested $listed"
+          fi
           credit "$later"
         fi
         continue

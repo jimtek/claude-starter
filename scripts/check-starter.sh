@@ -1912,6 +1912,14 @@ PY
       "Confirm the selected test failed for the expected reason before implementing." \
       "Retry /anchor build $id or use recovery if implementation already exists."
   }
+  # A recovery can name an older test, so search all files of its later revision.
+  recovered_tests_missing() {
+    case $1 in "walkthrough "*) return ;; esac
+    printf '%s\n' "$1" | tr ';' '\n' | while read -r name; do
+      leaf=${name##*::} leaf=${leaf##*.}
+      [ -n "$leaf" ] && git -C "$code" grep -qwF -e "$leaf" "$later" -- ':!specs' ':!*.md' || printf '%s' "${name:-(no name)}"
+    done
+  }
   recovery_valid() {
     python3 -I - "$number $id" "$earlier" "$later" "$independent" "$(field "$line" Test)" \
       "$(field "$line" Command)" "$(field "$line" Failure)" "$(field "$line" Decision)" <<'PY'
@@ -2310,6 +2318,12 @@ $id done $criteria ${terminal%% *}"
           if ! prior_scope "$later" "${terminal%% *}"; then scope_refusal; continue; fi
           echo "NOTICE $number $id: recovered verification, not test-first: independent review required"
           recovered_tasks="$recovered_tasks $number:$id"
+          absent=$(recovered_tests_missing "$(field "$line" Test)")
+          if [ -n "$absent" ]; then
+            refuse "recovered verification: $number $id names the test $absent, which is in no file of its later revision" "$why" \
+              "Record the name of the test that ran." "$next"
+            continue
+          fi
           # A separate test commit belongs to the recovered task too.
           if [ -n "$test_commit" ] && tested=$(resolve "$test_commit") && reaches "$tested" "$later" &&
             [ -z "$(outside_tests "$tested")" ] && listed=$(test_fixes "$tested" "$later"); then

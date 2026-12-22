@@ -1111,6 +1111,26 @@ base_spec=
 if [ "$code" = . ] && [ -n "$base" ]; then
   base_spec=$(document_at "$base" SPEC.md) || history_failure "the project spec at the base"
 fi
+# Draft templates get structural checks. Removing an approval cannot
+# turn an active project back into a template or authorize delivery.
+if [ "$code" = . ] && [ "$history" = yes ]; then
+  tip_spec=$(document_at "$workflow_head" SPEC.md) || history_failure "the project spec at HEAD"
+  if ! printf '%s\n' "$tip_spec" | grep -q "$approved_status"; then
+    prior=
+    if [ -n "$base" ]; then
+      prior=$(git log --full-history -m -1 --format=%H -G"$approved_status" "$base..HEAD" -- SPEC.md) ||
+        history_failure "the project approval history"
+    fi
+    if [ "$independent" = yes ] || [ -n "$prior" ] ||
+      printf '%s\n' "$base_spec" | grep -q "$approved_status"; then
+      refuse "project approval: no approved SPEC.md at the candidate revision" \
+        "Structural checks alone cannot verify the changes after setup." \
+        "Restore the approved project spec or finish setup and commit the approved SPEC.md." \
+        "Run /anchor setup if needed, then retry the checks."
+      exit 1
+    fi
+  fi
+fi
 if [ "$independent" = yes ] || grep -q "$approved_status" SPEC.md 2>/dev/null || [ -f "$adopted" ] ||
   printf '%s\n' "$base_spec" | grep -q "$approved_status"; then
   evidence=none
@@ -1306,7 +1326,7 @@ else
     skip=$before
     if ! printf '%s\n' "$base_spec" | grep -q "$approved_status"; then
       # Setup work ends with the commit that approves SPEC.md.
-      start=HEAD
+      start=
       setup_commits=$(git rev-list --reverse "$base..HEAD") || history_failure "the setup commits"
       for c in $setup_commits; do
         setup_spec=$(document_at "$c" SPEC.md) || history_failure "the project spec at $c"
@@ -1314,6 +1334,7 @@ else
         start=$c
         break
       done
+      [ -n "$start" ] || history_failure "the project approval boundary"
     fi
   fi
   examined=$(git -C "$code" rev-list "$start..HEAD" ${skip:+"^$skip"} --) || history_failure "the candidate commits"

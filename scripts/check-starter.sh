@@ -1279,9 +1279,10 @@ if [ "$evidence" = verified ]; then
   fi
   # A merged user approval stays valid when a squash removes its commit.
   merged_approval() {
-    [ "$code" = . ] && git merge-base --is-ancestor "$base" "$2" &&
-      merged_spec=$(document_at "$base" "$1") && printf '%s\n' "$merged_spec" | grep -q "$approved_status" &&
-      printf '%s\n' "$merged_spec" | grep -qx 'Approval: user' && git diff --quiet "$base" "$2" -- "$1"
+    # The default branch can move on after this branch started from it.
+    [ "$code" = . ] && fork=$(git merge-base "$base" "$2") &&
+      merged_spec=$(document_at "$fork" "$1") && printf '%s\n' "$merged_spec" | grep -q "$approved_status" &&
+      printf '%s\n' "$merged_spec" | grep -qx 'Approval: user' && git diff --quiet "$fork" "$2" -- "$1"
   }
   older=0
   ask='Ask the developer to approve the spec. Then write "Approval: user" under Status and in the commit message.'
@@ -1761,7 +1762,7 @@ $id done $criteria $1"; }
       git diff --quiet "$before" "$scope_prior" -- "$scope_spec"; then
       scope_at=$before
     elif merged_approval "$scope_spec" "$scope_prior"; then
-      scope_at=$base
+      scope_at=$fork
     else
       scope_at=$(git log -1 --format=%H --grep='^Approval: user$' "$scope_prior" -- "$scope_spec") || return 1
       [ -n "$scope_at" ] && git diff --quiet "$scope_at" "$scope_prior" -- "$scope_spec" || return 1
@@ -1776,9 +1777,9 @@ $id done $criteria $1"; }
       printf '%s\n' "$delivered_tasks" | grep -Fxq "$id" || return 1
       # The branch from before a squash still holds the original records.
       for h in $(printf '%s\n' "$mine" | awk '$2 ~ /^(Green|Proof|Recovered)$/ { print $1 }'); do
-        git merge-base --is-ancestor "$h" "$base" || git merge-base --is-ancestor "$base" "$h" || return 1
+        git merge-base --is-ancestor "$h" "$merged_at" || git merge-base --is-ancestor "$merged_at" "$h" || return 1
       done
-      in_force "$base"
+      in_force "$merged_at"
       return 0
     fi
     [ -n "$terminal" ] || return 1
@@ -2202,7 +2203,8 @@ $(printf '%s\n' "$records" | awk -v n="$number" '$2 == "Integration" {print n, s
     fi
     delivered_tasks=
     if [ "$code" = . ]; then
-      merged_text=$(document_at "$base" "$dir/tasks.md") || history_failure "the merged tasks of $dir"
+      merged_at=$(git merge-base "$base" HEAD) || merged_at=$base
+      merged_text=$(document_at "$merged_at" "$dir/tasks.md") || history_failure "the merged tasks of $dir"
       delivered_tasks=$(printf '%s\n' "$merged_text" | awk "$task_states" | awk '$2 == "done" { print $1 }')
     fi
     scopes=

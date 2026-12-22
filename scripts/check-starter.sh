@@ -696,7 +696,12 @@ approved_status='^Status:[[:space:]]*approved[[:space:]]*$'
 # Mask only complete progress fields. Preserve the number, order and all
 # imports and surrounding text. An ambiguous section has no exemption.
 claude_rules() {
-  contents=$(document_at "$1" CLAUDE.md) || return 1
+  mode=$(git ls-tree "$1" -- CLAUDE.md) || return 2
+  case "$mode" in
+    "100644 blob "*) ;;
+    *) printf 'unavailable %s\n' "$1"; return ;;
+  esac
+  contents=$(document_at "$1" CLAUDE.md) || return 2
   printf '%s\n' "$contents" | awk -v revision="$1" '
     /^## / { active = ($0 == "## Current work"); if (active) headings++ }
     active && /^- (Task|Spec|Next):/ {
@@ -712,13 +717,28 @@ claude_rules() {
     END { if (invalid || headings > 1) print "ambiguous", revision }'
 }
 progress_only() {
-  previous=$(claude_rules "$1^") && current=$(claude_rules "$1") &&
-    [ "$previous" = "$current" ]
+  family=$(git rev-list --parents -n 1 "$1" --) || return 2
+  [ "$family" != "$1" ] || return 1
+  current_rules=$(claude_rules "$1") || return 2
+  for ancestor in ${family#* }; do
+    prior_rules=$(claude_rules "$ancestor") || return 2
+    [ "$prior_rules" = "$current_rules" ] || return 1
+  done
+  return 0
 }
 
 # Inspect committed imports on both sides of a change. Never open host
 # paths. Review free-form notes even when a commit has no task claim.
 loaded_changes() {
+  # The companion has its own instruction history outside the code range.
+  # Inspect merges even when the result matches one of their parents.
+  roots=$(git log --full-history -m --format=%H "$2" ${1:+"^$1"} -- CLAUDE.md) || return 1
+  for root_rev in $(printf '%s\n' "$roots" | sort -u); do
+    if progress_only "$root_rev"; then continue; else result=$?; fi
+    [ "$result" -eq 1 ] || return 1
+    short_rev=$(git rev-parse --short "$root_rev") || return 1
+    echo "REVIEW $short_rev: loaded instructions: CLAUDE.md"
+  done
   python3 -I - "$1" "$2" <<'PY'
 import posixpath, re, subprocess, sys
 start, head = sys.argv[1:]

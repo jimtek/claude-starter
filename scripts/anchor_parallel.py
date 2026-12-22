@@ -1339,7 +1339,7 @@ def _progress_data(record, team, pending):
     return (feature + "/tasks.md", feature + "/plan.md", "CLAUDE.md"), evidence, message
 
 
-def _verify_progress(store, record, candidate):
+def _verify_progress(store, record, candidate, notices):
     """Check the proposed pair without touching the original indexes or refs."""
     import tempfile
     from pr_candidate import snapshot, mapped_test_paths, path_approvals
@@ -1383,6 +1383,7 @@ def _verify_progress(store, record, candidate):
                                 capture_output=True, text=True, env=env)
         if result.returncode or "Workflow evidence verified" not in result.stdout.splitlines():
             raise ValueError("Combined evidence refused: " + result.stdout + result.stderr)
+        notices.extend(line for line in result.stdout.splitlines() if line.startswith("REVIEW "))
         return digest([message, planned])
 
 
@@ -1623,9 +1624,12 @@ def advance(store, record, team, candidate, *, default, approved):
         raise ValueError("Recheck the combined candidate")
     _verify_combined(record, candidate)
     _guard_target(team, target, base, revision)
-    proof = _verify_progress(store, record, candidate)
+    notices = []
+    proof = _verify_progress(store, record, candidate, notices)
     _verify_combined(record, candidate)
-    pending = _save(store, record, pending=dict(candidate, operation="advance", progress_proof=proof))
+    # Keep checker notices out of the team commit and worker-supplied report.
+    pending = _save(store, record, pending=dict(candidate, operation="advance",
+                                                progress_proof=proof, notices=notices))
     directory = os.open(store.path.parent, os.O_RDONLY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)

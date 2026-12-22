@@ -754,6 +754,17 @@ def required_checks(project, team):
     for key, entry in data["tasks"].items():
         if not isinstance(entry, dict):
             raise ValueError("restore the required check selection")
+        if "scope" in entry:
+            try:
+                scope = entry["scope"]
+                workflow, code, implementation = (scope[k] for k in ("workflow", "code", "implementation"))
+                if code == implementation or not all(re.fullmatch(HASH, h) for h in (workflow, code, implementation)):
+                    raise ValueError
+                git(project, "merge-base", "--is-ancestor", workflow, "HEAD")
+                git(team, "merge-base", "--is-ancestor", code, implementation)
+                git(team, "merge-base", "--is-ancestor", implementation, "HEAD")
+            except (TypeError, KeyError, ValueError, subprocess.CalledProcessError):
+                raise ValueError("restore scope approval from before implementation") from None
         if "stub" in entry:
             try:
                 stub = entry["stub"]

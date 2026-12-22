@@ -101,6 +101,16 @@ such as `Edit(../acme-api/tests/**)` protects nothing, and Claude Code gives no
 warning. `scripts/check-starter.sh` rejects it in a companion. It also rejects a full
 test path with one slash, or one outside the team's repo.
 
+## Companion scope
+
+For each new implementation include `scope` in its private task selection.
+Set `workflow` to the recorded scope approval, `code` to the team revision
+captured at approval and `implementation` to its later implementation.
+Use full commit IDs and the registered roots. Never infer the earlier team
+revision from the submitted progress message. Parallel work uses the
+coordinator's approved pair before launch. Local checks without the host
+can check workflow records only. Protected checks require the binding.
+
 ## Companion history
 
 For older companion work the trusted host supplies `ANCHOR_WORKFLOW_BASE`

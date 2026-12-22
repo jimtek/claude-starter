@@ -1619,6 +1619,49 @@ $stub_paths
 EOF
     echo "REVIEW stub $stub: inspect the code repository with git show --no-ext-diff --no-textconv $stub"
   }
+  # A companion records approval and implementation in different histories.
+  # Compare each revision only within its own repository.
+  prior_scope() {
+    scope_tip=$(resolve "$1") || return 1
+    scope_holder=$2
+    [ "$code" != . ] || scope_holder=$scope_tip
+    scope_spec=$dir/spec.md
+    scope_prior=$(git rev-parse --verify "$scope_holder^") || return 1
+    git diff --quiet "$scope_prior" "$workflow_head" -- "$scope_spec" || return 1
+    if [ -n "$before" ] && git merge-base --is-ancestor "$before" "$scope_prior" &&
+      git diff --quiet "$before" "$workflow_head" -- "$scope_spec"; then
+      scope_at=$before
+    else
+      scope_at=$(git log -1 --format=%H --grep='^Approval: user$' "$scope_prior" -- "$scope_spec") || return 1
+      [ -n "$scope_at" ] && git diff --quiet "$scope_at" "$workflow_head" -- "$scope_spec" || return 1
+    fi
+    [ "$code" != . ] || return 0
+    python3 -I - "$number $id" "$scope_at" "$scope_tip" "$code" "$base" "$independent" <<'PY'
+import json, os, re, subprocess, sys
+key, approval, tip, repo, base, protected = sys.argv[1:]
+def ancestor(first, last):
+    result = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", first, last])
+    if result.returncode not in (0, 1):
+        sys.exit(1)
+    return result.returncode == 0
+try:
+    scope = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key, {}).get("scope")
+    if scope is None:
+        sys.exit(protected == "yes" and not ancestor(tip, base))
+    code = scope["code"]
+    if (scope["workflow"] != approval or scope["implementation"] != tip or code == tip
+            or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", code) or not ancestor(code, tip)):
+        sys.exit(1)
+except (KeyError, TypeError, ValueError, AttributeError):
+    sys.exit(1)
+PY
+  }
+  scope_refusal() {
+    refuse "scope order: $number $id lacks approval before implementation" \
+      "A later decision cannot authorize earlier behavior." \
+      "Restore the prior approval and its registered code revision. Keep test preparation separate." \
+      "Check the approved scope before resuming /anchor build $id."
+  }
   # Only the successful validation branch for a task can supply commit IDs.
   credit() {
     revisions=$1
@@ -1748,6 +1791,7 @@ $full"
           refuse "recovered verification: $number $id has an earlier revision that is not a strict ancestor of the later revision" "$why" \
             "Show the failure on a revision before the implementation, in a disposable checkout." "$next"
         else
+          if ! prior_scope "$later" "${terminal%% *}"; then scope_refusal; continue; fi
           echo "NOTICE $number $id: recovered verification, not test-first: independent review required"
           recovered_tasks="$recovered_tasks $number:$id"
           credit "$later"
@@ -2016,8 +2060,10 @@ PY
           if [ -z "$implemented" ] || ! git -C "$code" merge-base --is-ancestor "$implemented" HEAD; then
             refuse "$what names a walkthrough outside the candidate" "$why" \
               "Record the implementation revision for the walkthrough." "$next"
-          else
+          elif prior_scope "$implemented" "$green_at"; then
             credit "$implemented"
+          else
+            scope_refusal
           fi
           continue ;;
       esac
@@ -2037,6 +2083,7 @@ PY
         refuse "$what has a test commit that is not a strict ancestor of the implementation revision" \
           "$why" "Commit the test alone before the implementation. For existing commits use the recovery path." "$next"
       else
+        if ! prior_scope "$implemented" "$green_at"; then scope_refusal; continue; fi
         if ! listed=$(test_fixes "$tested" "$implemented"); then
           refuse "$what has an invalid test correction" "$why" \
             "List only approved test changes between the test and the implementation." "$next"

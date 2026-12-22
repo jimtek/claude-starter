@@ -928,6 +928,13 @@ only when the developer enables workflow approvals. It never approves a spec.
 A later change to the spec needs a new approval commit. In a companion the
 approval commit is in the companion.
 
+Approval must precede implementation, including walkthrough and recovered
+work. Preparing tests earlier is allowed. Verify the approved requirements
+against the implementation parent. In a companion compare the workflow
+decision with the progress history and the team boundary with the team
+implementation. Commit timestamps cannot order these two histories.
+On resume repeat both checks before crediting work.
+
 ### Progress and loaded instructions
 
 Only the recognized Spec, Task and Next values in the existing Current

@@ -675,6 +675,22 @@ def _require_commands(record, task, checks, revision, red=None):
         raise ValueError("Incomplete evidence. Repeat the required test, callers and lint before integration")
 
 
+def _prior_scope(project, code, binding, revision):
+    """Use the coordinator's approved pair captured before launching the worker."""
+    path = binding["feature"] + "/spec.md"
+    workflow, baseline = binding["project_commit"], binding["code_commit"]
+    try:
+        approval = _git(project, "log", "-1", "--format=%H", "--grep=^Approval: user$", workflow, "--", path)
+        if (not approval or baseline == revision
+                or _git(project, "rev-parse", approval + ":" + path) != _git(project, "rev-parse", workflow + ":" + path)
+                or _git(project, "rev-parse", workflow + ":" + path) != _git(project, "rev-parse", "HEAD:" + path)):
+            raise ValueError
+        _git(code, "merge-base", "--is-ancestor", baseline, revision)
+    except (ValueError, subprocess.CalledProcessError):
+        raise ValueError("Restore the approved scope and earlier registered revision") from None
+    return dict(workflow=approval, code=baseline, implementation=revision)
+
+
 def _exception_outcome(kind, fields):
     if kind == "documentation" and fields.get("Checks") not in ("pass", "none available"):
         raise ValueError("Documentation proof requires passing checks or none available")
@@ -711,6 +727,8 @@ def collect(store, record, task, owner, proof, *, approved):
         red = worker.get("red") or {}
         if red.get("commit") != proof.get("test") or not all(red.get("fields", {}).get(key) for key in required):
             raise ValueError("Save the Red fields of this test commit before collection")
+    if proof["kind"] == "build":
+        _prior_scope(store.project, code, record["binding"], revision)
     _exception_outcome(proof["kind"], (worker.get("red") or {}).get("fields") or proof.get("evidence") or {})
     if required:
         fields = worker["red"]["fields"] if store.project != store.team else None
@@ -1350,6 +1368,10 @@ def _verify_progress(store, record, candidate, notices):
     required = {feature.split("/")[1][:3] + " " + key: value
                 for key, value in record["binding"].get("required_checks", {}).items()}
     for key in candidate["selected"]:
+        if project != team and evidence[key]["proof"]["kind"] == "build":
+            name = feature.split("/")[1][:3] + " " + key
+            scope = _prior_scope(project, team, record["binding"], evidence[key]["proof"]["revision"])
+            required[name] = dict(required[name], scope=scope)
         if evidence[key]["proof"]["kind"] in RED_FIELDS:
             _require_commands(record, key, candidate["report"]["checks"], candidate["revision"])
     branch = record["state"]["default_branch"]

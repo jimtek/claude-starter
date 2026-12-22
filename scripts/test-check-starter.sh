@@ -3164,6 +3164,45 @@ Green 999 T1: Test: walkthrough plan.md T1 | Command: fresh session | Result: pa
      both_bases verified "$rv_notice"'
 done
 
+section "Older work in real setups"
+# older_companion: an upgraded companion with older finished work. It has only
+# the starter remote, as after "git clone -o starter".
+older_companion() {
+  older_done && companion && identity ../team && code_repo=../team && layout=companion &&
+    (cd ../team && change app) && base_here ../team && commit_all "Set up the companion" &&
+    git update-ref -d refs/remotes/origin/main && git update-ref refs/remotes/starter/main HEAD &&
+    [ -z "$(git for-each-ref refs/remotes/origin)" ]
+}
+# snapshot_run COMMAND...: runs in clones without remotes, as in a protected review.
+snapshot_run() {
+  shots=$(mktemp -d "$tmp/shot.XXXXXX") && git clone -q --no-local . "$shots/copy" &&
+    git clone -q --no-local ../team "$shots/team" && (cd "$shots/team" &&
+      git fetch -q origin "$(git -C "$copy/../team" rev-parse refs/remotes/origin/main)" &&
+      git update-ref refs/anchor/base FETCH_HEAD && git remote remove origin) &&
+    (cd "$shots/copy" && git remote remove origin && git config core.hooksPath .githooks && "$@")
+}
+older_notice='NOTICE older tasks: 1 task'
+run_case "an upgraded companion keeps older work with only the starter remote" pass \
+  'older_companion && verified "$older_notice" && snapshot_run verified "$older_notice" &&
+   echo "- AC3: Given two words, then the result is 2." >> "$fs" && approval "$fs" user && plan_second AC3 &&
+   verified "$older_notice" && build_task 999 T2 AC3 more in_progress &&
+   verified "$older_notice" "by 999 T2: " && snapshot_run verified "$older_notice" "by 999 T2: "'
+run_case "an upgraded companion still refuses team work without a task" pass \
+  'older_companion && (cd ../team && change src/extra.py) && extra=$(short ../team) &&
+   refused "commit coverage: $extra is uncovered" && snapshot_run refused "commit coverage: $extra is uncovered" &&
+   git -C ../team reset -q --hard HEAD~1 && verified'
+# upgrade_branch: a standalone project upgrades on a branch. Its older spec was approved by a rule.
+upgrade_branch() {
+  older_done && code_repo=. && git update-ref refs/remotes/origin/main HEAD~1 && mkdir -p .anchor &&
+    echo "{\"baseline\": \"new\"}" > .anchor/starter.json && git add -A && git commit -q --amend --no-edit
+}
+run_case "an upgrade branch keeps older work before its merge" pass \
+  'upgrade_branch && verified "NOTICE older work: 1" "$older_notice" &&
+   change src/later.py && uncovered "$(short)" src/later.py && git reset -q --hard HEAD~1 && verified'
+run_case "an upgrade branch cannot hide its earlier work" pass \
+  'upgrade_branch && tip=$(git rev-parse HEAD) && git reset -q --hard HEAD~1 && change src/early.py && early=$(short) &&
+   git cherry-pick "$tip" && uncovered "$early" src/early.py && git reset -q --hard "$tip" && verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

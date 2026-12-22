@@ -2616,6 +2616,33 @@ for layout in standalone companion; do
      walkthrough_pair "plan.md T1" "$after" valid && verified'
 done
 
+section "Verification batch records"
+verification_message() {
+  python3 - "$@" <<'PYTHON'
+import json,sys
+tip, kind, fault = sys.argv[1:]
+check = dict(command="verify", revision=tip, count=1, status=0)
+fields = dict(Command="verify", Revision=tip, Result="pass")
+proof = dict(task="T1", kind=kind, revision=tip, checks=[check], evidence=fields)
+item = dict(proof=proof, commits=[])
+combined = dict(check)
+if fault == "claim": item["commits"] = [tip]
+if fault == "wrong": combined["command"] = "other"
+if fault == "stale": fields["Revision"] = "0"*40
+print("Record integrated task progress\n\n" + json.dumps(dict(
+    revision=tip, tasks={"T1":item}, checks=[combined])))
+PYTHON
+}
+run_case "worker verification yields a verified record without code credit" pass \
+  'project && planned_feature && tip=$(git rev-parse HEAD) && first_task "- Done: yes" &&
+   commit_all "$(verification_message "$tip" verification valid)" &&
+   verified && ! grep -q "^COVERED" "$tmp/check.out" &&
+   for fault in stale claim wrong; do
+     git commit -q --amend -m "$(verification_message "$tip" verification "$fault")" &&
+     refused "workflow evidence: cannot read" || exit 1
+   done &&
+   git commit -q --amend -m "$(verification_message "$tip" verification-only valid)" && verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

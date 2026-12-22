@@ -4776,6 +4776,83 @@ class MergeProgressTests(WorkflowFixture):
         with patch.dict(os.environ, ANCHOR_WORKFLOW_BASE=json.dumps(decision)):
             self.assertTrue(a.advance(self.store, record, self.team, candidate, default="main", approved=True))
 
+    def verify_batch(self, paired, mixed):
+        import anchor_parallel as a
+        import os
+        from unittest.mock import patch
+        self.binding["mode"] = "manual" if paired else "auto"
+        self.layout(paired)
+        (self.repo / "SPEC.md").write_text("Status: approved\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        with (self.repo / self.feature / "spec.md").open("a") as spec:
+            spec.write("## Acceptance criteria\n- AC1: Verify\n")
+        tasks = self.repo / self.feature / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("- Done:", "- Criteria: AC1\n- Done:"))
+        with (self.repo / "CLAUDE.md").open("a") as rules:
+            rules.write("- Test paths: tests/**\n")
+            if paired:
+                rules.write("@docs/adopted-repo.md\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Approve\n\nApproval: user")
+        workflow = git(self.repo, "rev-parse", "HEAD")
+        base = git(self.team, "rev-parse", "HEAD")
+        self.binding.update(project_commit=workflow, code_commit=base)
+        git(self.team, "update-ref", "refs/remotes/origin/main", base)
+        history = dict(roots=[str(self.repo), str(self.team)], versions=[
+            dict(workflow=workflow, code=base, paths=["tests/**"])])
+        ids = ["T3", "T8"]
+        record = self.reserve(ids)
+        for key in ids:
+            record = a.confirm_launch(self.store, self.stage(record, key), key, key)
+            root = Path(record["state"]["workers"][key]["checkout"]["code"])
+            if mixed and key == "T8":
+                (root / "guide.md").write_text("Guide")
+                git(root, "add", "guide.md")
+                git(root, "commit", "-qm", "Document")
+                kind, fields = "documentation", RedEvidenceTests.DOC
+            else:
+                kind, fields = "verification", dict(Command="verify", Revision=base, Result="pass")
+            tip = git(root, "rev-parse", "HEAD")
+            proof = dict(task=key, kind=kind, revision=tip, cwd=str(root), decisions=["approved"],
+                         checks=[dict(command="verify", revision=tip, count=1, status=0)], evidence=fields)
+            record = a.collect(self.store, record, key, key, proof, approved=True)
+        def check(project, code, revision, selected):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="verify", revision=revision, count=1, status=0)])
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids, check,
+                              approved=set(ids), requires={}, integrated=())
+        def snapshot():
+            return [(git(root, "show-ref"), (root / ".git/index").read_bytes(), git(root, "diff", "HEAD"))
+                    for root in dict.fromkeys((self.repo, self.team))]
+        with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(history)):
+            before = snapshot()
+            bad = dict(candidate, report=dict(candidate["report"], checks=[dict(
+                candidate["report"]["checks"][0], command="other")]))
+            with self.assertRaises(ValueError):
+                a.advance(self.store, record, self.team, bad, default="main", approved=True)
+            self.assertEqual(self.restart(), record)
+            self.assertEqual(snapshot(), before)
+            pending = a.advance(self.store, self.restart(), self.team, candidate, default="main", approved=True)
+            self.assertEqual(self.restart(), pending)
+            pending = a.reconcile(self.store, self.restart(), self.team, continuing=True)["record"]
+            with patch.object(a, "_save", side_effect=OSError("lost reply")), self.assertRaises(OSError):
+                a.save_progress(self.store, pending, self.repo, self.team)
+            landed = git(self.repo, "rev-parse", "HEAD")
+            saved = a.save_progress(self.store, self.restart(), self.repo, self.team)
+            self.assertEqual(a.save_progress(self.store, self.restart(), self.repo, self.team), saved)
+            self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
+            self.assertEqual(tasks.read_text().count("- Done: yes"), 2)
+            if paired:
+                self.assertNotIn("Record integrated task progress", git(self.team, "log", "--format=%B"))
+            self.assertEqual(git(self.team, "rev-parse", "HEAD" if paired else "HEAD^"), candidate["revision"])
+
+    def test_verification_batch_reaches_real_checker(self):
+        self.verify_batch(False, False)
+
+    def test_verification_batch_restart_preserves_completion(self):
+        self.verify_batch(True, True)
+
     def test_merge_preserves_instruction_notices(self):
         import anchor_parallel as a
         record, ids = self.prepare(True, "auto", 2)

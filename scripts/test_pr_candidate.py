@@ -1855,6 +1855,40 @@ class CandidateTests(unittest.TestCase):
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
             self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
 
+    def test_companion_batch_verifies_the_completed_pair(self):
+        import os
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("unchanged")
+        base = commit(team)
+        git(team, "update-ref", "refs/anchor/base", base)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        (self.repo / "CLAUDE.md").write_text("- Test paths: tests/**\n@docs/adopted-repo.md\n")
+        (self.feature / "spec.md").write_text("Status: approved\nApproval: user\n## Acceptance criteria\n- AC1: Verify\n")
+        self.tasks.write_text("Status: approved\n## T1: Check\n- Criteria: AC1\n- Done: no\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Approve\n\nApproval: user")
+        workflow = git(self.repo, "rev-parse", "HEAD")
+        self.tasks.write_text(self.tasks.read_text().replace("Done: no", "Done: yes"))
+        check = dict(command="verify", revision=base, count=1, status=0)
+        fields = dict(Command="verify", Revision=base, Result="pass")
+        proof = dict(kind="verification", task="T1", revision=base, evidence=fields, checks=[check])
+        data = dict(revision=base, checks=[check], tasks=dict(T1=dict(commits=[], proof=proof)))
+        git(self.repo, "commit", "-qam", "Record integrated task progress\n\n" + json.dumps(data))
+        holder = git(self.repo, "rev-parse", "HEAD")
+        paths = [dict(workflow=workflow,code=base,paths=["tests/**"])]
+        for completion, expected in ((holder, 0), (workflow, 1)):
+            entry = dict(verification=dict(check, workflow=completion, code=base, task="001 T1"))
+            env = dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(paths), ANCHOR_CHECK_PLAN=json.dumps({"001 T1":entry}))
+            result = subprocess.run([SCRIPT.with_name("check-starter.sh"), "--protected-evidence", base, "../team"],
+                                    cwd=self.repo, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            self.assertNotIn("COVERED ", result.stdout)
+            self.assertIn("Workflow evidence verified" if not expected else "at completion", result.stdout)
+
     def test_verify_completion_uses_registered_heads(self):
         import os
         import pr_candidate as v

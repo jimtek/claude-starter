@@ -4093,6 +4093,48 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
                 self.assertEqual(run.returncode == 0, scenario == "ok", run.stderr)
                 self.assertEqual(git(repo, "rev-parse", "HEAD") == old, scenario != "ok")
 
+    def test_incompatible_controls_preserve_activation(self):
+        from test_pr_candidate import commit
+        source, good = self.distribution()
+        args = self.root / "controls", self.project, self.team
+        local.register(*args)
+        active = local.install(*args, source, good)
+        for name in ("pr_candidate.py", "anchor_worker.py", "anchor_local.py", "check-starter.sh"):
+            path = source / "scripts" / name
+            original = path.read_text()
+            legacy = original.replace("INDEPENDENT_EVIDENCE_PROTOCOL = 2", "INDEPENDENT_EVIDENCE_PROTOCOL = 1")
+            legacy = legacy.replace("INDEPENDENT_EVIDENCE_PROTOCOL=2", "INDEPENDENT_EVIDENCE_PROTOCOL=1")
+            path.write_text(legacy + "\n")
+            old = commit(source)
+            with self.subTest(control=name), self.assertRaisesRegex(ValueError, "incompatible"):
+                local.install(*args, source, old)
+            self.assertEqual(local.installation(*args), active)
+            path.write_text(original)
+            retry = commit(source)
+            active = local.install(*args, source, retry)
+
+    def test_old_receipts_require_fresh_checks(self):
+        from test_pr_candidate import commit, git
+        from unittest.mock import patch
+        args, remote, review, publish, _ = next(self.mapped_publications())
+        home, project, team, feature = args
+        first = review()
+        commit(project)
+        store = local.LocalEvidence(home, project, team)
+        saved = store.path(first["key"]).read_bytes()
+        record = store.original(first["key"])
+        record["verification"]["protocol"] = 1
+        store.persist(first["key"], record, saved)
+        with patch.object(local, "run_checks", side_effect=ValueError("fresh verification required")) as run:
+            with self.assertRaisesRegex(ValueError, "fresh verification required"):
+                publish()
+            run.assert_called_once()
+        self.assertFalse(git(remote, "branch", "--list"))
+        store.path(first["key"]).write_bytes(saved)
+        with patch.object(local, "run_checks", wraps=local.run_checks) as run:
+            publish()
+            run.assert_not_called()
+
     def test_incompatible_upgrade_keeps_the_previous_installation(self):
         from test_pr_candidate import commit
         source, good = self.distribution()

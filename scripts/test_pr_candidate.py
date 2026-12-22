@@ -2296,6 +2296,32 @@ if mode == "nonzero":
             self.assertFalse(path.exists(), f"snapshot left behind: {path}")
         return proc, request
 
+    def test_evidence_version_matrix(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        worker = self.simulated_worker("pass")
+        text = worker.read_text()
+        for response in ("anchor-evidence-v1", "ok", "anchor-evidence-v2 extra", "anchor-evidence-v2"):
+            worker.write_text(text.replace("anchor-evidence-v2", response))
+            if response != "anchor-evidence-v2":
+                with self.assertRaisesRegex(ValueError, "evidence"):
+                    v.probe_evidence(worker, self.root)
+            else:
+                v.probe_evidence(worker, self.root)
+        env = dict(ANCHOR_VALIDATOR=str(SCRIPT.with_name("check-starter.sh")),
+                   ANCHOR_VALIDATOR_PIN=self.base, ANCHOR_BASE_SHA=self.base)
+        with patch.dict(os.environ, **env):
+            for op in ("review", "merge", "verify"):
+                worker.write_text(text.replace('result.update(receipt=request["evidence"]',
+                                               'result.update(receipt=dict(request["evidence"], protocol=1)'))
+                with self.assertRaisesRegex(ValueError, "evidence"):
+                    v.isolated_checks(self.repo, self.repo, op, worker)
+                worker.write_text(text)
+                result = v.isolated_checks(self.repo, self.repo, op, worker)
+                self.assertEqual(result["code_commit"], self.base)
+                self.assertEqual(json.loads((self.root / "request").read_text())["evidence"]["protocol"], 2)
+
     def test_protected_pin_requires_evidence_capability(self):
         self.trusted_source()
         script = self.source / "scripts/pr_candidate.py"

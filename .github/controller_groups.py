@@ -53,6 +53,8 @@ GROUPS = [
         "test_changed_setup_approval_invalidates_reuse",
         "test_stale_verification_cannot_be_reused",
         "test_path_changes_invalidate_reuse",
+        "test_incompatible_controls_preserve_activation",
+        "test_old_receipts_require_fresh_checks",
         "test_changed_requirements_prevent_reuse",
         "test_incomplete_batch_cannot_reach_review",
         "test_path_approval_survives_relocation_and_reuse",

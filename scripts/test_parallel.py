@@ -4724,6 +4724,28 @@ class MergeProgressTests(WorkflowFixture):
         self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
         self.assertEqual(a.choose(record, automatic=True, approved=set(ids))["selected"], ids)
 
+    def test_parallel_refuses_incompatible_evidence(self):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(True, "auto", 2)
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        read = Path.read_text
+        def legacy(path, *args, **kwargs):
+            text = read(path, *args, **kwargs)
+            if path.name == "check-starter.sh":
+                return text.replace("INDEPENDENT_EVIDENCE_PROTOCOL=2", "INDEPENDENT_EVIDENCE_PROTOCOL=1")
+            return text
+        with patch.object(Path, "read_text", legacy), self.assertRaisesRegex(ValueError, "evidence"):
+            a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(self.restart(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        self.assertTrue(a.advance(self.store, record, self.team, candidate, default="main", approved=True))
+
     def test_merge_cannot_move_the_cutoff(self):
         import os
         import anchor_parallel as a

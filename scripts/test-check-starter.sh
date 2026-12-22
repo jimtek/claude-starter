@@ -2502,6 +2502,15 @@ for escape in "\\t" "\\n"; do
      git reset -q --hard HEAD~1 && echo guide > guide.md && proof "$doc_proof" && verified'
 done
 
+section "Evidence capability"
+run_case "protected evidence reports version two only after verification" pass \
+  'project && base=$(git rev-parse HEAD) && git update-ref refs/anchor/base "$base" &&
+   scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
+   grep -Fx "anchor-evidence-v2" "$tmp/check.out" &&
+   change src/uncovered && ! scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
+   ! grep -Fxq "anchor-evidence-v2" "$tmp/check.out" &&
+   git reset -q --hard "$base" && verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

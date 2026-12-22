@@ -4662,6 +4662,27 @@ class MergeProgressTests(WorkflowFixture):
         self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
         self.assertEqual(a.choose(record, automatic=True, approved=set(ids))["selected"], ids)
 
+    def test_merge_cannot_move_the_cutoff(self):
+        import os
+        import anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(True, "auto", 2)
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        decision = dict(roots=[str(self.repo), str(self.team)], workflow=self.binding["code_commit"])
+        with patch.dict(os.environ, ANCHOR_WORKFLOW_BASE=json.dumps(decision)):
+            with self.assertRaisesRegex(ValueError, "workflow base"):
+                a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(self.restart(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        decision["workflow"] = self.binding["project_commit"]
+        with patch.dict(os.environ, ANCHOR_WORKFLOW_BASE=json.dumps(decision)):
+            self.assertTrue(a.advance(self.store, record, self.team, candidate, default="main", approved=True))
+
     def test_merge_preserves_instruction_notices(self):
         import anchor_parallel as a
         record, ids = self.prepare(True, "auto", 2)

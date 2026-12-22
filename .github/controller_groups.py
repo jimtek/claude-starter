@@ -45,6 +45,7 @@ GROUPS = [
         "test_protected_fetch_binds_the_configured_branch",
         "test_upgrade_coverage_matches_the_approved_tree",
         "test_stub_approval_cannot_move_between_tasks",
+        "test_changed_cutoff_prevents_reuse",
         "test_changed_requirements_prevent_reuse",
         "test_incomplete_batch_cannot_reach_review",
         "test_path_approval_survives_relocation_and_reuse",

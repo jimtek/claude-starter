@@ -3104,6 +3104,23 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
                     self.assertTrue(local.review_context(evidence, heads()[0], active.pin)[2])
 
+    def test_changed_cutoff_prevents_reuse(self):
+        import os, json
+        from unittest.mock import patch
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            if project == team:
+                continue
+            revision = heads()[0]
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                original = local.review_context(evidence, revision, active.pin)[2]
+                decision = dict(roots=[str(project), str(team)], workflow=revision)
+                with patch.dict(os.environ, ANCHOR_WORKFLOW_BASE=json.dumps(decision)):
+                    self.assertNotEqual(original, local.review_context(evidence, revision, active.pin)[2])
+            return
+        self.fail("missing companion")
+
     def test_changed_requirements_prevent_reuse(self):
         import json, os
         from unittest.mock import patch

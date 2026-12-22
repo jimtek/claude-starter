@@ -2266,6 +2266,19 @@ run_case "companion merge checks instructions against the second parent" pass \
    git merge -q --no-ff -s ours -m "Keep first parent" other &&
    verified "$(root_notice "$(short)")" && ! grep -Fq "private rule" "$tmp/check.out"'
 
+section "Trusted legacy cutoff"
+run_case "a late marker cannot conceal new work before an upgrade" pass \
+  'filled_in approved && git init -q . && identity . && git config core.hooksPath .githooks &&
+   mv scripts/check-starter.sh ../held-checker && commit_all "Before adoption" && base_here &&
+   change src/early.py && early=$(short) && mv ../held-checker scripts/check-starter.sh &&
+   upgrade README.md && uncovered "$early" src/early.py &&
+   base_here && verified'
+run_case "marker removal and restoration cannot grant a legacy approval" pass \
+  'older_project squash && git update-ref refs/remotes/origin/main HEAD~1 &&
+   git rm -q scripts/check-starter.sh && commit_all "Remove" &&
+   git restore --source HEAD~1 scripts/check-starter.sh && commit_all "Restore" &&
+   refused "scope approval:" && base_here && verified "NOTICE older work"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

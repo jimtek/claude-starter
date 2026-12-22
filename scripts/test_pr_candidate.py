@@ -2366,6 +2366,26 @@ if mode == "nonzero":
             if expected:
                 self.assertNotIn("COVERED ", result.stdout)
 
+    def test_cutoff_matches_the_approved_upgrade(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        marker = self.repo / ".anchor/starter.json"
+        marker.parent.mkdir()
+        marker.write_text(json.dumps(dict(source="starter", commit=self.base)))
+        base = commit(self.repo)
+        git(self.repo, "checkout", "-qb", "side")
+        marker.write_text(json.dumps(dict(source="starter", commit=base)))
+        upgrade = commit(self.repo)
+        preview = dict(source="starter", baseline=self.base, target=base, start=base,
+                       tree=git(self.repo, "rev-parse", "HEAD^{tree}"))
+        git(self.repo, "checkout", "-q", "-")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "Merge", "side")
+        with patch.dict(os.environ, ANCHOR_UPGRADE_PREVIEW=json.dumps(preview)):
+            with self.assertRaisesRegex(ValueError, "upgrade"):
+                v.approved_upgrade(self.repo, self.repo, git(self.repo, "rev-parse", "HEAD"), base)
+            self.assertEqual(v.approved_upgrade(self.repo, self.repo, upgrade, base), upgrade)
+
     def test_snapshot_names_the_trusted_base(self):
         for layout, team in self.base_layouts():
             base, feature = self.advanced_base(team)

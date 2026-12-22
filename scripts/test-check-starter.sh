@@ -2924,6 +2924,94 @@ for layout in standalone companion; do
     'new_view=" | Observed: passed" && labeled "Proposed behavior" : && both_bases verified "by 999 T1: "'
 done
 
+section "Refusal facts and notices"
+# messages: every refusal message in the checker, with its proof problems.
+messages() {
+  python3 -I - scripts/check-starter.sh <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+def show(found):
+    found = re.sub(r"\$\(printf[^)]*\)+[^ ]*|\$\(git [^)]*\)|\$\{[^}]*\}", "X", found)
+    return re.sub(r"\$\w+", "X", found.replace("$what", "test-first evidence: 999 T1"))
+found = [show(m) for m in re.findall(r'(?m)^ *refuse "((?:[^"\\]|\\.|"\$[^"]*")*)"', text)]
+calls = len(re.findall(r"(?m)^ *refuse ", text))
+problems = [show(m) for m in re.findall(r'problem="([^"]+)"', text)]
+inputs = [show(m) for m in re.findall(r'feature_failure "[^"]+" "([^"]+)"', text)]
+if calls != len(found) or len(found) < 40 or len(problems) < 15 or len(inputs) < 8:
+    sys.exit("unread refusals: " + str((calls, len(found), len(problems), len(inputs))))
+# The problems below replace the last words of the shared proof refusal.
+print(*(m for m in found if not m.endswith("T1 X X")), sep="\n")
+print(*("exception proof: 999 T1 kind " + p for p in problems), sep="\n")
+print(*("feature input: file " + i for i in inputs), sep="\n")
+PY
+}
+# plan_recovery: the private results for the recovered task of combined.
+plan_recovery() {
+  ANCHOR_CHECK_PLAN=$(python3 - "$(git rev-parse HEAD~2)" "$(git rev-parse HEAD~1)" <<'PY'
+import json, sys
+test, command = "test_count", "python3 tests/test_count.py"
+before = dict(test=test, command=command, revision=sys.argv[1], status=1, count=1, failure="missing count")
+after = dict(test=test, command=command, revision=sys.argv[2], status=0, count=1)
+decision = dict(task="999 T1", revision=sys.argv[2], accepted=True, reason="because the work was published")
+print(json.dumps({"999 T1": dict(test=test, command=command, recovery=dict(
+    before=before, after=after, expected="missing count", decision=decision))}))
+PY
+  ) && export ANCHOR_CHECK_PLAN
+}
+facts='No human approval
+Work outside a task
+No finished work for a criterion
+Missing test
+Wrong result
+Wrong order
+Missing proof
+Unreadable or mismatched record'
+known_facts() {
+  messages > "$tmp/messages" && sed -n '/^fact() {/,/^}/p' scripts/check-starter.sh > "$tmp/fact" || return 1
+  # shellcheck disable=SC1091
+  . "$tmp/fact" && : > "$tmp/used" || return 1
+  while IFS= read -r message; do
+    named=$(fact "$message")
+    if ! printf '%s\n' "$facts" | grep -Fxq "$named"; then echo "no fact for: $message"; return 1; fi
+    echo "$named" >> "$tmp/used"
+  done < "$tmp/messages"
+  [ "$(sort -u "$tmp/used" | wc -l)" -eq 8 ]
+}
+run_case "every refusal names one of the eight facts" pass \
+  'known_facts && [ "$(fact "an unknown message")" = "none, report this defect" ]'
+# fact_line WHAT NAME: the refusal WHAT carries exactly this fact.
+fact_line() {
+  refused "$1" && grep -F -A1 "FAIL $1" "$tmp/check.out" | grep -Fxq "  Fact: $2" &&
+    [ "$(grep -c "^  Fact: " "$tmp/check.out")" -eq "$(grep -c "^  Why: " "$tmp/check.out")" ]
+}
+run_case "refusals print their fact" pass \
+  'project && planned_feature && approval "$fs" pending && commit_all "Edit" &&
+   fact_line "scope approval:" "No human approval" && git reset -q --hard HEAD~1 &&
+   change src/other.txt && fact_line "commit coverage:" "Work outside a task" && git reset -q --hard HEAD~1 &&
+   plain_test && close_task "Count the words" && fact_line "$tf is done" "Missing proof" && git reset -q --hard HEAD~2 &&
+   red && green && edit "$fs" "s/then the result is 1/then the result is one/" && commit_all "$approved" &&
+   fact_line "changed criterion:" "No finished work for a criterion" && git reset -q --hard HEAD~3 &&
+   combined && git commit -q --amend -m "Count the words
+
+$red_line
+$green_line" && fact_line "$tf has a Red commit" "Wrong order" && git reset -q --hard HEAD~1 &&
+   red && change tests/test_count.py && green && fact_line "$tf has an unlisted" "Missing test" && git reset -q --hard HEAD~3 &&
+   red_line="${red_line%1 failure}pass" && red && green && fact_line "$tf has no expected failure" "Wrong result" &&
+   git reset -q --hard HEAD~2 && echo x >> "$fp" && fact_line "feature input:" "Unreadable or mismatched record" &&
+   git checkout -q "$fp" && verified'
+for layout in standalone companion; do
+  run_case "$layout lists the recorded text for the reviewer" pass \
+    'finished $layout && tip=$(git -C "$code_repo" rev-parse HEAD) &&
+     both_bases verified "REVIEW recorded text: 999 T1: read Expected, Observed" &&
+     [ "$(grep -c "^REVIEW recorded text" "$tmp/check.out")" -eq 1 ] &&
+     ! grep "^REVIEW" "$tmp/check.out" | grep -i verified &&
+     deliver squash && next_branch && verified && ! grep -q "^REVIEW recorded text" "$tmp/check.out"'
+done
+run_case "the protected check returns the recorded text to the reviewer" pass \
+  'project && base=$(git rev-parse HEAD) && git update-ref refs/anchor/base "$base" && planned_feature && combined &&
+   recovered && plan_recovery && scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
+   grep "^REVIEW recorded text: 999 T1: " "$tmp/check.out" && grep -Fx "Workflow evidence verified" "$tmp/check.out"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

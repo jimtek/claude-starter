@@ -808,6 +808,22 @@ def recovery_result(team, key, entry):
         raise ValueError("restore the matching recovery runs and affirmative developer decision") from None
 
 
+def verification_result(project, team, key, result):
+    """Bind the successful run to the pair observed at task completion."""
+    try:
+        workflow, code = result["workflow"], result["code"]
+        if (result["task"] != key or not re.fullmatch(HASH, workflow)
+                or not re.fullmatch(HASH, code) or result["revision"] != code
+                or not result["command"].strip() or not result["command"].isprintable()
+                or type(result["count"]) is not int or result["count"] < 1
+                or type(result["status"]) is not int or result["status"] != 0):
+            raise ValueError
+        git(project, "merge-base", "--is-ancestor", workflow, "HEAD")
+        git(team, "merge-base", "--is-ancestor", code, "HEAD")
+    except (KeyError, TypeError, AttributeError, ValueError, subprocess.CalledProcessError):
+        raise ValueError("repeat verification on the exact inputs at completion") from None
+
+
 def required_checks(project, team):
     raw = os.environ.get("ANCHOR_REQUIRED_CHECKS")
     if not raw:
@@ -822,6 +838,8 @@ def required_checks(project, team):
     for key, entry in data["tasks"].items():
         if not isinstance(entry, dict):
             raise ValueError("restore the required check selection")
+        if "verification" in entry:
+            verification_result(project, team, key, entry["verification"])
         if "recovery" in entry:
             recovery_result(team, key, entry)
         if "setup" in entry:

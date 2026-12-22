@@ -1030,7 +1030,16 @@ line. In a companion, the lines go in companion progress commits only.
   - refactoring: Tests, Command, Before, After, Result, Covered
 
 For verification-only proof, `Result` must be `pass` on the unchanged
-revision. For refactoring, `Result: pass` confirms the regression run
+revision. Check each intervening change, including merges and reversions.
+In a companion record `Completion` with the full team revision at the save.
+Recheck that it matches the tested revision on every attempt. For protected
+checks the host supplies `verification` in its private task selection.
+Bind `task`, `command`, tested `revision`, positive `count` and zero `status`
+to the pair observed at completion. Use `workflow` for the progress commit
+and `code` for the team commit. Both must remain in their own histories.
+Later independently covered work keeps this original proof valid.
+A local completion field alone cannot authorize delivery.
+ For refactoring, `Result: pass` confirms the regression run
 passed both before and after the claimed changes. Record each revision.
 For tests-only proof, use `Unchanged: pass` and record the expected
 failure on the disposable defect as `Failure: fail` or a positive count

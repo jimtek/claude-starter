@@ -873,7 +873,7 @@ feature_records() {
         keys["setup"] = "Check Before After Result Commits"
         keys["documentation"] = "Location Old Correction Verified Diff Checks Commits"
         keys["tests-only"] = "Behavior Test Command Revision Unchanged Defect Failure Commits"
-        keys["verification-only"] = "Command Revision Result Commits"
+        keys["verification-only"] = "Command Revision Result Commits Completion"
         keys["refactoring"] = "Tests Command Before After Result Covered Commits"
       }
       substr($0, 1, 1) == "\001" {
@@ -1713,6 +1713,30 @@ except (KeyError, ValueError, TypeError, AttributeError):
     sys.exit(1)
 PY
   }
+  companion_completion() {
+    completion=$(field "$line" Completion)
+    if [ -n "$completion" ] && [ "$completion" != "$checked" ]; then return 1; fi
+    # A local record describes the original checkout. Only the private host
+    # can establish the observed pair for protected delivery.
+    python3 -I - "$number $id" "${terminal%% *}" "$checked" "$(field "$line" Command)" \
+      "$independent" "$completion" "$code" <<'PY'
+import json, os, subprocess, sys
+key, holder, checked, command, protected, recorded, repo = sys.argv[1:]
+try:
+    selection = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key)
+    if selection is None and protected != "yes":
+        current = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"]).decode().strip()
+        sys.exit((recorded or current) != checked)
+    proof = selection["verification"]
+    if (proof["workflow"] != holder or proof["task"] != key or proof["command"] != command
+            or proof["code"] != checked or proof["revision"] != checked
+            or type(proof["status"]) is not int or proof["status"] != 0
+            or type(proof["count"]) is not int or proof["count"] < 1):
+        sys.exit(1)
+except (ValueError, TypeError, AttributeError, KeyError, subprocess.CalledProcessError):
+    sys.exit(1)
+PY
+  }
   setup_proof_valid() {
     setup_holder=${terminal%% *}
     setup_tip=$(printf '%s\n' "$mine" | awk -v holder="$setup_holder" '
@@ -1977,13 +2001,26 @@ $full"
               problem="requires a passing run"
             elif [ "$code" = . ] && ! git merge-base --is-ancestor "$checked" "${terminal%% *}^"; then
               problem="claims a run after the proof"
-            elif [ "$code" = . ]; then
-              delta=$(git diff --name-only --no-renames "$checked" "${terminal%% *}^" --) ||
-                history_failure "the verified inputs"
-              while IFS= read -r file; do
-                [ -z "$file" ] || record_path "$file" "${terminal%% *}" || problem="has changed code since the recorded run"
-              done <<EOF
+            elif [ "$code" != . ]; then
+              companion_completion || problem="requires the team revision verified at completion"
+            else
+              history_rows=$(git rev-list --parents "$checked..${terminal%% *}^" --) ||
+                history_failure "the verification history"
+              while read -r changed_commit parents; do
+                [ -n "$changed_commit" ] || continue
+                [ -n "$parents" ] || history_failure "the verification parents"
+                for parent in $parents; do
+                  delta=$(git diff --name-only --no-renames "$parent" "$changed_commit" --) ||
+                    history_failure "the verified inputs"
+                  while IFS= read -r file; do
+                    [ -z "$file" ] || record_path "$file" "$changed_commit" ||
+                      problem="has changed code since the recorded run"
+                  done <<EOF
 $delta
+EOF
+                done
+              done <<EOF
+$history_rows
 EOF
             fi ;;
           tests-only)

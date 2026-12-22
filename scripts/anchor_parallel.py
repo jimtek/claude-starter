@@ -1299,7 +1299,16 @@ def _progress_commit(project, branch, head, paths, planned, message, store, reco
         if _git(project, "symbolic-ref", "-q", "HEAD") != branch:
             raise ValueError("Project branch changed before progress save")
         try:
-            _git(project, "update-ref", "-m", "Record integrated task progress", branch, revision, head)
+            guard = nullcontext()
+            pending = record["state"]["pending"]
+            if project != store.team and any(
+                    record["state"]["workers"][key]["proof"]["kind"] == "verification"
+                    for key in pending["selected"]):
+                target = record["binding"]["target"]
+                guard = _prepared_ref(store.team, f"verify refs/heads/{target} {pending['revision']}",
+                                      "Recheck the team revision before saving verification")
+            with guard:
+                _git(project, "update-ref", "-m", "Record integrated task progress", branch, revision, head)
         except subprocess.CalledProcessError as error:
             raise ValueError("Progress update refused. Recheck the branch and pending work") from error
         subprocess.run(["git", "-C", project, "hook", "run", "--ignore-missing", "post-commit"], env=env)

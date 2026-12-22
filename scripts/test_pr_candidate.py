@@ -2660,6 +2660,44 @@ if mode == "nonzero":
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
             self.assertEqual(v.required_checks(self.repo, team), plan["tasks"])
 
+    def test_delivered_task_needs_no_private_selection(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        team, base, workflow = self.companion_base()
+        (team / "app").write_text("shipped")
+        kept = commit(team)
+        lost = git(team, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "Count").strip()
+        primary = dict(test="count", command="count", revision=lost, status=0, count=1)
+        scope = dict(workflow=workflow, code=base, implementation=lost)
+        entry = dict(test="count", command="count", also=[], scope=scope)
+        def read(project, tasks):
+            data = dict(roots=[str(project), str(team if project != self.root / "solo" else project)], tasks=tasks)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                return v.required_checks(project, Path(data["roots"][1]))
+        with self.assertRaisesRegex(ValueError, "scope"):
+            read(self.repo, {"001 T1": entry})
+        git(self.repo, "commit", "-q", "--allow-empty", "-m",
+            f"Finish\n\nGreen 001 T1: Test: count | Implementation: {lost} | Result: pass")
+        current = dict(test="count", command="count", also=[], scope=dict(scope, implementation=kept))
+        self.assertEqual(read(self.repo, {"001 T1": entry, "001 T2": current}), {"001 T2": current})
+
+        solo = self.root / "solo"
+        init(solo)
+        tasks = solo / "specs/001-example/tasks.md"
+        tasks.parent.mkdir(parents=True)
+        decision = dict(task="001 T1", revision=lost, accepted=True, reason="shared")
+        run = dict(test="count", command="count", revision=lost, status=0, count=1)
+        entry = dict(test="count", command="count", primary=primary, recovery=dict(
+            before=dict(run, status=1, failure="missing"), after=run, expected="missing", decision=decision))
+        for state in ("no", "yes"):
+            tasks.write_text(f"## T1: Count\n- Done: {state}\n")
+            commit(solo)
+            if state == "no":
+                with self.assertRaisesRegex(ValueError, "recovery"):
+                    read(solo, {"001 T1": entry})
+        self.assertEqual(read(solo, {"001 T1": entry}), {})
+
     def test_cutoff_matches_the_approved_upgrade(self):
         import os
         import pr_candidate as v

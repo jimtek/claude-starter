@@ -2771,6 +2771,62 @@ for layout in standalone companion; do
      done && both_bases verified "COVERED $first by 999 T1: "'
 done
 
+section "Delivered tasks"
+# deliver HOW: the feature branch of the code repo lands on the default branch.
+# A squash replaces its commits. The records squash keeps every message in one.
+deliver() {
+  (cd "$code_repo" && fork=$(git rev-parse refs/remotes/origin/main) &&
+    case $1 in
+      squash) landed=$(git commit-tree "HEAD^{tree}" -p "$fork" -m "Add the feature (#1)") ;;
+      records) landed=$(git commit-tree "HEAD^{tree}" -p "$fork" -m "Add the feature (#1)
+
+$(git log --reverse --format=%B "$fork..HEAD")") ;;
+      merge) landed=$(git commit-tree "HEAD^{tree}" -p "$fork" -p HEAD -m "Merge the feature") ;;
+    esac && git update-ref refs/remotes/origin/main "$landed")
+}
+# next_branch: the next work starts on the default branch.
+next_branch() { git -C "$code_repo" reset -q --hard refs/remotes/origin/main; }
+# noticed: one notice names the delivered task, which covers no commit.
+noticed() {
+  verified "NOTICE delivered tasks: 999 T1: " && [ "$(grep -c "^NOTICE delivered" "$tmp/check.out")" -eq 1 ] &&
+    ! grep -q "^COVERED .* by 999 T1" "$tmp/check.out"
+}
+new_work() {
+  (cd "$code_repo" && change src/other.txt) && other=$(short "$code_repo") &&
+    both_bases uncovered "$other" src/other.txt && git -C "$code_repo" reset -q --hard HEAD~1
+}
+for layout in standalone companion; do
+  for how in squash records merge; do
+    run_case "$layout keeps a finished task after a delivery by $how" pass \
+      'finished $layout && deliver $how && next_branch && both_bases noticed && new_work &&
+       plan_second AC1 && both_bases noticed && second AC1 && both_bases noticed &&
+       both_bases verified "COVERED $(short "$code_repo") by 999 T2: " && new_work'
+  done
+  run_case "$layout keeps the branch from before a squash" pass \
+    'finished $layout && deliver squash && both_bases verified "COVERED $first by 999 T1: " &&
+     git -C "$code_repo" merge -q --no-ff -m "Merge the default branch" refs/remotes/origin/main &&
+     both_bases verified "COVERED $first by 999 T1: "'
+  run_case "$layout needs new work for a changed criterion of a delivered task" pass \
+    'finished $layout && deliver squash && next_branch && both_bases noticed &&
+     edit "$fs" "s/then the result is 1/then the result is one/" && commit_all "$approved" &&
+     both_bases refused "changed criterion: specs/999-fixture AC1" && plan_second AC1 &&
+     second AC1 && both_bases noticed'
+done
+for how in squash merge; do
+  run_case "a companion batch keeps its tasks after a delivery by $how" pass \
+    'started companion && team_red && (cd ../team && echo count >> count.py && commit_all "Count the words") &&
+     edit "$ft" "s/^- Done: no/- Done: yes/" && commit_all "$(batch_message evidence)" &&
+     both_bases verified "COVERED $(short ../team) by 999 T1: " && deliver $how && next_branch &&
+     both_bases noticed && new_work'
+done
+run_case "a merge gives no approval to a spec that only a rule approved" "is approved only by a rule" \
+  'project && code_repo=. && planned_feature && approval "$fs" "$rule" && commit_all "Use the rule" &&
+   base_here && refused "scope approval: $fs is approved only by a rule"'
+run_case "a private result for a delivered task is ignored" pass \
+  'finished companion && deliver squash && next_branch &&
+   ANCHOR_CHECK_PLAN="{\"999 T1\": {\"test\": \"other\", \"command\": \"other\", \"also\": \"invalid\"}}" &&
+   export ANCHOR_CHECK_PLAN && both_bases noticed'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

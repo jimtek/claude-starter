@@ -2039,7 +2039,16 @@ PY
   }
   # Only the successful validation branch for a task can supply commit IDs.
   credit() {
-    case $line in "Proof "*": documentation "* | "Proof "*": verification-only "*) ;; *) judged="$judged $number $id," ;; esac
+    case $line in
+      Recovered*) unread="Failure, Decision" ;;
+      *": setup "*) unread="Before, After" ;;
+      *": documentation "*) unread="Old, Correction, Verified, Diff" ;;
+      *": tests-only "*) unread="Behavior, Defect, Failure" ;;
+      *": refactoring "*) unread=Covered ;;
+      *": verification-only "*) unread= ;;
+      *) unread="Expected, Observed" ;;
+    esac
+    [ -z "$unread" ] || judged="$judged $number $id: read $unread;"
     revisions=$1
     for revision in $revisions; do
       [ -n "$revision" ] || continue
@@ -2723,7 +2732,7 @@ $(printf '%s\n' "$revising" | sort -u)
 EOF
   exec 3>&-
   if [ -n "$judged" ]; then
-    echo "REVIEW recorded text:${judged%,}: read Expected, Observed, Before, After, Failure and Decision. The check did not judge them."
+    echo "REVIEW recorded text:${judged%;}. The check did not judge them."
   fi
   if [ -n "$delivered" ]; then
     echo "NOTICE delivered tasks:${delivered%,}: no candidate commit belongs to them. Their evidence was not checked again."

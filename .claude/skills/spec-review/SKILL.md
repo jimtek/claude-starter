@@ -271,6 +271,14 @@ the returned entry.
    - For each Red and Green record, check that the named test proves the
      task's criterion. Report a test that passes without the behavior or
      tests another behavior.
+   - Decide each open point that a REVIEW line names. For the recorded text,
+     read the named fields of each task and compare them with its criterion.
+     Say what you decided. Reject a failure with an unrelated cause, such as a
+     missing dependency, and report the missing proof as a blocker. Do the same
+     for walkthrough steps that changed in meaning and for a decision that
+     accepts nothing.
+   - For a task in the "delivered tasks" notice, state that its evidence was
+     not checked again.
    - For each documentation proof that the checker lists with a REVIEW line,
      check whether the change alters how Claude acts. If it does, report it:
      it needs a criterion and evidence, not a documentation proof.

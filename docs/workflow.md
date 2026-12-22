@@ -342,6 +342,9 @@ line. An event has `event`, `nonce` and `details`. Return one JSON line
 with the identical `nonce` and a `result` only from the requested source.
 The controller supplies `workflow_evidence` in the dispatch request.
 Pass these notices to the reviewer as data for the reported revisions.
+The check refuses only a clear fact and names it on a `Fact:` line. A
+`REVIEW` line names a point that the check did not decide. The reviewer
+decides it and says so in the report.
 Use a private pipe, never a candidate file or a worker log. The last
 object has no event and is the result. On a failed command show the
 refusal and retry the same action after restoring the prerequisite.

@@ -33,23 +33,43 @@ fail() {
   if [ "${2-}" = diagnostic ]; then diagnostics=$((diagnostics + 1)); fi
 }
 
+again='scripts/check-starter.sh again.'
+# fact WHAT: names the clear fact behind a refusal. Only these can refuse work.
+fact() {
+  case $1 in
+    scope\ * | stub\ * | project\ approval* | test\ path\ approval*) echo "No human approval" ;;
+    *": the tip of"* | workflow\ ev* | feature\ input* | task\ id* | setup\ rec* | test\ path\ map* | *" different tests "* | \
+      *" outside the "[ch][aio][ndso]* | *" outside HEAD"* | *"a commit that is absent"* | *" at completion" | *" since the recorded run")
+      echo "Unreadable or mismatched record" ;;
+    commit\ coverage* | *"changes a test path"* | *" claims a c"* | *" after verification" | *"commit that changes a file"*)
+      echo "Work outside a task" ;;
+    changed\ crit* | *" criterion"* | *" names criteria"*) echo "No finished work for a criterion" ;;
+    *" combined commit"* | *" strict ancestor"* | *" run after the proof") echo "Wrong order" ;;
+    *" names the test "* | *" test commit that "* | *" change to a test path"* | *" test correction") echo "Missing test" ;;
+    *" no expected failure" | *"passing "* | *" matching failure"* | *" successful final "* | *" requires a pass "* | *" both results "*)
+      echo "Wrong result" ;;
+    *" no record" | *" without a "* | *" missing"* | *" incomplete"* | *" unknown kind"*) echo "Missing proof" ;;
+    *) echo "none, report this defect" ;;
+  esac
+}
 # refuse WHAT WHY CORRECTION NEXT
 refuse() {
   fail "$1"
+  echo "  Fact: $(fact "$1")"
   printf '  Why: %s\n  Correct: %s\n  Next: %s\n' "$2" "$3" "$4"
 }
 history_failure() {
   refuse "workflow evidence: cannot read $1" \
     "A partial history cannot prove which commits the task covers." \
     "Restore the missing Git history or access to the repository." \
-    "Run scripts/check-starter.sh again."
+    "Run $again"
   exit 1
 }
 feature_failure() {
   refuse "feature input: $1 $2" \
     "Only a regular committed document can establish approved scope and evidence." \
     "Restore regular files and reconcile the index and working copy with the approved revision." \
-    "Keep drafts separate and run scripts/check-starter.sh again."
+    "Keep drafts separate and run $again"
   exit 1
 }
 history=no
@@ -827,7 +847,7 @@ try:
     current = baseline(sys.argv[1])
     previous = baseline(sys.argv[1] + "^")
     sys.exit(not isinstance(current, str) or not current.strip() or current == previous)
-except (ValueError, AttributeError, subprocess.CalledProcessError):
+except Exception:
     sys.exit(1)
 PY
 }
@@ -1113,7 +1133,7 @@ try:
                 continue
         require(set(paths) <= {sys.argv[3], folder + "/plan.md", "CLAUDE.md"})
         batch(holder, json.loads(body, object_pairs_hook=unique))
-except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.CalledProcessError):
+except Exception:
     sys.exit(1)
 ' "$2" "$code" "$1/tasks.md" "$inputs/$1/tasks.md" "$independent" "$base"
 }
@@ -1208,7 +1228,7 @@ if [ "$evidence" = verified ]; then
     refuse "workflow evidence: this clone is shallow, so its history is not complete: $repo" \
       "The check reads the approvals and the task records from Git history." \
       "Fetch the full history: git fetch --unshallow. In CI, check out the full history." \
-      "Run scripts/check-starter.sh again."
+      "Run $again"
     evidence=incomplete
     break
   done
@@ -1247,6 +1267,7 @@ if [ "$evidence" = verified ]; then
       printf '%s\n' "$merged_spec" | grep -qx 'Approval: user' && git diff --quiet "$base" "$2" -- "$1"
   }
   older=0
+  ask='Ask the developer to approve the spec. Then write "Approval: user" under Status and in the commit message.'
   why='A behavior change needs a scope that a human approved. A status field alone does not prove that decision.'
   for committed_dir in "$inputs"/specs/*; do
     [ -d "$committed_dir" ] || continue
@@ -1259,7 +1280,7 @@ $dir"
     fi
     [ "$(status "$inputs/$spec")" = approved ] || continue
     mark=$failures
-    next="Spec drafting, planning and test creation stay possible. Run /anchor spec-feature $dir, then run scripts/check-starter.sh again."
+    next="Spec drafting, planning and test creation stay possible. Run /anchor spec-feature $dir, then run $again"
     for f in "$dir/plan.md" "$dir/tasks.md"; do
       if [ "$(status "$inputs/$f")" = approved ] && [ "$(approval "$inputs/$f")" = pending ]; then
         refuse "scope approval: $f has Status: approved with Approval: pending" "$why" \
@@ -1292,14 +1313,14 @@ $dir"
         fi ;;
       no:)
         refuse "scope approval: $spec is approved but has no Approval line" "$why" \
-          "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
+          "$ask" "$next" ;;
       no:rule*)
         refuse "scope approval: $spec is approved only by a rule ($value)" \
           "Claude cannot approve its own requirements through a risk rule. $why" \
-          "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
+          "$ask" "$next" ;;
       *)
         refuse "scope approval: $spec has Status: approved with Approval: $value" "$why" \
-          "Ask the developer to approve the spec. Then write \"Approval: user\" under Status and in the commit message." "$next" ;;
+          "$ask" "$next" ;;
     esac
     # A draft can coexist with an approved feature, but supplies no claims.
     [ "$failures" -eq "$mark" ] && [ "$(status "$inputs/$dir/plan.md")" = approved ] &&
@@ -1414,7 +1435,7 @@ elif [ -z "$base" ]; then
   refuse "commit coverage: the tip of the default branch is not resolved in the code repo" \
     "The check examines each commit that the default branch does not hold. Without that tip it can verify no commit." \
     "Fetch the default branch from the remote named origin. A protected review gets the tip from its merge check." \
-    "Run scripts/check-starter.sh again."
+    "Run $again"
 else
   start=$base
   skip=
@@ -1446,6 +1467,7 @@ else
   recovered_tasks=
   progress=
   delivered=
+  judged=
   integrations=
   older_tasks=0
   # reaches FIRST LAST: LAST holds FIRST in the history of the code repo.
@@ -1474,7 +1496,7 @@ else
     }'); then
     refuse "test path mapping: cannot resolve companion tests" \
       "A stale path hides test changes." "Check the registered team root and test paths." \
-      "Run scripts/check-starter.sh again."
+      "Run $again"
     exit 1
   fi
   # A change takes effect after its approved code boundary. Keep those
@@ -1578,7 +1600,7 @@ try:
             require(matches(declared(rev), current["paths"]))
     for item in applicable:
         print(item["code"], ",".join(item["paths"]))
-except (ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.CalledProcessError):
+except Exception:
     sys.exit(1)
 PY
   }
@@ -1669,7 +1691,7 @@ try:
                 or not isinstance(approval["paths"], list) or sorted(approval["paths"]) != sorted(paths)):
             sys.exit(1)
     print(*paths, sep="\n")
-except (KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+except Exception:
     sys.exit(1)
 PY
     ) || return 1
@@ -1680,10 +1702,9 @@ $stub_paths
 EOF
     echo "REVIEW stub $stub: inspect the code repository with git show --no-ext-diff --no-textconv $stub"
   }
-  # Print each changed criterion as AC1:open or AC1:none. Compare the text and
-  # the examples of one criterion, without white space. A later paragraph at the
-  # left margin belongs to no criterion. A row of SCOPES holds
-  # the task, its state, its criteria and the revision of its approved scope.
+  # Print each changed criterion as AC1:open or AC1:none. Compare its text and
+  # examples without white space. A row of SCOPES holds the task, its state, its
+  # criteria and the revision of its approved scope.
   changed_criteria() {
     python3 -I - "$workflow_head" "$1" "$2" <<'PY'
 import re, subprocess, sys
@@ -1792,7 +1813,7 @@ try:
             sys.exit(1)
         approval = named
     print(approval)
-except (KeyError, TypeError, ValueError, AttributeError, subprocess.CalledProcessError):
+except Exception:
     sys.exit(1)
 PY
   }
@@ -1837,7 +1858,7 @@ try:
     changes = git("log", "--full-history", "-m", "--format=%H", approval + ".." + green, "--", path)
     if any([steps(revision).split() != original for revision in {*changes.splitlines(), red, green}]):
         print("REVIEW " + folder[6:9] + " " + task + ": the walkthrough steps changed after their approval. Compare them.")
-except (ValueError, OSError, subprocess.CalledProcessError):
+except Exception:
     sys.exit(1)
 PY
   }
@@ -1866,7 +1887,7 @@ try:
             or type(data["status"]) is not int or data["status"] != 1
             or type(data["count"]) is not int or data["count"] != int(observed.split()[0])):
         sys.exit(1)
-except (TypeError, ValueError, AttributeError, KeyError, subprocess.CalledProcessError):
+except Exception:
     sys.exit(1)
 PY
   }
@@ -1902,7 +1923,7 @@ try:
                 or accepted["task"] != key or accepted["revision"] != later
                 or (failure != "fail" and int(failure.split()[0]) != proof["before"]["count"])):
             sys.exit(1)
-except (KeyError, ValueError, TypeError, AttributeError):
+except Exception:
     sys.exit(1)
 PY
   }
@@ -1926,7 +1947,7 @@ try:
             or type(proof["status"]) is not int or proof["status"] != 0
             or type(proof["count"]) is not int or proof["count"] < 1):
         sys.exit(1)
-except (ValueError, TypeError, AttributeError, KeyError, subprocess.CalledProcessError):
+except Exception:
     sys.exit(1)
 PY
   }
@@ -1987,12 +2008,13 @@ try:
                     or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", baseline)):
                 sys.exit(1)
         git("merge-base", "--is-ancestor", baseline, prior, root=repo)
-except (KeyError, TypeError, AttributeError, ValueError, subprocess.CalledProcessError):
+except Exception:
     sys.exit(1)
 PY
   }
   # Only the successful validation branch for a task can supply commit IDs.
   credit() {
+    case $line in "Proof "*": documentation "* | "Proof "*": verification-only "*) ;; *) judged="$judged $number $id," ;; esac
     revisions=$1
     for revision in $revisions; do
       [ -n "$revision" ] || continue
@@ -2076,7 +2098,7 @@ try:
                 del remaining[name]
     if remaining:
         print(*remaining)
-except (ValueError, subprocess.CalledProcessError, OSError):
+except Exception:
     sys.exit(1)
 PY
   }
@@ -2101,7 +2123,7 @@ try:
     if (not item["expected"].strip() or item["failure"] != item["expected"]
             or (failure != "fail" and int(failure.split()[0]) != item["count"])):
         sys.exit(1)
-except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+except Exception:
     sys.exit(1)
 PY
   }
@@ -2134,7 +2156,7 @@ PY
     number=${dir#specs/}
     number=${number%%-*}
     why="Each record must identify exactly one approved task."
-    next="Correct the feature or task number and run scripts/check-starter.sh again."
+    next="Correct the feature or task number and run $again"
     if [ "$(printf '%s\n' specs/"$number"-*/ | wc -l)" -ne 1 ]; then
       refuse "task identity: duplicate feature $number" "$why" "Give each feature a unique number." "$next"
       continue
@@ -2150,7 +2172,7 @@ PY
       refuse "workflow evidence: cannot read the records for $dir" \
         "Incomplete history, ambiguous fields or inconsistent batch data cannot establish coverage." \
         "Restore access and check record boundaries, field names, revisions and passing checks." \
-        "Run scripts/check-starter.sh again."
+        "Run $again"
       continue
     fi
     integrations="$integrations
@@ -2240,7 +2262,7 @@ $id done $criteria ${terminal%% *}"
         earlier=$(resolve "$(field "$line" Earlier)")
         later=$(resolve "$(field "$line" Later)")
         why='A recorded exception alone does not satisfy the test-first requirement. The record must show that the test fails without the implementation.'
-        next="Corrective work stays possible. Complete the record and run scripts/check-starter.sh again. Then ask for an independent review with /anchor review."
+        next="Corrective work stays possible. Complete the record and run $again Then ask for an independent review with /anchor review."
         if [ -n "$missing" ] || [ "$(field "$line" Result)" != pass ]; then
           refuse "recovered verification: $number $id is incomplete:${missing:- Result}" "$why" \
             "Record the failing result on the earlier revision, the passing result on the later revision, the command and the developer's decision with a reason." "$next"
@@ -2270,7 +2292,7 @@ $id done $criteria ${terminal%% *}"
         kind=$(printf '%s\n' "$line" | sed 's/^Proof [0-9]* T[0-9]*:[[:space:]]*//; s/[[:space:]]*|.*$//')
         what="exception proof: $number $id"
         why='An exception replaces test-first evidence only with the proof for its kind.'
-        next="Correct the record, then run scripts/check-starter.sh again."
+        next="Correct the record, then run $again"
         case $kind in
           setup) keys='Check Before After' ;;
           documentation) keys='Location Old Correction Verified Diff Checks' ;;
@@ -2431,7 +2453,7 @@ EOF
       green=$terminal
       what="test-first evidence: $number $id"
       why='Commit order alone does not show that the test failed before the implementation.'
-      next="Planning and test creation stay possible. Correct the record, then run scripts/check-starter.sh again. If nobody saw the failing result, use the recovery path of /anchor build."
+      next="Planning and test creation stay possible. Correct the record, then run $again If nobody saw the failing result, use the recovery path of /anchor build."
       if [ -z "$red$green" ]; then
         refuse "$what is done but has no record" "$why" \
           "Record the failing result and the passing result of the task's test, or the proof for the kind of the task." "$next"
@@ -2637,7 +2659,7 @@ EOF
         refuse "changed criterion: $dir ${item%:*} has no finished task for its current text" \
           "The finished tasks were built for an earlier text of this criterion." \
           "Finish a task for the changed criterion. If the code already meets it, use a verification-only task." \
-          "Run /anchor plan-feature $dir, then run scripts/check-starter.sh again."
+          "Run /anchor plan-feature $dir, then run $again"
       fi
     done
   done <<EOF
@@ -2668,6 +2690,9 @@ IN
 $(printf '%s\n' "$revising" | sort -u)
 EOF
   exec 3>&-
+  if [ -n "$judged" ]; then
+    echo "REVIEW recorded text:${judged%,}: read Expected, Observed, Before, After, Failure and Decision. The check did not judge them."
+  fi
   if [ -n "$delivered" ]; then
     echo "NOTICE delivered tasks:${delivered%,}: no candidate commit belongs to them. Their evidence was not checked again."
   fi
@@ -2701,7 +2726,7 @@ EOF
         refuse "commit coverage: $short is uncovered: missing integration proof or unexpected merge tree" \
           "A parent on the default branch cannot prove the merged contents." \
           "Verify the merge inputs or cover the resolution with an approved task." \
-          "Run scripts/check-starter.sh again."
+          "Run $again"
         continue ;;
     esac
     owner=$(printf '%s\n' "$named" | awk -v c="$c" '$1 == c { print $2, $3; exit }')
@@ -2751,7 +2776,7 @@ EOF
       refuse "commit coverage: $short is uncovered: $listed" \
         "No record of an approved, done task names this commit. Nothing shows that the change was agreed and built test-first." \
         "Put the change in an approved task and record its evidence. Use a task of the kind that fits the change." \
-        "Spec drafting, planning and test creation stay possible. Run /anchor spec-feature for the change, then run scripts/check-starter.sh again."
+        "Spec drafting, planning and test creation stay possible. Run /anchor spec-feature for the change, then run $again"
     fi
   done
   if [ "$failures" -eq 0 ] && [ -z "$progress" ]; then

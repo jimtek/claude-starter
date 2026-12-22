@@ -2366,6 +2366,24 @@ if mode == "nonzero":
             if expected:
                 self.assertNotIn("COVERED ", result.stdout)
 
+    def test_scope_at_implementation(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        team, base, workflow = self.companion_base()
+        (team / "app").write_text("implementation")
+        tip = commit(team)
+        scope = dict(workflow=workflow, code=base, implementation=tip)
+        for key, bad in (("code", tip), ("workflow", tip), ("implementation", workflow)):
+            entry = dict(test="count", command="count", also=[], scope=dict(scope, **{key: bad}))
+            plan = dict(roots=[str(self.repo), str(team)], tasks={"001 T1":entry})
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                with self.assertRaisesRegex(ValueError, "scope"):
+                    v.required_checks(self.repo, team)
+        entry["scope"] = scope
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+            self.assertEqual(v.required_checks(self.repo, team), plan["tasks"])
+
     def test_cutoff_matches_the_approved_upgrade(self):
         import os
         import pr_candidate as v

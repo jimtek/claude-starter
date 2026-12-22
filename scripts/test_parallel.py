@@ -334,7 +334,7 @@ class BatchFixture(unittest.TestCase):
                 if key == "T9":
                     f.write("- Requires: T8\n")
         git(self.repo, "add", ".")
-        git(self.repo, "commit", "-qm", "Fixture")
+        git(self.repo, "commit", "-qm", "Fixture\n\nApproval: user")
         head = git(self.repo, "rev-parse", "HEAD")
         self.home = self.root / "private"
         self.store = Recovery(self.home, self.repo, self.repo)
@@ -4775,6 +4775,21 @@ class RedEvidenceTests(IntegrationFixture):
             self.assertEqual(self.restart(), record)
             self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
         ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_collection_requires_prior_scope(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
+        tip = self.commit(root, "T3.txt", "ready", "Implement")
+        proof = self.result(root, "T3", first)
+        late = self.store.save(record, dict(record["binding"], code_commit=tip), record["state"])
+        with self.assertRaisesRegex(ValueError, "scope"):
+            a.collect(self.store, late, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(self.restart(), late)
+        restored = self.store.save(late, record["binding"], record["state"])
+        ready = a.collect(self.store, restored, "T3", "host-T3", proof, approved=True)
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_collection_requires_the_red_test_result(self):

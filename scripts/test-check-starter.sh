@@ -2279,6 +2279,33 @@ run_case "marker removal and restoration cannot grant a legacy approval" pass \
    git restore --source HEAD~1 scripts/check-starter.sh && commit_all "Restore" &&
    refused "scope approval:" && base_here && verified "NOTICE older work"'
 
+section "Scope approval order"
+run_case "late approval cannot cover existing implementation" pass \
+  'project && planned_feature && red && green && changed=$(git rev-parse HEAD) &&
+   edit "$fs" "s/^- AC1:.*/- AC1: New scope/" && commit_all "$approved" &&
+   refused "scope order:" && git reset -q --hard "$changed" && verified'
+run_case "same commit cannot approve its own implementation" pass \
+  'project && planned_feature && red && prior=$(git rev-parse HEAD) &&
+   edit "$fs" "s/^- AC1:.*/- AC1: New scope/" && green &&
+   git commit -q --amend -m "$approved
+
+$green_line" && refused "scope order:" &&
+   git reset -q --hard "$prior" && edit "$fs" "s/^- AC1:.*/- AC1: New scope/" &&
+   commit_all "$approved" && green && verified'
+run_case "recovery does not supply prior scope" pass \
+  'project && planned_feature && combined && earlier=$(git rev-parse HEAD~1) && later=$(git rev-parse HEAD) &&
+   edit "$fs" "s/^- AC1:.*/- AC1: New scope/" && commit_all "$approved" &&
+   recovered "" "$earlier" "$later" && refused "scope order:" &&
+   git reset -q --hard "$later" && recovered && verified "$rv_notice"'
+run_case "a companion needs the earlier team revision at approval" pass \
+  'team_setup && base=$(git -C ../team rev-parse HEAD) && planned_feature &&
+   workflow=$(git rev-parse HEAD) && team_red && team_green && tip=$(git -C ../team rev-parse HEAD) &&
+   caller_plan "$tip" primary && selection=$ANCHOR_CHECK_PLAN &&
+   for boundary in "$tip" "$base"; do
+     ANCHOR_CHECK_PLAN=$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); next(iter(d.values())).update(scope=dict(workflow=sys.argv[2], code=sys.argv[3], implementation=sys.argv[4])); print(json.dumps(d))" "$selection" "$workflow" "$boundary" "$tip") &&
+     if [ "$boundary" = "$tip" ]; then refused "scope order:"; else verified; fi || exit 1
+   done'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

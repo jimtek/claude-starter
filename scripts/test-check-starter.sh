@@ -2536,6 +2536,37 @@ run_case "a batch cannot convert a skipped run into Red" pass \
    commit_all "$(echo "$good" | sed "s/1 failure/skipped/")" &&
    refused "$tf has no expected failure" && git commit -q --amend -m "$good" && verified'
 
+section "Effective test references"
+for selector in ";" "test_count;" "test_count;;test_count" "test_count::" "test_count."; do
+  run_case "invalid test selector $selector" pass \
+    'project && planned_feature && old=$red_line && success=$green_line &&
+     red_line=$(echo "$old" | sed "s/Test: test_count/Test: $selector/") &&
+     green_line=$(echo "$success" | sed "s/Test: test_count/Test: $selector/") &&
+     red && green && refused "$tf names the test" && git reset -q --hard HEAD~2 &&
+     red_line=$old && green_line=$success && red && green && verified'
+done
+for layout in standalone companion; do
+  run_case "$layout checks the corrected test tree" pass \
+    'if [ "$layout" = standalone ]; then project && repo=.; else team_setup && repo=../team; fi &&
+     planned_feature && if [ "$repo" = . ]; then red; else team_red; fi &&
+     (cd "$repo" && echo "def test_count_extra(): pass" > tests/test_count.py && commit_all "Replace test") &&
+     fix=$(short "$repo") && echo "- Test fixes: $fix replace" >> "$ft" &&
+     if [ "$repo" = . ]; then green; else team_green; fi &&
+     refused "$tf names the test test_count" &&
+     if [ "$repo" = . ]; then git reset -q --hard HEAD~1; else team_undo; fi &&
+     (cd "$repo" && git mv tests/test_count.py tests/renamed.py &&
+      echo "def test_count(): pass" >> tests/renamed.py && commit_all "Restore in renamed file") &&
+     echo "- Test fixes: $fix replace, $(short "$repo") restore" >> "$ft" &&
+     if [ "$repo" = . ]; then green; else team_green; fi && verified'
+done
+run_case "tests-only proof must use the final correction" pass \
+  'project && kind_feature AC1 && tests_task && old=$(tests_proof) &&
+   echo correction >> tests/test_count.py && git commit -qm "Correct" -- tests/test_count.py &&
+   awk -v fix="$(short)" "{print} /^## T1:/ {print \"- Test fixes: \" fix \" correction\"}" "$ft" > tmp-tasks &&
+   mv tmp-tasks "$ft" && valid=$(tests_proof) && proof "$old" && refused "$ep tests-only" &&
+   reproof "$(echo "$valid" | sed "s/Test: test_count/Test: test_total/")" && refused "$ep tests-only" &&
+   reproof "$valid" && verified'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

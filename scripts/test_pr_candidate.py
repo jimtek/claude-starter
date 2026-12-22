@@ -1898,6 +1898,25 @@ class CandidateTests(unittest.TestCase):
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
             self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
 
+    def test_stale_tests_only_proof_cannot_pass(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        (self.repo / "test").write_text("test_count")
+        tip = commit(self.repo)
+        primary = dict(test="test_count", command="check", revision=tip, count=1, status=0)
+        entry = dict(test="test_count", command="check", primary=primary, also=[])
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        valid = dict(primary, status=1, expected="off by one", failure="off by one")
+        for bad in (dict(revision=self.base), dict(test="other"), dict(status=0), dict(failure="syntax error")):
+            entry["defect"] = dict(valid, **bad)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "defect"):
+                    v.required_checks(self.repo, self.repo)
+        entry["defect"] = valid
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
+
     def test_invalid_red_cannot_authorize_delivery(self):
         import os
         import pr_candidate as v

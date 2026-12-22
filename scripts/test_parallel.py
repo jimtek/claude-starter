@@ -556,7 +556,7 @@ class RunningFixture(BatchFixture):
         tip = git(info["code"], "rev-parse", "HEAD")
         if tip == info["base"]:
             return
-        fields = dict(Criterion="AC1", Test="test_" + task, Command="run tests", Revision="working tree",
+        fields = dict(Criterion="AC1", Test=record["binding"]["required_checks"][task]["test"], Command="run tests", Revision=tip,
                       Expected="the check is missing", Observed="1 failure", Behavior="the task",
                       Unchanged="pass", Defect="a broken copy", Failure="1 failure")
         saved = save_red(self.store, record, task, state["owners"][task], tip, fields)
@@ -568,7 +568,7 @@ class RunningFixture(BatchFixture):
         root = Path(record["state"]["workers"][task]["checkout"]["code"])
         test = None
         if change:
-            (root / ("test_" + task)).write_text("test")
+            (root / ("test_" + task)).write_text(record["binding"]["required_checks"][task]["test"])
             git(root, "add", ".")
             git(root, "commit", "-qm", "Test")
             test = git(root, "rev-parse", "HEAD")
@@ -2144,7 +2144,7 @@ class TestHistoryTests(WorkflowFixture):
     def test_tests_only_requires_a_real_task_commit_and_accepts_the_tip(self):
         record = self.start_worker(True)
         root = Path(record["state"]["workers"]["T3"]["checkout"]["code"])
-        (root / "test_feature").write_text("test")
+        (root / "test_feature").write_text("test_T3")
         git(root, "add", "test_feature")
         git(root, "commit", "-qm", "Test feature")
         proof = dict(self.proof(record, "T3"), kind="tests-only")
@@ -2178,7 +2178,7 @@ class TestHistoryTests(WorkflowFixture):
             with self.assertRaises(ValueError):
                 self.submit(record, dict(proof, fixes=fixes))
             self.assertEqual(self.store.read(), record)
-        (root / "test_T3").write_text("corrected test")
+        (root / "test_T3").write_text("corrected test_T3")
         git(root, "commit", "-qam", "Correct test")
         fix = git(root, "rev-parse", "HEAD")
         current = dict(self.proof(record, "T3"), kind="build", test=proof["test"],
@@ -3777,13 +3777,14 @@ class PendingOwnershipTests(WorkflowFixture):
 class FirstTestContinuityTests(IntegrationFixture):
     def exercise(self, paired):
         import anchor_parallel as a
+        self.binding["required_checks"]["T3"]["test"] = "test"
         self.binding["mode"] = "manual" if paired else "auto"
         r = self.ready_tasks(paired, ["T3", "T8"])
         first = r["state"]["workers"]["T3"]["proof"]["test"]
         r = a.ask(self.store, r, ["T3"], "Approve extra check?", "extra")
         r = a.answer(self.store, self.restart(), {"T3": ("extra", "approve")})
         root = Path(r["state"]["workers"]["T3"]["checkout"]["code"])
-        (root / "test_T3").write_text("new check")
+        (root / "test_T3").write_text("new check " + self.binding["required_checks"]["T3"]["test"])
         git(root, "commit", "-qam", "Correct test")
         fix = git(root, "rev-parse", "HEAD")
         (root / "other").write_text("follow up")
@@ -4126,7 +4127,7 @@ class FirstTestReturnTests(WorkflowFixture):
         self.assertEqual(r["state"]["workers"]["T3"]["stage"], "running")
         self.assertNotIn("proof", r["state"]["workers"]["T3"])
         root = Path(r["state"]["workers"]["T3"]["checkout"]["code"])
-        (root / "test_T3").write_text("new check")
+        (root / "test_T3").write_text("new check " + self.binding["required_checks"]["T3"]["test"])
         git(root, "commit", "-qam", "Correct test")
         fix = git(root, "rev-parse", "HEAD")
         (root / "other").write_text("follow up")
@@ -4970,7 +4971,7 @@ class RedEvidenceTests(IntegrationFixture):
         import anchor_parallel as a
         self.host_results.stop()
         record, root = self.worker(True)
-        first = self.commit(root, "test_T3", "test", "Test")
+        first = self.commit(root, "test_T3", "test_T3", "Test")
         record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
         tip = self.commit(root, "T3.txt", "ready", "Implement")
         proof = self.result(root, "T3", first)
@@ -4991,7 +4992,7 @@ class RedEvidenceTests(IntegrationFixture):
     def test_collection_requires_prior_scope(self):
         import anchor_parallel as a
         record, root = self.worker(True)
-        first = self.commit(root, "test_T3", "test", "Test")
+        first = self.commit(root, "test_T3", "test_T3", "Test")
         record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
         tip = self.commit(root, "T3.txt", "ready", "Implement")
         proof = self.result(root, "T3", first)
@@ -5007,7 +5008,7 @@ class RedEvidenceTests(IntegrationFixture):
         import anchor_parallel as a
         self.binding["required_checks"]["T3"]["also"] = ["lint", "caller"]
         record, root = self.worker(True)
-        first = self.commit(root, "test_T3", "test", "Test")
+        first = self.commit(root, "test_T3", "test_T3", "Test")
         record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
         self.commit(root, "T3.txt", "T3", "Implement")
         proof = self.result(root, "T3", first)
@@ -5023,7 +5024,7 @@ class RedEvidenceTests(IntegrationFixture):
     def test_progress_keeps_evidence_values_separate_from_control_fields(self):
         from anchor_parallel import save_red
         r, root = self.worker(True)
-        test = self.commit(root, "test_T3", "test", "Test")
+        test = self.commit(root, "test_T3", "test_T3", "Test")
         for field in (dict(Batch="yes"), dict(Commits=test), dict(Implementation=test),
                       dict(Observed="failed | Result: pass")):
             with self.subTest(field=field), self.assertRaises(ValueError):
@@ -5031,6 +5032,24 @@ class RedEvidenceTests(IntegrationFixture):
             self.assertEqual(self.store.read(), r)
         saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
         self.assertEqual(saved["state"]["workers"]["T3"]["red"]["fields"], self.RED)
+
+    def test_collection_requires_the_corrected_test(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        original = self.commit(root, "test_T3", "test_T3", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", original, self.RED)
+        fix = self.commit(root, "test_T3", "test_T3_other", "Replace")
+        self.commit(root, "app", "ready", "Implement")
+        proof = self.result(root, "T3", original, fixes=[fix])
+        with self.assertRaisesRegex(ValueError, "test reference"):
+            a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(self.restart(), record)
+        git(root, "reset", "--hard", fix)
+        restored = self.commit(root, "test_T3", "test_T3", "Restore")
+        self.commit(root, "app", "ready", "Implement")
+        proof = self.result(root, "T3", original, fixes=[fix, restored])
+        ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["proof"]["test"], original)
 
     def test_red_requires_the_expected_failure(self):
         import anchor_parallel as a
@@ -5051,7 +5070,7 @@ class RedEvidenceTests(IntegrationFixture):
             with self.subTest(companion=companion):
                 self.setUp()
                 r, root = self.worker(companion)
-                test = self.commit(root, "test_T3", "test", "Test")
+                test = self.commit(root, "test_T3", "test_T3", "Test")
                 saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
                 item = saved["state"]["workers"]["T3"]
                 self.assertEqual(item["red"], dict(commit=test, fields=self.RED))
@@ -5065,7 +5084,7 @@ class RedEvidenceTests(IntegrationFixture):
             with self.subTest(companion=companion):
                 self.setUp()
                 r, root = self.worker(companion)
-                test = self.commit(root, "test_T3", "test", "Test")
+                test = self.commit(root, "test_T3", "test_T3", "Test")
                 self.commit(root, "T3.txt", "T3", "Implement")
                 with self.assertRaises(ValueError):
                     save_red(self.store, r, "T3", "host-T3", test, self.RED)
@@ -5088,7 +5107,7 @@ class RedEvidenceTests(IntegrationFixture):
     def test_red_survives_restart_and_transfer(self):
         from anchor_parallel import resume, save_red, stop, transfer
         r, root = self.worker(True)
-        test = self.commit(root, "test_T3", "test", "Test")
+        test = self.commit(root, "test_T3", "test_T3", "Test")
         save_red(self.store, r, "T3", "host-T3", test, self.RED)
         expected = dict(commit=test, fields=self.RED)
         moved = transfer(self.store, self.restart(), "T3", "next", inactive=True)
@@ -5105,7 +5124,7 @@ class RedEvidenceTests(IntegrationFixture):
         from anchor_parallel import collect, save_red
         r, root = self.worker(True)
         base = r["state"]["workers"]["T3"]["checkout"]["base"]
-        test = self.commit(root, "test_T3", "test", "Test")
+        test = self.commit(root, "test_T3", "test_T3", "Test")
         self.commit(root, "T3.txt", "T3", "Implement")
         for kind in ("build", "tests-only"):
             with self.assertRaises(ValueError):
@@ -5130,7 +5149,7 @@ class RedEvidenceTests(IntegrationFixture):
     def test_progress_message_carries_red_and_proof_fields(self):
         import anchor_parallel as a
         r, root = self.worker(True)
-        test = self.commit(root, "test_T3", "test", "Test")
+        test = self.commit(root, "test_T3", "test_T3", "Test")
         r = a.save_red(self.store, r, "T3", "host-T3", test, self.RED)
         self.commit(root, "T3.txt", "T3", "Implement")
         r = a.collect(self.store, r, "T3", "host-T3", self.result(root, "T3", test), approved=True)
@@ -5156,7 +5175,7 @@ class RedEvidenceTests(IntegrationFixture):
             with self.subTest(mode=mode):
                 self.setUp()
                 r, root = self.worker(True, mode=mode)
-                test = self.commit(root, "test_T3", "test", "Test")
+                test = self.commit(root, "test_T3", "test_T3", "Test")
                 saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
                 item = saved["state"]["workers"]["T3"]
                 self.assertNotIn("question", {k for k, v in item.items() if v})
@@ -5170,7 +5189,7 @@ class RedEvidenceTests(IntegrationFixture):
         for task in ("T3", "T8"):
             r = a.confirm_launch(self.store, self.stage(r, task), task, "host-" + task)
             root = Path(r["state"]["workers"][task]["checkout"]["code"])
-            test = self.commit(root, "test_" + task, "test",
+            test = self.commit(root, "test_" + task, "test_" + task,
                                f"Test\n\nRed 001 {task}: Criterion: AC1 | Test: test_{task} | Command: run tests"
                                " | Revision: working tree | Expected: missing | Observed: 1 failure")
             self.commit(root, task + ".txt", task,

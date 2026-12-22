@@ -797,9 +797,13 @@ def changed_inputs(repo, before, after):
         for parent in parents:
             paths = git(repo, "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
                         "--name-only", "-z", parent, commit, "--")
-            for path in paths.split(b"\0"):
-                if path:
-                    yield path.decode()
+            if paths and not paths.endswith(b"\0"):
+                raise ValueError("incomplete input path list")
+            for path in paths.split(b"\0")[:-1]:
+                name = path.decode("utf-8")
+                if not name or not name.isprintable():
+                    raise ValueError("unsupported input path")
+                yield name
 
 
 def review_context(evidence, revision, pin):

@@ -527,6 +527,8 @@ def check_changes(repo, reviewed, target, feature, additions, base=None):
                 "--name-only", "-z", reviewed, target, "--").split(b"\0")
     for raw in filter(None, paths):
         path = os.fsdecode(raw)
+        if not path.isprintable():
+            raise ValueError("unsupported changed path since review")
         if not feature or path not in (feature + "/tasks.md", "CLAUDE.md"):
             raise ValueError("changed since review: " + path)
         blobs = []

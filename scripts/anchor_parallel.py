@@ -256,6 +256,13 @@ def _git(root, *args):
         command = ["git", "-C", root, *args]
     else:
         command = protected_git(root, *args)
+    if "-z" in args and "--name-only" in args:
+        raw = subprocess.check_output(command)
+        names = raw.decode("utf-8")
+        if names and (not names.endswith("\0") or any(
+                not path or not path.isprintable() for path in names[:-1].split("\0"))):
+            raise ValueError("Unsupported or incomplete Git path")
+        return names
     return subprocess.check_output(command, text=True).strip()
 
 

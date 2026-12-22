@@ -27,7 +27,7 @@ adopted=docs/adopted-repo.md
 failures=0
 diagnostics=0
 fail() {
-  echo "FAIL $1"
+  printf 'FAIL %s\n' "$1"
   failures=$((failures + 1))
   if [ "${2-}" = diagnostic ]; then diagnostics=$((diagnostics + 1)); fi
 }
@@ -1807,8 +1807,46 @@ PY
 $revision $number $id"
     done
   }
+  # Parse Git's binary path list before passing text to shell readers.
+  # Only printable UTF-8 paths can be represented in the evidence report.
+  git_paths() {
+    python3 -I - "$code" "$@" <<'PY'
+import subprocess, sys
+try:
+    repo, *args = sys.argv[1:]
+    op, *options = args
+    flags = ["--no-renames", "--name-only", "-z"]
+    if op == "log":
+        options = [*options[:-1], *flags, options[-1]]
+    else:
+        options = [*flags, *options]
+    data = subprocess.check_output(["git", "-C", repo, op, *options, "--"])
+    if data:
+        if not data.endswith(b"\0"):
+            sys.exit(1)
+        names = data[:-1].decode("utf-8").split("\0")
+        if any(not name or not name.isprintable() for name in names):
+            sys.exit(1)
+        sys.stdout.buffer.write("\n".join(dict.fromkeys(names)).encode("utf-8"))
+except (OSError, UnicodeError, subprocess.CalledProcessError):
+    sys.exit(1)
+PY
+  }
+  display_paths() {
+    printf '%s\n' "$1" | python3 -I -c '
+import json, sys
+def display(name):
+    if any(c.isspace() or c in ",\"\\" for c in name):
+        return json.dumps(name, ensure_ascii=False)
+    return name
+print(sys.argv[1].join(display(line.rstrip("\n")) for line in sys.stdin))
+' "$2"
+  }
+  commit_paths() {
+    git_paths diff-tree --no-commit-id -r -m --root "$1"
+  }
   outside_tests() {
-    changes=$(git -C "$code" diff-tree --no-commit-id --no-renames --name-only -r -m --root "$1" --) || return 1
+    changes=$(commit_paths "$1") || return 1
     while IFS= read -r file; do
       [ -n "$file" ] && is_test_path "$file" "$1" || printf ' %s' "$file"
     done <<EOF
@@ -2010,7 +2048,7 @@ $full"
                 [ -n "$changed_commit" ] || continue
                 [ -n "$parents" ] || history_failure "the verification parents"
                 for parent in $parents; do
-                  delta=$(git diff --name-only --no-renames "$parent" "$changed_commit" --) ||
+                  delta=$(git_paths diff "$parent" "$changed_commit") ||
                     history_failure "the verified inputs"
                   while IFS= read -r file; do
                     [ -z "$file" ] || record_path "$file" "$changed_commit" ||
@@ -2070,7 +2108,7 @@ EOF
           fi
           case " $allowed " in *" $full "*) continue ;; esac
           short=$(git -C "$code" rev-parse --short "$full") || history_failure "commit $full"
-          files=$(git -C "$code" log -1 -m --first-parent --format= --name-only --no-renames "$full" --) ||
+          files=$(commit_paths "$full") ||
             history_failure "the changes at $short"
           if [ "$kind" = refactoring ]; then
             if [ "$code" = . ] && [ "$full" = "${terminal%% *}" ]; then
@@ -2094,7 +2132,7 @@ EOF
                 if is_test_path "$file" "$full"; then problem="has a commit that changes a test path: $short $file"; fi
                 if [ "$kind" = documentation ] && instruction_path "$file"; then
                   # The reviewer decides whether the change alters how Claude acts.
-                  echo "REVIEW $number $id: documentation commit $short changes an instruction file: $file"
+                  printf '%s\n' "REVIEW $number $id: documentation commit $short changes an instruction file: $file"
                 fi ;;
               tests-only | verification-only)
                 record_path "$file" "$full" || problem="claims a code commit: $short" ;;
@@ -2284,7 +2322,7 @@ PY
           part=${part##*.}
           found=no
           for h in $tested $listed; do
-            files=$(git -C "$code" diff-tree --no-commit-id --name-only -r --root "$h")
+            files=$(commit_paths "$h") || exit 1
             while IFS= read -r file; do
               [ -n "$file" ] || continue
               if git -C "$code" show "$h:$file" 2>/dev/null | grep -Fq -e "$name" -e "$part"; then
@@ -2295,7 +2333,7 @@ $files
 EOF
           done
           [ "$found" = yes ] || printf '%s\n' "$name"
-        done)
+        done) || history_failure "the test reference paths"
         if [ -n "$absent" ]; then
           refuse "$what names the test $(printf '%s' "$absent" | tr '\n' ' '), which is in no file of its test commit" \
             "A test reference that names no test proves nothing." \
@@ -2305,7 +2343,7 @@ EOF
         intervening=$(git -C "$code" rev-list "$tested..$implemented" --) || history_failure "the test history"
         for h in $intervening; do
           case " $listed " in *" $h "*) continue ;; esac
-          changed=$(git -C "$code" log -1 -m --first-parent --format= --name-only --no-renames "$h" --) ||
+          changed=$(commit_paths "$h") ||
             history_failure "the changes at $h"
           while IFS= read -r file; do
             [ -n "$file" ] || continue
@@ -2335,7 +2373,7 @@ EOF
   integrated=
   for c in $examined; do
     short=$(git -C "$code" rev-parse --short "$c") || history_failure "commit $c"
-    paths=$(git -C "$code" log -1 -m --first-parent --format= --name-only --no-renames "$c" --) ||
+    paths=$(git_paths log -1 -m --first-parent --format= "$c") ||
       history_failure "the changes at $short"
     parents=$(git -C "$code" rev-list --parents -n 1 "$c" --) || history_failure "the parents of $short"
     parents=${parents#* }
@@ -2368,7 +2406,8 @@ EOF
       case " $recovered_tasks " in
         *" ${owner% *}:${owner#* } "*) owner="$owner (recovered verification, not test-first)" ;;
       esac
-      echo "COVERED $short by $owner: $(printf '%s\n' "$paths" | tr '\n' ' ')"
+      shown=$(display_paths "$paths" " ") || history_failure "the paths at $short"
+      printf '%s\n' "COVERED $short by $owner: $shown"
       continue
     fi
     rest=$paths
@@ -2390,7 +2429,7 @@ EOF
       done) || history_failure "the instructions at $short"
     fi
     [ -n "$rest" ] || continue
-    listed=$(printf '%s\n' "$rest" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')
+    listed=$(display_paths "$rest" ", ") || history_failure "the uncovered paths at $short"
     working=no
     if printf '%s\n' "$stubs" | grep -Fxq "$c"; then working=yes; fi
     for r in $roots; do

@@ -3368,6 +3368,29 @@ for layout in standalone companion; do
      reworded "s/Decision: .*/Decision: accepted, the failing import was Repeated/" && both_bases verified "$rv_notice"'
 done
 
+section "Tests of a recovery"
+# The parts keep this name out of the copied test file.
+# shellcheck disable=SC2034
+absent_name=$(printf 'test_%s' never_written)
+for layout in standalone companion; do
+  run_case "$layout refuses an absent test in a recovered combined commit" pass \
+    'started $layout && if [ $layout = standalone ]; then combined && recovered; else team_combined; fi &&
+     saved=$(git log -1 --format=%B) && reworded "s/Test: test_count/Test: $absent_name/" &&
+     both_bases refused "$rv names the test $absent_name" && grep -Fxq "  Fact: Missing test" "$tmp/check.out" &&
+     git commit -q --amend -m "$saved" && both_bases verified "$rv_notice"'
+  run_case "$layout refuses an absent test beside a separate test commit" pass \
+    'started $layout && (cd "$code_repo" && plain_test && change count.py) &&
+     tested=$(git -C "$code_repo" rev-parse HEAD~1) && first_task "- Test commit: $tested" && first_task "- Done: yes" &&
+     recovered "" "$tested" "$(git -C "$code_repo" rev-parse HEAD)" && saved=$(git log -1 --format=%B) &&
+     both_bases verified "$rv_notice" && reworded "s/Test: test_count/Test: test_count; $absent_name/" &&
+     both_bases refused "$rv names the test $absent_name" && git commit -q --amend -m "$saved" && verified'
+  run_case "$layout accepts an older test and a walkthrough in a recovery" pass \
+    'started $layout && (cd "$code_repo" && plain_test && base_here && change count.py) && first_task "- Done: yes" &&
+     recovered "" "$(git -C "$code_repo" rev-parse HEAD~1)" "$(git -C "$code_repo" rev-parse HEAD)" &&
+     both_bases verified "$rv_notice" && reworded "s/Test: test_count/Test: walkthrough plan.md T1/" &&
+     both_bases verified "$rv_notice"'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

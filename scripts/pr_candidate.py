@@ -855,6 +855,12 @@ def required_checks(project, team):
     for key, entry in data["tasks"].items():
         if not isinstance(entry, dict):
             raise ValueError("restore the required check selection")
+        if "defect" in entry:
+            try:
+                primary = entry["primary"]
+                red_result(entry, entry["defect"], primary["revision"])
+            except (TypeError, ValueError, KeyError):
+                raise ValueError("repeat the defect check on the final test revision") from None
         if "red" in entry:
             red = entry["red"]
             red_result(entry, red, red.get("revision") if isinstance(red, dict) else None)

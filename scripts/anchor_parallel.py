@@ -646,6 +646,46 @@ def _evidence_fields(fields):
     return values
 
 
+def _task_fields(worker, proof):
+    original = (worker.get("red") or {}).get("fields")
+    if proof["kind"] != "tests-only":
+        return original or proof.get("evidence") or {}
+    # Keep the original test ID, but require a new demonstration after a fix.
+    fields = proof.get("evidence") if proof.get("fixes") else original or proof.get("evidence")
+    if (not fields or fields.get("Revision") != proof["revision"]
+            or any(not fields.get(k) for k in RED_FIELDS["tests-only"])
+            or original and any(original.get(k) != fields[k] for k in ("Test", "Command"))):
+        raise ValueError("Repeat the tests-only proof on the final correction")
+    return {k: fields[k] for k in RED_FIELDS["tests-only"]}
+
+
+def _test_references(root, names, proof):
+    revisions = [proof["test"], *(fix["commit"] if isinstance(fix, dict) else fix
+                                  for fix in proof.get("fixes", []))]
+    if proof["kind"] == "tests-only" and proof["revision"] != revisions[-1]:
+        raise ValueError("Verify the final test revision")
+    remaining = {name.strip() for name in names.split(";")}
+    if any(not name or name.endswith(":") or any(not part.strip() for part in re.split(r"::|\.", name))
+           for name in remaining):
+        raise ValueError("Invalid test reference")
+    files = set()
+    for rev in revisions:
+        paths = _git(root, "diff-tree", "--no-commit-id", "--name-only", "-z",
+                     "--no-renames", "-r", "-m", "--root", rev, "--")
+        files.update(paths.split("\0")[:-1])
+    for path in files:
+        entry = _git(root, "--literal-pathspecs", "ls-tree", revisions[-1], "--", path)
+        if not entry.startswith(("100644 blob ", "100755 blob ")):
+            continue
+        content = subprocess.check_output(protected_git(root, "cat-file", "blob", entry.split()[2])).decode(errors="replace")
+        for name in list(remaining):
+            leaf = re.split(r"::|\.", name)[-1]
+            if re.search(r"(?<!\w)" + re.escape(leaf) + r"(?!\w)", content):
+                remaining.remove(name)
+    if remaining:
+        raise ValueError("Missing test reference at the final correction")
+
+
 def _read_red(project, team, record, task, revision):
     from pr_candidate import required_checks
     key = record["binding"]["feature"].split("/")[1][:3] + " " + task
@@ -811,7 +851,7 @@ def collect(store, record, task, owner, proof, *, approved):
             raise ValueError("Save the Red fields of this test commit before collection")
     if proof["kind"] == "build":
         _prior_scope(store.project, code, record["binding"], revision)
-    _exception_outcome(proof["kind"], (worker.get("red") or {}).get("fields") or proof.get("evidence") or {})
+    _exception_outcome(proof["kind"], _task_fields(worker, proof))
     if proof["kind"] == "setup":
         _setup_evidence(store, record, task, proof)
     if required:
@@ -819,6 +859,7 @@ def collect(store, record, task, owner, proof, *, approved):
         _require_commands(record, task, proof["checks"], revision, fields)
         if proof["kind"] == "build":
             _expected_failure(store, record, task, proof["test"], fields)
+        _test_references(code, record["binding"]["required_checks"][task]["test"], proof)
         _primary(store.project, store.team, record, task, revision, proof["checks"])
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
@@ -1402,7 +1443,7 @@ def _progress_evidence(team, key, item, revision):
     public = dict(task=key, kind=proof["kind"], revision=tip, test=proof.get("test"),
                   decisions=[_progress_text(value) for value in decisions],
                   checks=_progress_checks(proof["checks"], tip, checkout["code"]))
-    evidence = item["red"]["fields"] if item.get("red") else proof.get("evidence")
+    evidence = _task_fields(item, proof)
     _exception_outcome(proof["kind"], evidence or {})
     if evidence:
         public["evidence"] = _evidence_fields(evidence)
@@ -1486,6 +1527,12 @@ def _verify_progress(store, record, candidate, notices):
                 failed = _expected_failure(store, record, key, proof["test"], proof.get("evidence"))
                 required[name] = dict(required[name], red=failed)
             primary = _primary(store.project, store.team, record, key, proof["revision"], proof["checks"])
+            if proof["kind"] == "tests-only":
+                from pr_candidate import required_checks
+                host = required_checks(store.project, store.team).get(name, {})
+                if not host.get("defect"):
+                    raise ValueError("Repeat the defect check at the final correction")
+                required[name] = dict(required[name], defect=host["defect"])
             merges = []
             for step in [*candidate["intermediate"], dict(revision=candidate["revision"],
                                                           checks=candidate["report"]["checks"])]:

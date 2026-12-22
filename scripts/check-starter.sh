@@ -1890,6 +1890,65 @@ print(sys.argv[1].join(display(line.rstrip("\n")) for line in sys.stdin))
 $changes
 EOF
   }
+  # Inspect only files touched by the test and its corrections. Always
+  # look up their contents at the last verified test revision.
+  missing_tests() {
+    python3 -I - "$code" "$@" <<'PY'
+import re, subprocess, sys
+repo, names, *commits = sys.argv[1:]
+def git(*args):
+    return subprocess.check_output(["git", "-C", repo, "--literal-pathspecs", *args])
+try:
+    selectors = [name.strip() for name in names.split(";")]
+    if any(not name or any(not part.strip() for part in re.split(r"::|\.", name))
+           or name.endswith(":") for name in selectors):
+        print("<invalid selector>")
+        sys.exit(0)
+    paths = set()
+    for commit in commits:
+        data = git("diff-tree", "--no-commit-id", "--name-only", "-z", "--no-renames", "-r", "-m", "--root", commit, "--")
+        paths.update(data.split(b"\0")[:-1])
+    remaining = dict.fromkeys(selectors)
+    for path in sorted(paths):
+        entry = git("ls-tree", "-z", commits[-1], "--", path)
+        if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+            continue
+        content = git("cat-file", "blob", entry.split()[2]).decode(errors="replace")
+        for name in list(remaining):
+            leaf = re.split(r"::|\.", name)[-1]
+            if re.search(r"(?<!\w)" + re.escape(leaf) + r"(?!\w)", content):
+                del remaining[name]
+    if remaining:
+        print(*remaining)
+except (ValueError, subprocess.CalledProcessError, OSError):
+    sys.exit(1)
+PY
+  }
+  tests_only_result() {
+    python3 -I - "$number $id" "$checked" "$(field "$line" Test)" "$(field "$line" Command)" \
+      "$(field "$line" Failure)" "$independent" "$code" "$base" <<'PY'
+import json, os, subprocess, sys
+key, rev, test, command, failure, protected, repo, base = sys.argv[1:]
+try:
+    selection = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key)
+    if selection is None:
+        sys.exit(protected == "yes" and subprocess.run(
+            ["git","-C",repo,"merge-base","--is-ancestor",rev,base]).returncode != 0)
+    if selection["test"] != test or selection["command"] != command:
+        sys.exit(1)
+    for name, status in (("primary", 0), ("defect", 1)):
+        item = selection[name]
+        if (item["test"] != test or item["command"] != command or item["revision"] != rev
+                or type(item["status"]) is not int or item["status"] != status
+                or type(item["count"]) is not int or item["count"] < 1):
+            sys.exit(1)
+    if (not item["expected"].strip() or item["failure"] != item["expected"]
+            or (failure != "fail" and int(failure.split()[0]) != item["count"])):
+        sys.exit(1)
+except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+    sys.exit(1)
+PY
+  }
   # Corrections have to be test changes between the test and the result.
   test_fixes() {
     previous=$1
@@ -2114,10 +2173,16 @@ EOF
               listed=$(test_fixes "$tested" HEAD) || problem="has an invalid test correction"
               allowed="$tested $listed"
               checked=$(resolve "$(field "$line" Revision)")
-              case " $allowed " in
-                *" $checked "*) [ -n "$checked" ] || problem="has no tested revision" ;;
-                *) problem="names an unrelated tested revision" ;;
-              esac
+              effective=$tested
+              for correction in $listed; do effective=$correction; done
+              if [ -z "$problem" ]; then
+                # shellcheck disable=SC2086 # validated full Git object IDs
+                absent=$(missing_tests "$(field "$line" Test)" "$tested" $listed) ||
+                  history_failure "the tests-only reference paths"
+                if [ "$checked" != "$effective" ] || [ -n "$absent" ] || ! tests_only_result; then
+                  problem="requires both results for every named test at the final correction"
+                fi
+              fi
             fi ;;
           refactoring)
             early=$(resolve "$(field "$line" Before)")
@@ -2353,26 +2418,8 @@ PY
             "A test that is committed with other changes does not show that it failed before the implementation." \
             "For unpublished work, split the commit with the developer's approval and show the failure again. For published work, keep the history and record a recovered verification." "$next"
         fi
-        # Each test name is in a file that the test commit or a test fix changed.
-        absent=$(printf '%s\n' "$test_name" | tr ';' '\n' | while IFS= read -r name; do
-          name=$(printf '%s\n' "$name" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-          [ -n "$name" ] || continue
-          part=${name##*::}
-          part=${part##*.}
-          found=no
-          for h in $tested $listed; do
-            files=$(commit_paths "$h") || exit 1
-            while IFS= read -r file; do
-              [ -n "$file" ] || continue
-              if git -C "$code" show "$h:$file" 2>/dev/null | grep -Fq -e "$name" -e "$part"; then
-                found=yes
-              fi
-            done <<EOF
-$files
-EOF
-          done
-          [ "$found" = yes ] || printf '%s\n' "$name"
-        done) || history_failure "the test reference paths"
+        # shellcheck disable=SC2086 # validated full Git object IDs
+        absent=$(missing_tests "$test_name" "$tested" $listed) || history_failure "the test reference paths"
         if [ -n "$absent" ]; then
           refuse "$what names the test $(printf '%s' "$absent" | tr '\n' ' '), which is in no file of its test commit" \
             "A test reference that names no test proves nothing." \

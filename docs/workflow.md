@@ -1058,6 +1058,14 @@ such as `Failure: 1 failure`. Keep the defect and reason in `Defect`.
 Documentation `Checks` must be `pass` or `none available`. Keep setup
 before and after observations and recovered verification distinct.
 
+Use complete test names. Separate multiple names with semicolons and
+keep every selector nonempty. Resolve names in the test files as they
+stand after the last approved correction. For tests-only work run the
+unchanged-code and disposable defect checks at that same revision.
+Supply `primary` for the pass and `defect` for the expected failure with
+the same fields as `red`. Keep the first test commit and every approved
+correction in order. The reviewer checks the relevance of the tests.
+
 ### Recovery
 A test that was committed together with its implementation, or an
 implementation without a Red line, is a process violation. A recorded

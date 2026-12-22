@@ -1761,7 +1761,15 @@ try:
             sys.exit(1)
         git("merge-base", "--is-ancestor", prior, tip, root=repo)
         if repo == ".":
-            git("merge-base", "--is-ancestor", approval, prior)
+            baseline = approval
+        else:
+            decision = setup["boundary"]
+            baseline = decision["code"]
+            if (decision["task"] != key or decision["workflow"] != approval
+                    or decision["command"] != command
+                    or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", baseline)):
+                sys.exit(1)
+        git("merge-base", "--is-ancestor", baseline, prior, root=repo)
 except (KeyError, TypeError, AttributeError, ValueError, subprocess.CalledProcessError):
     sys.exit(1)
 PY

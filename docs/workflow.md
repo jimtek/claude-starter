@@ -1018,7 +1018,9 @@ line. In a companion, the lines go in companion progress commits only.
     has a full `revision`, the same `command`, a positive `count`, a zero
     `status` for a successful demonstration and the matching `observation`.
     The initial demonstration must follow the approval. In a companion,
-    record the approved command before running it on the team checkout.
+    record the approved command and the current team revision before
+    running it. Confirm the first run used that revision or a descendant.
+    A later approval cannot validate a demonstration that already ran.
     Claim only the setup change that passed. Keep its proof, command
     and code revision in the same record. Replay that record exactly
     after interruption. Do not combine direct and batch claims.

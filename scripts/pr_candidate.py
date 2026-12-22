@@ -754,7 +754,7 @@ def primary_result(selection, result, revision):
     return result
 
 
-def setup_result(project, team, setup):
+def setup_result(project, team, key, setup):
     """Both observations belong to the same approved demonstration."""
     try:
         approval, command = setup["approval"], setup["command"]
@@ -771,7 +771,14 @@ def setup_result(project, team, setup):
             raise ValueError
         git(project, "merge-base", "--is-ancestor", approval, "HEAD")
         if project == team:
-            git(team, "merge-base", "--is-ancestor", approval, before["revision"])
+            baseline = approval
+        else:
+            decision = setup["boundary"]
+            baseline = decision["code"]
+            if (decision["task"] != key or decision["workflow"] != approval
+                    or decision["command"] != command or not re.fullmatch(HASH, baseline)):
+                raise ValueError
+        git(team, "merge-base", "--is-ancestor", baseline, before["revision"])
         git(team, "merge-base", "--is-ancestor", before["revision"], after["revision"])
     except (KeyError, TypeError, ValueError, subprocess.CalledProcessError):
         raise ValueError("restore the approved setup command and both successful demonstrations") from None
@@ -818,7 +825,7 @@ def required_checks(project, team):
         if "recovery" in entry:
             recovery_result(team, key, entry)
         if "setup" in entry:
-            setup_result(project, team, entry["setup"])
+            setup_result(project, team, key, entry["setup"])
         if "primary" in entry or "merges" in entry:
             merges = entry.get("merges", [])
             if not isinstance(merges, list):

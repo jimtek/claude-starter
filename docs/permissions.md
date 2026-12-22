@@ -111,6 +111,13 @@ revision from the submitted progress message. Parallel work uses the
 coordinator's approved pair before launch. Local checks without the host
 can check workflow records only. Protected checks require the binding.
 
+For companion setup, include `boundary` inside the private `setup` entry.
+At approval record the feature and task key as `task`, the approved command
+as `command`, the workflow approval commit as `workflow` and the team tip
+as `code`. Use full IDs from the registered roots. Compare team revisions
+only in the team repository. Preserve the decision across retries. Recheck
+it before integration, review and publication. Keep it out of team files.
+
 ## Companion history
 
 For older companion work the trusted host supplies `ANCHOR_WORKFLOW_BASE`

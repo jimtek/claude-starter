@@ -3363,6 +3363,15 @@ for layout in standalone companion; do
   run_case "$layout reads the kind beside a text that names another kind" pass \
     'layout_project && exception documentation && reworded "s/Old: [^|]*|/Old: setup steps are absent |/" &&
      text_notice "Old, Correction, Verified, Diff"'
+  for kind in verification-only refactoring; do
+    run_case "$layout delivers a documentation task whose text names $kind" pass \
+      'layout_project && exception documentation && reworded "s/Old: [^|]*|/Old: $kind steps are absent |/" &&
+       both_bases verified && for how in squash merge; do
+         tip=$(git -C "$code_repo" rev-parse HEAD) trunk=$(git -C "$code_repo" rev-parse refs/remotes/origin/main) here=$(git rev-parse HEAD) &&
+         deliver $how && next_branch && both_bases noticed && git -C "$code_repo" update-ref refs/remotes/origin/main "$trunk" &&
+         git -C "$code_repo" reset -q --hard "$tip" && git reset -q --hard "$here" || exit 1
+       done'
+  done
   run_case "$layout keeps a record that ends with the word Repeated" pass \
     'started $layout && if [ $layout = standalone ]; then combined && recovered; else team_combined; fi &&
      reworded "s/Decision: .*/Decision: accepted, the failing import was Repeated/" && both_bases verified "$rv_notice"'

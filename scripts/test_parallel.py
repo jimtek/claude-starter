@@ -4660,6 +4660,26 @@ class MergeProgressTests(WorkflowFixture):
         self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
         self.assertEqual(a.choose(record, automatic=True, approved=set(ids))["selected"], ids)
 
+    def test_merge_preserves_instruction_notices(self):
+        import anchor_parallel as a
+        record, ids = self.prepare(True, "auto", 2)
+
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        revision = git(self.repo, "rev-parse", "--short", self.binding["project_commit"])
+        notice = f"REVIEW {revision}: loaded instructions: CLAUDE.md"
+        pending = a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertIn(notice, pending["state"]["pending"].get("notices", []))
+        self.assertEqual(self.restart(), pending)
+        pending = a.reconcile(self.store, pending, self.team, continuing=True)["record"]
+        a.save_progress(self.store, pending, self.repo, self.team)
+        self.assertNotIn(notice, git(self.team, "log", "--format=%B"))
+
     def test_progress_cannot_add_instructions(self):
         from anchor_parallel import _progress_files
         original = ("## T3: Item\n- Done: no\n", "# Plan\n",

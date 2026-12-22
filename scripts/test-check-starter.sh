@@ -2240,6 +2240,32 @@ run_case "a verification record cannot change instructions" pass \
    proof "$(ver_proof)" && refused "$ep verification-only claims a code commit" &&
    git reset -q --hard HEAD~1 && proof "$(ver_proof)" && verified'
 
+section "Companion instruction history"
+root_notice() { printf 'REVIEW %s: loaded instructions: CLAUDE.md' "$1"; }
+run_case "a companion rule stays visible after a revert" pass \
+  'team_setup && team_tip=$(git -C ../team rev-parse HEAD) &&
+   edit CLAUDE.md "s/^## Direction$/## Directions/" && commit_all "Change rule" && changed=$(short) &&
+   git revert --no-edit HEAD && restored=$(short) &&
+   verified "$(root_notice "$changed")" "$(root_notice "$restored")" &&
+   edit CLAUDE.md "s/^- Task: .*/- Task: T1/
+s|^- Next: .*|- Next: /anchor build T1|
+s|^- Spec: .*|- Spec: specs/999-fixture|" && commit_all "Select work" &&
+   verified && ! grep -Fq "$(root_notice "$(short)")" "$tmp/check.out" &&
+   [ "$(git -C ../team rev-parse HEAD)" = "$team_tip" ]'
+for layout in standalone companion; do
+  run_case "$layout instructions remain visible with progress and documentation" pass \
+    'if [ "$layout" = companion ]; then team_setup; else project; fi &&
+     kind_feature AC1 && edit CLAUDE.md "s/^- Task: .*/- Task: T1/
+s/^## Direction$/## Direction with private rule/" && proof "$doc_proof" &&
+     verified "$(root_notice "$(short)")" && ! grep -Fq "private rule" "$tmp/check.out" &&
+     portable_result 0 "$(root_notice "$(short)")"'
+done
+run_case "companion merge checks instructions against the second parent" pass \
+  'team_setup && git checkout -qb other && echo "private rule" >> CLAUDE.md &&
+   commit_all "Change rule" && git checkout -q - &&
+   git merge -q --no-ff -s ours -m "Keep first parent" other &&
+   verified "$(root_notice "$(short)")" && ! grep -Fq "private rule" "$tmp/check.out"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

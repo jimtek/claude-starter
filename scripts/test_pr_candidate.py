@@ -844,6 +844,45 @@ class CandidateTests(unittest.TestCase):
         self.change_next("/anchor review", "/anchor pr " + FEATURE)
         self.verify(True)
 
+    def test_companion_instruction_edit_is_not_progress(self):
+        import os
+        import pr_candidate as verifier
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ok")
+        base = commit(team)
+        git(team, "update-ref", "refs/anchor/base", base)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        path = self.repo / "CLAUDE.md"
+        original = path.read_text() + "@docs/adopted-repo.md\n- Test paths: tests/**\n## Rules\nCheck work\n"
+        path.write_text(original)
+        for name in ("spec.md", "plan.md", "tasks.md"):
+            (self.feature / name).write_text("Status: draft\n")
+        workflow = commit(self.repo)
+        progress = original.replace("/anchor review", "/anchor pr")
+        path.write_text(progress)
+        pointer = commit(self.repo)
+        verifier.check_delta(self.repo, workflow, FEATURE, [])
+        path.write_text(progress.replace("Check work", "Private instruction"))
+        edit = commit(self.repo)
+        path.write_text(progress)
+        restored = commit(self.repo)
+        with self.assertRaisesRegex(ValueError, "instructions changed"):
+            verifier.check_delta(self.repo, workflow, FEATURE, [])
+        history = [dict(workflow=workflow, code=base, paths=["tests/**"])]
+        output = subprocess.check_output([SCRIPT.with_name("check-starter.sh"), "--protected-evidence",
+                                          base, "../team"], cwd=self.repo, text=True,
+                                         env=dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)))
+        def notice(revision):
+            return f"REVIEW {git(self.repo, 'rev-parse', '--short', revision)}: loaded instructions: CLAUDE.md"
+        self.assertIn(notice(edit), output)
+        self.assertIn(notice(restored), output)
+        self.assertNotIn(notice(pointer), output)
+        self.assertNotIn("Private instruction", output)
+
     def test_only_progress_fields_are_exempt(self):
         path = self.repo / "CLAUDE.md"
         text = path.read_text()

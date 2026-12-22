@@ -3391,6 +3391,66 @@ for layout in standalone companion; do
      both_bases verified "$rv_notice"'
 done
 
+section "Unreadable records"
+# four_faults FIELD WRONG: the last record is misspelled, repeated, incomplete and
+# wrong in turn. A new commit corrects each one, so all four stay in the history.
+four_faults() {
+  for fault in "s/ | $1: / | $1x: /" "s/\$/ | $1: again/" "s/ | $1: [^|]*|/ |/; s/ | $1: [^|]*\$//" "$2"; do
+    if ! { reworded_record "$fault" && corrected "$line" && both_bases verified "$3"; }; then echo "fault: $fault"; return 1; fi
+  done
+}
+# reworded_record SED: SED changes only the record line. The check refuses it.
+reworded_record() {
+  line=$(git log -1 --format=%B | grep -E "^(Green|Proof) ") && broken=$(printf '%s\n' "$line" | sed "$1") &&
+    [ "$broken" != "$line" ] && git commit -q --amend -m "Record the result
+
+$broken" && check_copy 1 "  Fact: "
+}
+layout=companion
+for kind in setup documentation tests-only verification-only refactoring; do
+  # shellcheck disable=SC2034
+  case $kind in
+    setup) part=Before other="s/Result: pass/Result: fail/" ;;
+    documentation) part=Verified other="s/Checks: none available/Checks: failed/" ;;
+    tests-only) part=Defect other="s/Unchanged: pass/Unchanged: failed/" ;;
+    verification-only) part=Command other="s/Result: pass/Result: fail/" ;;
+    refactoring) part=Covered other="s/Result: pass/Result: fail/" ;;
+  esac
+  run_case "a companion corrects each fault of a $kind record" pass \
+    'layout=companion && layout_project && exception $kind && four_faults "$part" "$other" "Workflow evidence" && after_each_delivery'
+done
+run_case "a companion corrects each fault of a Green record" pass \
+  'layout=companion && finished companion && four_faults Result "s/Result: pass/Result: fail/" "by 999 T1: " && after_each_delivery'
+run_case "a recovery replaces a misspelled Red record in a companion" pass \
+  'layout=companion && finished companion && git reset -q --hard HEAD~1 && reworded "s/ | Observed: / | Observe: /" &&
+   check_copy 1 "  Fact: " && first_task "- Done: yes" &&
+   recovered "" "$(git -C ../team rev-parse HEAD~1)" "$(git -C ../team rev-parse HEAD)" && both_bases verified "$rv_notice"'
+for layout in standalone companion; do
+  run_case "$layout corrects a missing and a wrong setup command" pass \
+    'layout_project && exception setup && claim= && for fault in "s/ | Check: [^|]*|/ |/" "s/ | Check: [^|]*|/ | Check: other |/"; do
+       whole=$(git log -1 --format=%B | grep "^Proof") && wrong "$fault" &&
+       if [ $layout = standalone ] && [ -z "$claim" ]; then claim=" | Commits: $published" whole="$whole$claim"; fi &&
+       corrected "$whole" && both_bases verified "by 999 T1: " || exit 1
+     done && after_each_delivery'
+  run_case "$layout recovery covers an approved stub" pass \
+    'started $layout && (cd "$code_repo" && echo "raise NotImplementedError" > stub.py && commit_all "Add a stub") &&
+     kept_red=$red_line && red_line="$red_line | Stub: $(git -C "$code_repo" rev-parse HEAD)
+Approval: user" && if [ $layout = standalone ]; then red && green; else team_red && team_green; fi && red_line=$kept_red &&
+     recovered "" "$(git -C "$code_repo" rev-parse HEAD~1)" "$(git -C "$code_repo" rev-parse HEAD)" &&
+     both_bases verified "$rv_notice" "COVERED $(short "$code_repo" HEAD~$( [ $layout = standalone ] && echo 3 || echo 2 )) by 999 T1"'
+  run_case "$layout refuses an unreadable newest record" "workflow evidence: cannot read the records" \
+    'finished $layout && line=$(git log -1 --format=%B | grep "^Green") &&
+     corrected "$(printf "%s\n" "$line" | sed "s/Result:/Results:/")" && both_bases refused "workflow evidence: cannot read the records"'
+done
+run_case "a published unreadable record needs a new branch in a standalone project" pass \
+  'finished standalone && layout=standalone && whole=$(git log -1 --format=%B) && wrong "s/ | Result: / | Results: /" &&
+   corrected "$line" && refused "workflow evidence: cannot read the records" &&
+   git checkout -q -b again "$published^" && git cherry-pick "$published" && git commit -q --amend -m "$whole" &&
+   both_bases verified "by 999 T1: " && after_each_delivery'
+run_case "an amend corrects an unreadable record before the push" pass \
+  'finished standalone && whole=$(git log -1 --format=%B) && wrong "s/ | Result: / | Results: /" &&
+   git commit -q --amend -m "$whole" && both_bases verified "by 999 T1: "'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

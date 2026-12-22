@@ -1048,7 +1048,9 @@ line. In a companion, the lines go in companion progress commits only.
   - refactoring: Tests, Command, Before, After, Result, Covered
 
 For verification-only proof, `Result` must be `pass` on the unchanged
-revision. Check each intervening change, including merges and reversions.
+revision. A batch claims no commits for this kind. Repeat its command on
+the combined revision. That run completes the task. Check each
+intervening change, including merges and reversions.
 In a companion record `Completion` with the full team revision at the save.
 Recheck that it matches the tested revision on every attempt. For protected
 checks the host supplies `verification` in its private task selection.

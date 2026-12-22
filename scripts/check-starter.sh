@@ -1007,6 +1007,15 @@ def batch(holder, data):
         git("merge-base", "--is-ancestor", tip, integrated)
         passing(proof["checks"], tip)
         fields = proof.get("evidence", {})
+        kind = text(proof["kind"])
+        if kind in ("verification", "verification-only"):
+            # The helper records its own name for this kind. The combined run is the completion proof.
+            kind = "verification-only"
+            require(not item["commits"] and fields.get("Revision") == tip)
+            require(fields.get("Completion", integrated) == integrated)
+            require(fields.get("Command") in {c["command"] for c in proof["checks"]}
+                    & {c["command"] for c in data["checks"]})
+            fields = dict(fields, Revision=integrated, Completion=integrated)
         require(not fields.keys() & {"Batch", "Commits", "Implementation", "Earlier", "Later", "Stub"})
         require(all(re.fullmatch("[A-Z][A-Za-z]*", key) for key in fields))
         joined = " | ".join(key + ": " + text(value) for key, value in fields.items())
@@ -1020,7 +1029,6 @@ def batch(holder, data):
             require(tip not in workers)
             workers[tip] = {c["command"] for c in proof["checks"]}
         tag = sys.argv[1] + " " + task + ":"
-        kind = text(proof["kind"])
         if kind in ("build", "tests-only"):
             commands = {c["command"] for c in proof["checks"]}
             selection = plan.get(sys.argv[1]+" "+task)
@@ -1057,7 +1065,7 @@ def batch(holder, data):
         if kind == "setup":
             require(commits == [tip] and fields.get("Check") in {c["command"] for c in proof["checks"]})
             print(holder, "SetupTip", tag, tip)
-        if kind in ("tests-only", "verification-only"):
+        if kind == "tests-only":
             require(fields.get("Revision") == tip)
         if kind != "build":
             print(holder, "Proof", tag, kind, "|", joined, "| Commits:", *commits)

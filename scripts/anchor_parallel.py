@@ -1511,7 +1511,18 @@ def _verify_progress(store, record, candidate, notices):
     feature = record["binding"]["feature"]
     required = {feature.split("/")[1][:3] + " " + key: value
                 for key, value in record["binding"].get("required_checks", {}).items()}
+    combined = _progress_checks(candidate["report"]["checks"], candidate["revision"], team)
+    completed = {}
     for key in candidate["selected"]:
+        if evidence[key]["proof"]["kind"] == "verification":
+            proof = evidence[key]["proof"]
+            fields = proof.get("evidence", {})
+            runs = [c for c in combined if c["command"] == fields.get("Command")]
+            if not runs or fields.get("Revision") != proof["revision"]:
+                raise ValueError(f"Repeat the {key} verification command on the combined revision, then integrate again")
+            if project != team:
+                name = feature.split("/")[1][:3] + " " + key
+                completed[name] = dict(runs[0], task=name, code=candidate["revision"])
         if evidence[key]["proof"]["kind"] == "setup":
             name = feature.split("/")[1][:3] + " " + key
             required[name] = dict(setup=_setup_evidence(store, record, key, evidence[key]["proof"]))
@@ -1560,6 +1571,9 @@ def _verify_progress(store, record, candidate, notices):
         _git(workflow, "add", "--", *paths)
         subprocess.run(protected_git(workflow, "-c", "user.name=Anchor", "-c", "user.email=checks@example.invalid",
                                      "commit", "--allow-empty", "-q", "-F", "-"), input=message.encode(), check=True)
+        holder = _git(workflow, "rev-parse", "HEAD")
+        for name, run in completed.items():
+            required[name] = dict(required.get(name, {}), verification=dict(run, workflow=holder))
         subprocess.run(protected_git(code, "update-ref", "refs/anchor/base", base), check=True)
         validator = Path(__file__).with_name("check-starter.sh").read_text()
         verifier.require_checker_protocol(validator)

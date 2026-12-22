@@ -2347,11 +2347,12 @@ done
 
 section "Setup result proof"
 for after in "failed with details" "skipped for now" "unknown" "pass and fail"; do
-  run_case "setup refuses $after" pass \
+  run_case "setup reads the result field beside $after" pass \
     'project && kind_feature "" && echo check > scripts/check-format.sh &&
      proof "setup | Check: scripts/check-format.sh | Before: accepts bad code | After: $after" &&
      refused "$ep setup" && ! grep -q "^COVERED" "$tmp/check.out" &&
-     reproof "$(echo "$setup_proof" | sed "s/rejects bad code/$after/")" &&
+     reproof "$(echo "$setup_proof" | sed "s/rejects bad code/$after/")" && verified &&
+     reproof "$(echo "$setup_proof" | sed "s/rejects bad code/$after/; s/Result: pass/Result: fail/")" &&
      refused "$ep setup" && reproof "$setup_proof" && verified'
 done
 run_case "setup cannot substitute the command after approval" pass \
@@ -2368,7 +2369,11 @@ for failure in "pass" "0 failures" "skipped" "syntax error"; do
      refused "$rv" && ! grep -q "^COVERED" "$tmp/check.out" &&
      git commit -q --amend -m "$good" && verified "$rv_notice"'
 done
-for decision in "declined, shared" "pending" "accepted" "accepted, declined" "I think this is fine"; do
+run_case "recovery accepts any reason after accepted, declined" pass \
+  'project && planned_feature && combined && recovered &&
+   git commit -q --amend -m "$(git log -1 --format=%B | sed "s/Decision: .*/Decision: accepted, declined/")" &&
+   verified "$rv_notice"'
+for decision in "declined, shared" "pending" "accepted" "I think this is fine"; do
   run_case "recovery requires an affirmative decision instead of $decision" pass \
     'project && planned_feature && combined && recovered && good=$(git log -1 --format=%B) &&
      git commit -q --amend -m "$(echo "$good" | sed "s/Decision: .*/Decision: $decision/")" &&

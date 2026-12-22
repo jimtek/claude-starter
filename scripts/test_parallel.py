@@ -4803,6 +4803,35 @@ class RedEvidenceTests(IntegrationFixture):
                     sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
                     checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
 
+    def test_setup_retry_keeps_the_verified_commit(self):
+        import os
+        import anchor_parallel as a
+        from unittest.mock import patch
+        tasks = self.repo / self.feature / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("## T3: Work", "## T3: Work\n- Tests: format"))
+        git(self.repo, "commit", "-qam", "Approve format\n\nApproval: user")
+        approved = git(self.repo, "rev-parse", "HEAD")
+        self.binding.update(project_commit=approved, code_commit=approved)
+        record, root = self.worker(False)
+        first = self.commit(root, "format", "check", "Setup")
+        second = self.commit(root, "other", "change", "Other")
+        def collect(tip):
+            fields = dict(Check="format", Before="accepts bad input", After="rejects bad input", Result="pass")
+            proof = self.result(root, "T3", None, "setup", evidence=fields)
+            proof["checks"][0]["command"] = "format"
+            prior = dict(command="format", revision=approved, status=0, count=1, observation=fields["Before"])
+            final = dict(prior, revision=tip, observation=fields["After"])
+            setup = dict(approval=approved, command="format", before=prior, after=final)
+            data = dict(roots=[str(self.repo)]*2, tasks={"001 T3":dict(setup=setup)})
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                return a.collect(self.store, self.restart(), "T3", "host-T3", proof, approved=True)
+        with self.assertRaisesRegex(ValueError, "setup"):
+            collect(second)
+        self.assertEqual(self.restart(), record)
+        git(root, "reset", "--hard", first)
+        ready = collect(first)
+        self.assertEqual(ready["state"]["workers"]["T3"]["commits"], [first])
+
     def test_failed_setup_cannot_advance(self):
         import anchor_parallel as a
         import os

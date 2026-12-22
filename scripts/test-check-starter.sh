@@ -2382,6 +2382,36 @@ PYTHON
    scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
    grep -F "$rv_notice" "$tmp/check.out" && grep -Fx "Workflow evidence verified" "$tmp/check.out"'
 
+section "Setup record identity"
+setup_batch() {
+  python3 - "$1" <<'PYTHON'
+import json,sys
+tip = sys.argv[1]
+check = dict(command="scripts/check-format.sh", status=0, count=1, revision=tip)
+fields = dict(Check=check["command"], Before="accepts bad code", After="rejects bad code", Result="pass")
+proof = dict(revision=tip, kind="setup", task="T1", checks=[check], evidence=fields)
+print("Record integrated task progress\n\n" + json.dumps(dict(
+    revision=tip, checks=[check], tasks={"T1":dict(commits=[tip], proof=proof)})))
+PYTHON
+}
+for order in direct-first batch-first; do
+  run_case "mixed setup sources cannot transfer credit $order" pass \
+    'team_setup && kind_feature "" && original=$(git rev-parse HEAD) &&
+     (cd ../team && change format.sh && base_here && change extra.py) &&
+     tip=$(git -C ../team rev-parse HEAD^) && other=$(git -C ../team rev-parse HEAD) &&
+     first_task "- Done: yes" && batch=$(setup_batch "$tip") &&
+     direct="Record setup
+
+Proof 999 T1: $setup_proof | Commits: $other" &&
+     if [ "$order" = direct-first ]; then first=$direct second=$batch; else first=$batch second=$direct; fi &&
+     commit_all "$first" && echo note >> "$ft" && commit_all "$second" &&
+     refused "setup record:" && ! grep -q "^COVERED" "$tmp/check.out" &&
+     git reset -q --hard "$original" && first_task "- Done: yes" && commit_all "$batch" &&
+     uncovered "$(short ../team)" extra.py &&
+     git -C ../team reset -q --hard "$tip" && verified &&
+     echo retry >> "$ft" && commit_all "$batch" && verified'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

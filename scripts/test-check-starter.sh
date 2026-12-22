@@ -2612,7 +2612,11 @@ for layout in standalone companion; do
          *) ref="plan.md T1" ;;
        esac &&
        walkthrough_pair "$ref" "$after" "$fault" &&
-       refused "$tf has incomplete walkthrough evidence" && ! grep -q "^COVERED" "$tmp/check.out" || exit 1
+       if [ "$fault" = changed ]; then
+         verified "REVIEW 999 T1: the walkthrough steps changed after their approval."
+       else
+         refused "$tf has incomplete walkthrough evidence" && ! grep -q "^COVERED" "$tmp/check.out"
+       fi || exit 1
      done &&
      git reset -q --hard "$base" &&
      if [ "$layout" = companion ]; then git -C ../team reset -q --hard HEAD~1; fi &&

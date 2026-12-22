@@ -774,8 +774,7 @@ def _prior_scope(project, code, binding, revision):
     try:
         approval = _git(project, "log", "-1", "--format=%H", "--grep=^Approval: user$", workflow, "--", path)
         if (not approval or baseline == revision
-                or _git(project, "rev-parse", approval + ":" + path) != _git(project, "rev-parse", workflow + ":" + path)
-                or _git(project, "rev-parse", workflow + ":" + path) != _git(project, "rev-parse", "HEAD:" + path)):
+                or _git(project, "rev-parse", approval + ":" + path) != _git(project, "rev-parse", workflow + ":" + path)):
             raise ValueError
         _git(code, "merge-base", "--is-ancestor", baseline, revision)
     except (ValueError, subprocess.CalledProcessError):

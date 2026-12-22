@@ -1416,6 +1416,7 @@ else
   roots=
   stubs=
   recovered_tasks=
+  progress=
   integrations=
   older_tasks=0
   resolve() {
@@ -1648,6 +1649,31 @@ $stub_paths
 EOF
     echo "REVIEW stub $stub: inspect the code repository with git show --no-ext-diff --no-textconv $stub"
   }
+  # Print each changed criterion as AC1:open or AC1:none. Compare the text and
+  # the examples of one criterion, without white space. A row of SCOPES holds
+  # the task, its state, its criteria and the revision of its approved scope.
+  changed_criteria() {
+    python3 -I - "$workflow_head" "$1" "$2" <<'PY'
+import re, subprocess, sys
+head, path, scopes = sys.argv[1:]
+def criteria(rev):
+    if not subprocess.check_output(["git", "ls-tree", rev, "--", path]):
+        return {}
+    text = subprocess.check_output(["git", "show", rev + ":" + path]).decode()
+    return {block.split(":")[0][2:]: block.split()
+            for block in re.findall(r"(?ms)^- AC\d+:.*?(?=^- AC\d+:|^#|\Z)", text)}
+now, seen, states = criteria(head), {}, {}
+for task, state, listed, rev in map(str.split, scopes.strip().splitlines()):
+    if state != "open" and rev not in seen:
+        seen[rev] = criteria(rev)
+    for item in set(listed.split(",")) & set(now):
+        result = "open" if state == "open" else "met" if seen[rev].get(item) == now[item] else "old"
+        states.setdefault(item, set()).add(result)
+for item, found in sorted(states.items(), key=lambda pair: int(pair[0][2:])):
+    if "old" in found and "met" not in found:
+        print(item + (":open" if "open" in found else ":none"))
+PY
+  }
   # A companion records approval and implementation in different histories.
   # Compare each revision only within its own repository.
   prior_scope() {
@@ -1656,32 +1682,45 @@ EOF
     [ "$code" != . ] || scope_holder=$scope_tip
     scope_spec=$dir/spec.md
     scope_prior=$(git rev-parse --verify "$scope_holder^") || return 1
-    git diff --quiet "$scope_prior" "$workflow_head" -- "$scope_spec" || return 1
     if [ -n "$before" ] && git merge-base --is-ancestor "$before" "$scope_prior" &&
-      git diff --quiet "$before" "$workflow_head" -- "$scope_spec"; then
+      document_at "$before" "$scope_spec" | grep -q "$approved_status" &&
+      git diff --quiet "$before" "$scope_prior" -- "$scope_spec"; then
       scope_at=$before
     else
       scope_at=$(git log -1 --format=%H --grep='^Approval: user$' "$scope_prior" -- "$scope_spec") || return 1
-      [ -n "$scope_at" ] && git diff --quiet "$scope_at" "$workflow_head" -- "$scope_spec" || return 1
+      [ -n "$scope_at" ] && git diff --quiet "$scope_at" "$scope_prior" -- "$scope_spec" || return 1
     fi
-    [ "$code" != . ] || return 0
-    python3 -I - "$number $id" "$scope_at" "$scope_tip" "$code" "$base" "$independent" <<'PY'
+    if [ "$code" != . ]; then scope_at=$(host_scope) || return 1; fi
+    scopes="$scopes
+$id done $criteria $scope_at"
+  }
+  # The host can name the approval at launch. A later one leaves it in force.
+  host_scope() {
+    python3 -I - "$number $id" "$scope_at" "$scope_tip" "$code" "$base" "$independent" "$scope_prior" "$scope_spec" <<'PY'
 import json, os, re, subprocess, sys
-key, approval, tip, repo, base, protected = sys.argv[1:]
-def ancestor(first, last):
-    result = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", first, last])
+key, approval, tip, repo, base, protected, prior, spec = sys.argv[1:]
+def ancestor(first, last, root=repo):
+    result = subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", first, last])
     if result.returncode not in (0, 1):
         sys.exit(1)
     return result.returncode == 0
 try:
     scope = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key, {}).get("scope")
     if scope is None:
-        sys.exit(protected == "yes" and not ancestor(tip, base))
-    code = scope["code"]
-    if (scope["workflow"] != approval or scope["implementation"] != tip or code == tip
-            or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", code) or not ancestor(code, tip)):
-        sys.exit(1)
-except (KeyError, TypeError, ValueError, AttributeError):
+        if protected == "yes" and not ancestor(tip, base):
+            sys.exit(1)
+    else:
+        code, named = scope["code"], scope["workflow"]
+        if (scope["implementation"] != tip or code == tip
+                or not all(re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", h) for h in (code, named))
+                or not ancestor(code, tip)):
+            sys.exit(1)
+        if named != approval and (not ancestor(named, prior, ".") or subprocess.check_output(
+                ["git", "log", "-1", "--format=%H", "--grep=^Approval: user$", named, "--", spec], text=True).strip() != named):
+            sys.exit(1)
+        approval = named
+    print(approval)
+except (KeyError, TypeError, ValueError, AttributeError, subprocess.CalledProcessError):
     sys.exit(1)
 PY
   }
@@ -2053,11 +2092,18 @@ $(printf '%s\n' "$records" | awk -v n="$number" '$2 == "Integration" {print n, s
       old_text=$(document_at "$before" "$dir/tasks.md") || history_failure "the earlier tasks of $dir"
       old_tasks=$(printf '%s\n' "$old_text" | awk "$task_states" | awk '$2 == "done" { print $1 }')
     fi
+    scopes=
     while read -r id state criteria test_commit fixes; do
       [ -n "$id" ] || continue
+      if [ "$state" != "done" ]; then
+        scopes="$scopes
+$id open $criteria -"
+      fi
       # Historical tasks need no proof and confer no rights on new work.
       if printf '%s\n' "$old_tasks" | grep -Fxq "$id"; then
         older_tasks=$((older_tasks + 1))
+        [ "$state" != "done" ] || scopes="$scopes
+$id done $criteria $before"
         continue
       fi
       mine=$(printf '%s\n' "$records" | awk -v feature="$number" -v task="$id:" '$3 == feature && $4 == task')
@@ -2103,6 +2149,9 @@ $full"
       fi
       terminal=$(record '^(Green|Proof|Recovered)$')
       line=${terminal#* }
+      # An exception can record its proof together with the approval.
+      [ "${line%% *}" != Proof ] || scopes="$scopes
+$id done $criteria ${terminal%% *}"
       # A recovered verification is proof made after a process violation. It
       # passes only when it is complete, and it is never test-first evidence.
       if [ "${line%% *}" = Recovered ]; then
@@ -2501,6 +2550,18 @@ EOF
     done <<EOF
 $tasks
 EOF
+    changed=$(changed_criteria "$dir/spec.md" "$scopes") || history_failure "the criteria of $dir"
+    for item in $changed; do
+      if [ "${item#*:}" = open ] && [ "$protected" = no ]; then
+        progress="$progress
+  $number ${item%:*}: changed after its task was finished, not verified"
+      else
+        refuse "changed criterion: $dir ${item%:*} has no finished task for its current text" \
+          "The finished tasks were built for an earlier text of this criterion." \
+          "Finish a task for the changed criterion. If the code already meets it, use a verification-only task." \
+          "Run /anchor plan-feature $dir, then run scripts/check-starter.sh again."
+      fi
+    done
   done <<EOF
 $eligible
 EOF
@@ -2508,7 +2569,6 @@ EOF
   if [ "$older_tasks" -gt 0 ]; then
     echo "NOTICE older tasks: $older_tasks task(s) were done before this check. Their test-first evidence was not checked."
   fi
-  progress=
   integrated=
   for c in $examined; do
     short=$(git -C "$code" rev-parse --short "$c") || history_failure "commit $c"

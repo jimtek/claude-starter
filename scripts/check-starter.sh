@@ -1789,10 +1789,10 @@ $id done $criteria $1"; }
     # A verification names no commit. Only its recorded pair shows that it ended.
     merged=yes
     case $line in
-      "Proof "*": verification-only "*)
+      "Proof $number $id: verification-only "*)
         claims=$(field "$line" Revision)
         if [ -z "$(field "$line" Completion)" ] || [ "$(resolve "$claims")" = "$base" ]; then merged=no; fi ;;
-      "Proof "*": refactoring "*) claims="$claims $(field "$line" After)" ;;
+      "Proof $number $id: refactoring "*) claims="$claims $(field "$line" After)" ;;
     esac
     found=no
     if [ "${line%% *}" = Delivered ]; then claims='' found=yes; fi

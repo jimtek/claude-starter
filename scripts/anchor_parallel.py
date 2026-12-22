@@ -711,7 +711,37 @@ def _prior_scope(project, code, binding, revision):
     return dict(workflow=approval, code=baseline, implementation=revision)
 
 
+def _setup_evidence(store, record, task, proof):
+    from pr_candidate import required_checks
+    feature = record["binding"]["feature"]
+    key = feature.split("/")[1][:3] + " " + task
+    setup = required_checks(store.project, store.team).get(key, {}).get("setup")
+    fields = proof.get("evidence", {})
+    if (not setup or setup["command"] != fields.get("Check")
+            or setup["command"] not in {c["command"] for c in proof["checks"]}
+            or setup["before"]["observation"] != fields.get("Before")
+            or setup["after"]["observation"] != fields.get("After")
+            or setup["after"]["revision"] != proof["revision"]):
+        raise ValueError("repeat the approved setup demonstration")
+    path = feature + "/tasks.md"
+    approved = setup["approval"]
+    if (not re.search(r"(?m)^Approval: user$", _git(store.project, "show", "-s", "--format=%B", approved))
+            or _git(store.project, "merge-base", "--is-ancestor", approved, record["binding"]["project_commit"])):
+        raise ValueError("restore setup approval before collection")
+    text = _git(store.project, "show", approved + ":" + path)
+    section = re.search(rf"(?ms)^## {task}:.*?(?=^## |\Z)", text)
+    if (not section or re.findall(r"(?m)^- Tests: (.+)$", section[0]) != [setup["command"]]
+            or re.search(r"(?m)^- Criteria:.*AC[0-9]", section[0])):
+        raise ValueError("check the approved setup task")
+    return setup
+
+
 def _exception_outcome(kind, fields):
+    if kind == "setup" and (fields.get("Result") != "pass" or not fields.get("Before")
+                            or not fields.get("After") or re.search(
+                                r"\b(fail(?:ed|ure)?|skip(?:ped)?|unknown|error|incomplete)\b",
+                                fields["After"], re.I)):
+        raise ValueError("setup requires a successful final demonstration")
     if kind == "documentation" and fields.get("Checks") not in ("pass", "none available"):
         raise ValueError("Documentation proof requires passing checks or none available")
     if kind == "tests-only" and (fields.get("Unchanged") != "pass" or
@@ -750,6 +780,8 @@ def collect(store, record, task, owner, proof, *, approved):
     if proof["kind"] == "build":
         _prior_scope(store.project, code, record["binding"], revision)
     _exception_outcome(proof["kind"], (worker.get("red") or {}).get("fields") or proof.get("evidence") or {})
+    if proof["kind"] == "setup":
+        _setup_evidence(store, record, task, proof)
     if required:
         fields = worker["red"]["fields"] if store.project != store.team else None
         _require_commands(record, task, proof["checks"], revision, fields)
@@ -1390,6 +1422,9 @@ def _verify_progress(store, record, candidate, notices):
     required = {feature.split("/")[1][:3] + " " + key: value
                 for key, value in record["binding"].get("required_checks", {}).items()}
     for key in candidate["selected"]:
+        if evidence[key]["proof"]["kind"] == "setup":
+            name = feature.split("/")[1][:3] + " " + key
+            required[name] = dict(setup=_setup_evidence(store, record, key, evidence[key]["proof"]))
         if project != team and evidence[key]["proof"]["kind"] == "build":
             name = feature.split("/")[1][:3] + " " + key
             scope = _prior_scope(project, team, record["binding"], evidence[key]["proof"]["revision"])

@@ -754,6 +754,30 @@ def primary_result(selection, result, revision):
     return result
 
 
+def setup_result(project, team, setup):
+    """Both observations belong to the same approved demonstration."""
+    try:
+        approval, command = setup["approval"], setup["command"]
+        before, after = setup["before"], setup["after"]
+        if not isinstance(command, str) or not command.strip() or not re.fullmatch(HASH, approval):
+            raise ValueError
+        for item in (before, after):
+            if (item["command"] != command or not re.fullmatch(HASH, item["revision"])
+                    or type(item["count"]) is not int or item["count"] < 1
+                    or type(item["status"]) is not int or item["status"] != 0
+                    or not isinstance(item["observation"], str) or not item["observation"].strip()):
+                raise ValueError
+        if before["revision"] == after["revision"]:
+            raise ValueError
+        git(project, "merge-base", "--is-ancestor", approval, "HEAD")
+        if project == team:
+            git(team, "merge-base", "--is-ancestor", approval, before["revision"])
+        git(team, "merge-base", "--is-ancestor", before["revision"], after["revision"])
+    except (KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+        raise ValueError("restore the approved setup command and both successful demonstrations") from None
+    return setup
+
+
 def required_checks(project, team):
     raw = os.environ.get("ANCHOR_REQUIRED_CHECKS")
     if not raw:
@@ -768,6 +792,8 @@ def required_checks(project, team):
     for key, entry in data["tasks"].items():
         if not isinstance(entry, dict):
             raise ValueError("restore the required check selection")
+        if "setup" in entry:
+            setup_result(project, team, entry["setup"])
         if "primary" in entry or "merges" in entry:
             merges = entry.get("merges", [])
             if not isinstance(merges, list):

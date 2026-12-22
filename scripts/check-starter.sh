@@ -870,7 +870,7 @@ feature_records() {
         keys["Red"] = "Criterion Test Command Revision Expected Observed Stub"
         keys["Green"] = "Test Command Implementation Result"
         keys["Recovered"] = "Test Command Earlier Failure Later Result Decision"
-        keys["setup"] = "Check Before After Commits"
+        keys["setup"] = "Check Before After Result Commits"
         keys["documentation"] = "Location Old Correction Verified Diff Checks Commits"
         keys["tests-only"] = "Behavior Test Command Revision Unchanged Defect Failure Commits"
         keys["verification-only"] = "Command Revision Result Commits"
@@ -1053,6 +1053,9 @@ def batch(holder, data):
             recorded = re.findall(r"(?m)^- Test fixes: (.+)$", saved[0])
             require(len(recorded) <= 1)
             require((json.loads(recorded[0]) if recorded and recorded != ["none"] else []) == proof.get("fixes", []))
+        if kind == "setup":
+            require(commits == [tip] and fields.get("Check") in {c["command"] for c in proof["checks"]})
+            print(holder, "SetupTip", tag, tip)
         if kind in ("tests-only", "verification-only"):
             require(fields.get("Revision") == tip)
         if kind != "build":
@@ -1679,6 +1682,56 @@ PY
       "Restore the prior approval and its registered code revision. Keep test preparation separate." \
       "Check the approved scope before resuming /anchor build $id."
   }
+  setup_proof_valid() {
+    setup_holder=${terminal%% *}
+    setup_tip=$(record '^SetupTip$' | awk '{print $5}')
+    claims=$(field "$line" Commits)
+    if [ -z "$setup_tip" ]; then
+      if [ "$code" = . ]; then
+        [ -z "$claims" ] || return 1
+        setup_tip=$setup_holder
+      else
+        setup_tip=$(resolve "$claims") || return 1
+      fi
+    fi
+    python3 -I - "$dir/tasks.md" "$number $id" "$setup_holder" "$setup_tip" "$code" "$independent" \
+      "$(field "$line" Check)" "$(field "$line" Before)" "$(field "$line" After)" "$(field "$line" Result)" <<'PY'
+import json, os, re, subprocess, sys
+path, key, holder, tip, repo, protected, command, before, after, result = sys.argv[1:]
+def git(*args, root="."):
+    return subprocess.check_output(["git", "-C", root, *args]).decode().strip()
+try:
+    if result != "pass" or re.search(r"\b(fail(?:ed|ure)?|skip(?:ped)?|unknown|error|incomplete)\b", after, re.I):
+        sys.exit(1)
+    approval = git("log", "-1", "--format=%H", "--grep=^Approval: user$", holder+"^", "--", path)
+    if not approval or not git("ls-tree", approval, "--", path).startswith("100644 blob "):
+        sys.exit(1)
+    task = key.split()[1]
+    body = git("show", approval+":"+path)
+    section = re.search(rf"(?ms)^## {task}:.*?(?=^## |\Z)", body)
+    if (not section or re.findall(r"(?m)^- Tests: (.+)$", section[0]) != [command]
+            or re.search(r"(?m)^- Criteria:.*AC[0-9]", section[0])):
+        sys.exit(1)
+    selection = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key)
+    if protected == "yes" or selection is not None:
+        setup = selection["setup"]
+        if setup["approval"] != approval or setup["command"] != command or setup["after"]["revision"] != tip:
+            sys.exit(1)
+        for item, observation in ((setup["before"], before), (setup["after"], after)):
+            if (item["command"] != command or item["observation"] != observation
+                    or type(item["count"]) is not int or item["count"] < 1
+                    or type(item["status"]) is not int or item["status"] != 0):
+                sys.exit(1)
+        prior = setup["before"]["revision"]
+        if prior == tip or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", prior):
+            sys.exit(1)
+        git("merge-base", "--is-ancestor", prior, tip, root=repo)
+        if repo == ".":
+            git("merge-base", "--is-ancestor", approval, prior)
+except (KeyError, TypeError, AttributeError, ValueError, subprocess.CalledProcessError):
+    sys.exit(1)
+PY
+  }
   # Only the successful validation branch for a task can supply commit IDs.
   credit() {
     revisions=$1
@@ -1844,10 +1897,11 @@ $full"
         allowed=
         case $kind in
           setup)
-            [ "$criteria" = none ] || problem="names criteria. A setup task has none."
-            case $(field "$line" After) in
-              fail | failed | skipped) problem="requires a successful final demonstration" ;;
-            esac ;;
+            if [ "$criteria" != none ]; then
+              problem="names criteria. A setup task has none."
+            elif ! setup_proof_valid; then
+              problem="requires the approved command and a successful final demonstration"
+            fi ;;
           documentation)
             case $(field "$line" Checks) in
               pass | "none available") ;;

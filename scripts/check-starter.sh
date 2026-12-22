@@ -990,6 +990,8 @@ def batch(holder, data):
             selection = plan.get(sys.argv[1]+" "+task)
             if selection is not None:
                 matched = match_result(selection, fields, commands, tip)
+                # Only the validated batch reader can emit this internal marker.
+                print(holder, "Checked", tag, tip)
             else:
                 require(sys.argv[5] != "yes" or
                         subprocess.run(["git", "-C", sys.argv[2], "merge-base", "--is-ancestor",
@@ -1782,21 +1784,36 @@ EOF
         implementation=$full
       fi
       if [ "$require_plan" = yes ] || [ "$expected_command" != "$passed_command" ] || [ -n "${ANCHOR_CHECK_PLAN-}" ]; then
-        if ! python3 -I - "$number $id" "$test_name" "$expected_command" "$passed_command" "$implementation" "$require_plan" <<'PY'
+        checked=$(printf '%s\n' "$mine" | awk -v rev="$implementation" '$2 == "Checked" && $5 == rev {print $5}')
+        if ! python3 -I - "$number $id" "$test_name" "$expected_command" "$passed_command" "$implementation" "$require_plan" "$checked" <<'PY'
 import json, os, sys
-key, test, expected, passed, revision, required = sys.argv[1:]
+key, test, expected, passed, revision, required, checked = sys.argv[1:]
 plan = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key)
 if plan is None:
     sys.exit(required == "yes" or expected != passed)
-if not isinstance(plan.get("also"), list) or (plan.get("test"), plan.get("command")) != (test, expected):
+also = plan.get("also")
+if (not isinstance(also, list) or any(not isinstance(c, str) or not c.strip() for c in also)
+        or (plan.get("test"), plan.get("command")) != (test, expected)):
     sys.exit(1)
+if not checked:
+    results = plan.get("results", [])
+    if not isinstance(results, list) or len(results) != len(set(also)):
+        sys.exit(1)
+    remaining = set(also)
+    for result in results:
+        if (not isinstance(result, dict) or result.get("command") not in remaining
+                or result.get("revision") != revision
+                or type(result.get("status")) is not int or result["status"] != 0
+                or type(result.get("count")) is not int or result["count"] < 1):
+            sys.exit(1)
+        remaining.remove(result["command"])
 observed = plan.get("observed", {})
 sys.exit(passed != expected and observed != dict(test=test,command=passed,revision=revision))
 PY
         then
           refuse "$what has no matching passing command" \
-            "A different successful command cannot prove the failing test passed." \
-            "Repeat the required test or provide a verified suite result for this revision." "$next"
+            "Each required command needs a passing result at the implementation revision." \
+            "Repeat the required test, callers and lint. Supply the verified results for this revision." "$next"
           continue
         fi
       fi

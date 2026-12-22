@@ -723,6 +723,28 @@ def required_checks(project, team):
     if (not isinstance(data, dict) or data.get("roots") != roots or not isinstance(data.get("tasks"), dict)
             or not data["tasks"]):
         raise ValueError("restore the required checks for this registration")
+    for entry in data["tasks"].values():
+        if not isinstance(entry, dict):
+            raise ValueError("restore the required check selection")
+        # Batches carry results in the integration record. A direct selection
+        # can also carry the private results of required caller and lint checks.
+        if "results" not in entry:
+            continue
+        results, also = entry["results"], entry.get("also")
+        if (not isinstance(also, list) or not isinstance(results, list)
+                or not all(isinstance(c, str) and c.strip() for c in also)):
+            raise ValueError("restore the required check selection")
+        remaining = set(also)
+        for result in results:
+            if (not isinstance(result, dict) or not isinstance(result.get("command"), str)
+                    or result["command"] not in remaining
+                    or not isinstance(result.get("revision"), str) or not re.fullmatch(HASH, result["revision"])
+                    or type(result.get("count")) is not int or result["count"] < 1
+                    or type(result.get("status")) is not int or result["status"] != 0):
+                raise ValueError("repeat the required checks for the implementation")
+            remaining.remove(result["command"])
+        if remaining:
+            raise ValueError("missing required caller or lint results")
     return data["tasks"]
 
 

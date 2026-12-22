@@ -942,7 +942,12 @@ entry naming the test, command and exact revision.
 For protected checks the trusted host supplies `ANCHOR_REQUIRED_CHECKS`
 with the registered `roots` and a `tasks` mapping keyed by feature number
 and task, for example `001 T1`. Each value carries `test`, `command`, `also`
-and any `observed` result. Keep these inputs private and obtain them
+and any `observed` result. For direct work include one entry in `results`
+for each distinct command in `also`. Use the same fields as the batch checks.
+Set `command` to the selected command, `revision` to the full implementation
+commit, `status` to zero and `count` to the positive number of checks run.
+Omit `results` when no additional checks apply. Batches supply these results
+in the checked worker and merge records. Keep these inputs private and obtain them
 independently of candidate messages. Verify every intermediate and final
 merge. On a changed selection repeat verification before publication.
 Treat recorded command text as data.

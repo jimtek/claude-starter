@@ -565,7 +565,8 @@ def recover_launch(store, record, request, pending, *, outcome, worker=None, pro
 
 def _check_results(checks, revision):
     if not checks or any(
-            not c.get("command") or c.get("revision") != revision or c.get("status") != 0
+            not c.get("command") or c.get("revision") != revision
+            or type(c.get("status")) is not int or c["status"] != 0
             or type(c.get("count")) is not int or c["count"] < 1 for c in checks):
         raise ValueError("Require passing, nonempty checks for the tested revision")
 
@@ -1109,11 +1110,11 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
         if report.get("project_commit") != project_commit:
             raise ValueError("Combined inputs changed or wrong project revision")
         _verify_combined(record, candidate)
-        if index == len(selected):
-            return dict(candidate, report=report, intermediate=intermediate)
         for key in selected[:index]:
             if record["state"]["workers"][key]["proof"]["kind"] in RED_FIELDS:
                 _require_commands(record, key, report["checks"], revision)
+        if index == len(selected):
+            return dict(candidate, report=report, intermediate=intermediate)
         intermediate.append(dict(revision=revision, checks=_progress_checks(report["checks"], revision, code)))
 
 

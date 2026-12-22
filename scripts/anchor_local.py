@@ -811,7 +811,8 @@ def review_context(evidence, revision, pin):
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", runtimes[0]["image"])):
         raise ValueError("require a single approved image for reuse")
     # Include command order: a reordering can change the outcome.
-    from pr_candidate import INDEPENDENT_EVIDENCE_PROTOCOL
+    from pr_candidate import INDEPENDENT_EVIDENCE_PROTOCOL, required_checks
+    required_checks(project, evidence.args[2])
     context = digest([evidence.binding, pin, INDEPENDENT_EVIDENCE_PROTOCOL, runtimes, profile, list(profile["commands"]),
                       os.environ.get("ANCHOR_UPGRADE_PREVIEW"), os.environ.get("ANCHOR_TEST_APPROVAL"),
                       os.environ.get("ANCHOR_REQUIRED_CHECKS")])

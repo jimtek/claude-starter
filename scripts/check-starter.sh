@@ -896,7 +896,7 @@ feature_records() {
   [ -z "$collision" ] || return 1
   direct=$(git log -E --topo-order --grep="^(Red|Green|Proof|Recovered) $2 T[0-9]+:" --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || return 1
   printf '%s\n' "$direct" |
-    awk -v n="$2" '
+    awk -v n="$2" -v code="$code" '
       BEGIN {
         keys["Red"] = "Criterion Test Command Revision Expected Observed Stub"
         keys["Green"] = "Test Command Implementation Result Observed"
@@ -914,6 +914,7 @@ feature_records() {
       }
       $0 ~ "^(Red|Green|Proof|Recovered) " n " T[0-9]+:" {
         if (seen[holder,$1,$3]++) print holder, "Repeated"
+        bad = 0
         body = $0
         sub(/^[^:]+:[ \t]*/, "", body)
         count = split(body, parts, / [|] /)
@@ -922,8 +923,13 @@ feature_records() {
           key = parts[i]
           sub(/:.*/, "", key)
           if (kind in keys && (!index(" " keys[kind] " ", " " key " ") ||
-              parts[i] !~ /^[A-Za-z]+: / || used[NR,key]++)) exit 1
+              parts[i] !~ /^[A-Za-z]+: / || used[NR,key]++)) bad = 1
         }
+        # The newest record comes first. In a companion it replaces an older unreadable one.
+        end = ($1 == "Red" ? "Red" : "")
+        if (bad && code != "." && (newer[end,$3] || newer["Recovered",$3])) next
+        if (bad) exit 1
+        newer[end,$3] = newer[$1,$3] = 1
         print holder, $0
       }' > "$inputs/records" || return 1
   # A squash can hold a record and its correction. Only merged work may do so.
@@ -2270,7 +2276,7 @@ $full"
       if ! printf '%s\n' "$mine" | awk '
         $2 == "SetupTip" { batch[$1] = $5 }
         # A record without a passing result cannot compete with its correction.
-        $2 == "Proof" && $5 == "setup" && !(/ Before: / && / After: / && / Result: pass( |$)/) { next }
+        $2 == "Proof" && $5 == "setup" && (!(/ Before: / && / After: / && / Result: pass( |$)/) || !($1 in batch) && direct++) { next }
         $2 == "Proof" && $5 == "setup" {
           key = (($1 in batch) ? "batch " batch[$1] : "direct") substr($0, length($1)+1)
           identities[key] = 1
@@ -2324,11 +2330,12 @@ $id done $criteria ${terminal%% *}"
               "Record the name of the test that ran." "$next"
             continue
           fi
-          # A separate test commit belongs to the recovered task too.
+          # A separate test commit and an approved stub belong to the recovered task too.
           if [ -n "$test_commit" ] && tested=$(resolve "$test_commit") && reaches "$tested" "$later" &&
             [ -z "$(outside_tests "$tested")" ] && listed=$(test_fixes "$tested" "$later"); then
             later="$later $tested $listed"
           fi
+          if [ -n "$stub" ] && reaches "$stub" "${later%% *}"; then later="$later $stub"; fi
           credit "$later"
         fi
         continue

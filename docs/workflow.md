@@ -1079,8 +1079,12 @@ the same fields as `red`. Keep the first test commit and every approved
 correction in order. The reviewer checks the relevance of the tests.
 
 ### Correct a record
-A refused record stays in the history. Correct it in one of these ways.
+A refused record stays in the history. Run `scripts/check-starter.sh`
+before each push, while you can still amend. Correct a record in one of
+these ways.
 - **Companion:** write the complete corrected line in a new progress commit.
+  If the wrong line is a Red line and the implementation exists, use a
+  Recovered line.
 - **Standalone, not published:** after the developer approves, amend the
   commit that holds the line.
 - **Standalone, published:** keep the commit. For an exception, write the
@@ -1088,6 +1092,10 @@ A refused record stays in the history. Correct it in one of these ways.
   `Commits`. For test-first work, use a Recovered line. It covers the
   implementation and the commit under "Test commit" in `tasks.md`, if that
   commit changes only Test paths.
+- **Standalone, published, and the check cannot read the records:** a field
+  name is misspelled or repeated. Start a new branch before that commit, apply
+  the later commits again and write the correct line. Do not change the
+  published branch.
 
 Never put two records of one kind for one task in one commit. Only a squash
 on the default branch can hold a record together with its correction.

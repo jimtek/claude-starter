@@ -920,7 +920,7 @@ feature_records() {
         next
       }
       $0 ~ "^(Red|Green|Proof|Recovered) " n " T[0-9]+:" {
-        if (seen[holder,$1,$3]++) exit 1
+        if (seen[holder,$1,$3]++) print holder, "Repeated"
         body = $0
         sub(/^[^:]+:[ \t]*/, "", body)
         count = split(body, parts, / [|] /)
@@ -932,7 +932,12 @@ feature_records() {
               parts[i] !~ /^[A-Za-z]+: / || used[NR,key]++)) exit 1
         }
         print holder, $0
-      }' || return 1
+      }' > "$inputs/records" || return 1
+  # A squash can hold a record and its correction. Only merged work may do so.
+  awk '$2 == "Repeated" { print $1 }' "$inputs/records" | while read -r holder _; do
+    [ "$code" = . ] && git merge-base --is-ancestor "$holder" "$base" || exit 1
+  done || return 1
+  grep -v ' Repeated$' "$inputs/records"
   # A parallel batch writes its records as JSON in one progress commit. The
   # helper that writes it needs python3 too.
   batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || return 1

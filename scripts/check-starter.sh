@@ -1252,19 +1252,26 @@ if [ "$evidence" = verified ]; then
     if [ "$independent" = yes ]; then
       workflow_base=${ANCHOR_WORKFLOW_REVISION-}
     else
-      workflow_base=$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}') || workflow_base=
+      # A companion can lack a remote for its own work. Its boundary covers no
+      # team commit, so an upgrade here cannot hide one.
+      workflow_base=$workflow_head
     fi
   fi
   if [ -n "$workflow_base" ]; then
     cutoffs=$(git log --first-parent -m --format='%H %P' -S'Workflow evidence NOT VERIFIED' \
       "$workflow_base" -- scripts/check-starter.sh) || history_failure "the first-parent cutoff"
     before=$(printf '%s\n' "$cutoffs" | tail -n 1 | cut -d' ' -f2)
-    # A first approved installation can grandfather only the established
-    # history. The preview parent might already contain candidate work.
-    if [ -z "$cutoffs" ] && [ "$code" = . ] && [ "$independent" = yes ] &&
-      [ -n "${ANCHOR_UPGRADE_COMMIT-}" ] &&
-      git show "$ANCHOR_UPGRADE_COMMIT:scripts/check-starter.sh" | grep -Fq 'Workflow evidence NOT VERIFIED'; then
-      before=$(git merge-base "$base" "$ANCHOR_UPGRADE_COMMIT^") || history_failure "the approved upgrade base"
+    # Before its merge, an upgrade can grandfather only the history of the base.
+    # Work on the branch before the upgrade stays in the examined range.
+    if [ -z "$cutoffs" ] && [ "$code" = . ]; then
+      upgrade_at=${ANCHOR_UPGRADE_COMMIT-}
+      [ "$independent" = yes ] || upgrade_at=$(git log --first-parent -m --format=%H -S'Workflow evidence NOT VERIFIED' \
+        "$base..HEAD" -- scripts/check-starter.sh) || history_failure "the upgrade on this branch"
+      # A marker that was removed and restored proves no upgrade.
+      if [ -n "$upgrade_at" ] && [ "$(printf '%s\n' "$upgrade_at" | wc -l)" -eq 1 ] &&
+        git show "$upgrade_at:scripts/check-starter.sh" | grep -Fq 'Workflow evidence NOT VERIFIED'; then
+        before=$(git merge-base "$base" "$upgrade_at^") || history_failure "the approved upgrade base"
+      fi
     fi
     if [ -n "$before" ] && ! git merge-base --is-ancestor "$before" HEAD; then
       history_failure "the earlier workflow boundary"

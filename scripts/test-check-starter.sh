@@ -3272,6 +3272,44 @@ for layout in standalone companion; do
 $(git log -1 --format=%B | grep "^Green" | sed "s/test_count.py/other.py/")"'
 done
 
+section "Corrections of published records"
+for layout in standalone companion; do
+  for fault in "s/ | Before: [^|]*|/ |/" "s/Result: pass/Result: fail/"; do
+    run_case "$layout corrects a published setup record ($fault)" pass \
+      'layout_project && exception setup && wrong "$fault" &&
+       if [ $layout = standalone ]; then line="$line | Commits: $published"; fi && corrected "$line" &&
+       both_bases verified "by 999 T1: " && after_each_delivery'
+  done
+  run_case "$layout corrects a published recovery" pass \
+    'started $layout && if [ $layout = standalone ]; then combined && recovered; else team_combined; fi &&
+     wrong "s/ | Decision: .*//" && corrected "$line" && both_bases verified "$rv_notice" && after_each_delivery'
+  run_case "$layout recovers a separate test commit without its failing record" pass \
+    'started $layout && (cd "$code_repo" && plain_test) && tested=$(git -C "$code_repo" rev-parse HEAD) &&
+     (cd "$code_repo" && change count.py) && built=$(git -C "$code_repo" rev-parse HEAD) &&
+     first_task "- Test commit: $tested" && first_task "- Done: yes" && recovered "" "$tested" "$built" &&
+     both_bases verified "$rv_notice" "COVERED $(short "$code_repo" "$tested") by 999 T1" && after_each_delivery'
+  run_case "$layout recovery does not cover a test commit with other code" pass \
+    'started $layout && (cd "$code_repo" && mkdir -p tests && echo "def test_count(): assert count" > tests/test_count.py &&
+       echo x > app.py && commit_all "Mixed") && tested=$(git -C "$code_repo" rev-parse HEAD) &&
+     (cd "$code_repo" && change count.py) && first_task "- Test commit: $tested" && first_task "- Done: yes" &&
+     recovered "" "$tested" "$(git -C "$code_repo" rev-parse HEAD)" &&
+     both_bases refused "commit coverage: $(short "$code_repo" "$tested") is uncovered" &&
+     first_task "- Done: no" && commit_all "Open the task" && in_progress'
+done
+run_case "a published Green record is corrected by a recovery" pass \
+  'finished standalone && layout=standalone && wrong "s/ | Result: pass//" &&
+   corrected "Recovered 999 T1: Test: test_count | Command: python3 tests/test_count.py | Earlier: $(git rev-parse HEAD~1) | Failure: 1 failure | Later: $published | Result: pass | Decision: accepted, because the work was published" &&
+   both_bases verified "$rv_notice" && after_each_delivery'
+run_case "a companion Green record is corrected in a new commit" pass \
+  'finished companion && layout=companion && wrong "s/ | Result: pass//" && corrected "$line" &&
+   both_bases verified "by 999 T1: " && after_each_delivery'
+run_case "an unpublished record is corrected by an amend" pass \
+  'finished standalone && whole=$(git log -1 --format=%B) && wrong "s/ | Result: pass//" &&
+   git commit -q --amend -m "$whole" && both_bases verified "by 999 T1: "'
+run_case "a setup correction cannot claim a change from before the approval" "exception proof: 999 T1 setup" \
+  'project && mkdir -p scripts && echo check > scripts/check-format.sh && commit_all "Early" && early=$(git rev-parse HEAD) &&
+   kind_feature "" && proof "$setup_proof | Commits: $early" && refused "$ep setup"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

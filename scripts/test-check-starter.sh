@@ -1290,15 +1290,19 @@ run_case "unlisted change to test paths" pass \
    green && refused "$tf has an unlisted change to a test path in $(short . "$fix"): tests/test_count.py" &&
    echo "- Test fixes: $fix corrects the test" >> "$ft" &&
    git add -A && git commit -q --amend --no-edit && verified'
+walkthrough_steps() {
+  printf '\n### T1: Stop\n\nWalkthrough steps\n\n1. Request a change.\n2. Check the stop before edits.\n' >> "$fp"
+}
 run_case "walkthrough record" pass \
-  'project && planned_feature && echo steps >> "$fp" &&
+  'project && planned_feature && walkthrough_steps &&
    commit_all "Record the missing behavior
 
+Approval: user
 Red 999 T1: Criterion: AC1 | Test: walkthrough plan.md T1 | Command: fresh session | Revision: working tree | Expected: no stop | Observed: no stop" &&
    echo rule >> .claude/skills/anchor/help.md && edit "$ft" "s/^- Done: no/- Done: yes/" &&
    commit_all "Stop before the edit
 
-Green 999 T1: Test: walkthrough plan.md T1 | Command: fresh session | Result: pass" &&
+Green 999 T1: Test: walkthrough plan.md T1 | Command: fresh session | Result: pass | Observed: stopped before edits" &&
    verified'
 run_case "test reference resolves in the team repo" pass \
   'team_setup && planned_feature && team_red && team_green && verified &&
@@ -1508,19 +1512,21 @@ run_case "unknown kind" pass \
    refused "$ep has an unknown kind: verification-only extra" && reproof "$valid" && verified'
 run_case "walkthrough without the before result" pass \
   'project && kind_feature AC1 && walk="Test: walkthrough plan.md T1 | Command: fresh session" &&
-   echo steps >> "$fp" && commit_all "Record the missing behavior
+   walkthrough_steps && commit_all "Record the missing behavior
 
+Approval: user
 Red 999 T1: Criterion: AC1 | $walk | Revision: working tree | Expected: no stop" &&
    echo rule >> .claude/skills/anchor/help.md && first_task "- Done: yes" && commit_all "Stop before the edit
 
-Green 999 T1: $walk | Result: pass" &&
+Green 999 T1: $walk | Result: pass | Observed: stopped before edits" &&
    refused "$tf has a record with a missing field: Red:Observed" &&
-   git reset -q --hard HEAD~2 && echo steps >> "$fp" && commit_all "Record the missing behavior
+   git reset -q --hard HEAD~2 && walkthrough_steps && commit_all "Record the missing behavior
 
+Approval: user
 Red 999 T1: Criterion: AC1 | $walk | Revision: working tree | Expected: no stop | Observed: no stop" &&
    echo rule >> .claude/skills/anchor/help.md && first_task "- Done: yes" && commit_all "Stop before the edit
 
-Green 999 T1: $walk | Result: pass" && verified'
+Green 999 T1: $walk | Result: pass | Observed: stopped before edits" && verified'
 run_case "older task with no record" pass \
   'older_done && verified "NOTICE older tasks: 1 task(s)" &&
    [ "$(grep -c "NOTICE older tasks" "$tmp/check.out")" -eq 1 ] &&
@@ -2566,6 +2572,49 @@ run_case "tests-only proof must use the final correction" pass \
    mv tmp-tasks "$ft" && valid=$(tests_proof) && proof "$old" && refused "$ep tests-only" &&
    reproof "$(echo "$valid" | sed "s/Test: test_count/Test: test_total/")" && refused "$ep tests-only" &&
    reproof "$valid" && verified'
+
+section "Walkthrough evidence"
+walkthrough_pair() {
+  location=$1 result=$2
+  if [ "$3" = empty ]; then echo "### T1: Empty" >> "$fp"; else walkthrough_steps; fi &&
+  commit_all "Approve steps
+
+Approval: user
+Red 999 T1: Criterion: AC1 | Test: walkthrough $location | Command: fresh session | Revision: working tree | Expected: no stop | Observed: no stop" &&
+  if [ "$3" = changed ]; then
+    echo "3. Different step" >> "$fp" && commit_all "Alter procedure" &&
+    git restore --source HEAD~1 "$fp" && commit_all "Restore procedure"
+  fi &&
+  if [ "$layout" = companion ]; then
+    (cd ../team && change rule.md) && implementation=" | Implementation: $(git -C ../team rev-parse HEAD)"
+  else
+    echo rule >> .claude/skills/anchor/help.md && implementation=
+  fi &&
+  first_task "- Done: yes" && commit_all "Record the outcome
+
+Green 999 T1: Test: walkthrough $location | Command: fresh session | Result: pass$implementation$result"
+}
+for layout in standalone companion; do
+  run_case "$layout requires a real procedure and the after observation" pass \
+    'if [ "$layout" = companion ]; then team_setup; else project; fi &&
+     planned_feature && base=$(git rev-parse HEAD) && after=" | Observed: stopped before edits" &&
+     walkthrough_pair "plan.md T1" "" valid && refused "$tf has incomplete walkthrough evidence" &&
+     for fault in missing wrong empty outside changed; do
+       git reset -q --hard "$base" &&
+       if [ "$layout" = companion ]; then git -C ../team reset -q --hard HEAD~1; fi &&
+       case $fault in
+         missing) ref="missing.md T1" ;;
+         wrong) ref="plan.md T99" ;;
+         outside) ref="../other/plan.md T1" ;;
+         *) ref="plan.md T1" ;;
+       esac &&
+       walkthrough_pair "$ref" "$after" "$fault" &&
+       refused "$tf has incomplete walkthrough evidence" && ! grep -q "^COVERED" "$tmp/check.out" || exit 1
+     done &&
+     git reset -q --hard "$base" &&
+     if [ "$layout" = companion ]; then git -C ../team reset -q --hard HEAD~1; fi &&
+     walkthrough_pair "plan.md T1" "$after" valid && verified'
+done
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

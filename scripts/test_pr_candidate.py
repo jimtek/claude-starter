@@ -1732,6 +1732,36 @@ class CandidateTests(unittest.TestCase):
         self.follow_up(self.base)
         self.assertIn("review evidence changed", self.verify(False).stderr)
 
+    def test_protected_walkthrough_requires_approved_steps(self):
+        import os
+        (self.repo / "SPEC.md").write_text("Status: approved\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        (self.repo / "CLAUDE.md").write_text("- Test paths: tests/**\n")
+        (self.feature / "spec.md").write_text("Status: approved\nApproval: user\n## Acceptance criteria\n- AC1: Stop\n")
+        self.tasks.write_text("Status: approved\n## T1: Stop\n- Criteria: AC1\n- Done: no\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Scope\n\nApproval: user")
+        base = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "update-ref", "refs/anchor/base", base)
+        for ref, after, expected in (("missing.md T1", "", 1), ("missing.md T1", "stopped", 1),
+                                     ("plan.md T1", "", 1), ("plan.md T1", "stopped", 0)):
+            git(self.repo, "reset", "--hard", base)
+            (self.feature / "plan.md").write_text("Status: approved\nApproval: user\n### T1: Stop\n"
+                                                 "Walkthrough steps\n1. Ask to edit.\n2. Check for a stop.\n")
+            name = "walkthrough " + ref
+            git(self.repo, "commit", "-qam", "Steps\n\nApproval: user\nRed 001 T1: Criterion: AC1 | Test: " +
+                name + " | Command: session | Revision: tree | Expected: no stop | Observed: no stop")
+            self.tasks.write_text(self.tasks.read_text().replace("Done: no", "Done: yes"))
+            git(self.repo, "commit", "-qam", "Apply\n\nGreen 001 T1: Test: " + name +
+                " | Command: session | Result: pass" + (" | Observed: " + after if after else ""))
+            plan = {"001 T1":dict(test=name, command="session", also=[])}
+            result = subprocess.run([SCRIPT.with_name("check-starter.sh"), "--protected-evidence", base, "."],
+                                    text=True, capture_output=True, cwd=self.repo,
+                                    env=dict(os.environ, ANCHOR_CHECK_PLAN=json.dumps(plan)))
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            self.assertIn("incomplete walkthrough" if expected else "Workflow evidence verified", result.stdout)
+
     def test_structural_result_cannot_authorize_delivery(self):
         import hashlib, os
         import anchor_worker as worker

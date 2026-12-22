@@ -1018,8 +1018,15 @@ line. In a companion, the lines go in companion progress commits only.
 - Green: the standalone implementation commit holds the line. In a
   companion the progress commit holds it, with
   `| Implementation: <team commit>`.
-- A walkthrough uses Red and Green with `Test: walkthrough <location>`. The
-  Red line holds the observed missing behavior.
+- For a walkthrough use `Test: walkthrough plan.md T1` on both lines.
+  Replace T1 with the actual task. Use its unique task heading under
+  Task sequences. Record numbered steps or a scenario table before
+  the diagram. Keep the existing approval for the procedure in the
+  workflow commit with `Approval: user`. Keep those steps unchanged.
+  Red records the missing behavior in `Observed`. Green includes both
+  `Result: pass` and `Observed: <what happened after the change>`.
+  A reviewer compares the two observations against the approved steps.
+  A walkthrough has no test commit and runs only in a direct build.
 - Proof fields, by kind. Name claimed commits with `| Commits: <hashes>`.
   - setup: Check, Before, After, Result. Put the exact command on the
     task's `Tests` line at its existing approval. Record the observations

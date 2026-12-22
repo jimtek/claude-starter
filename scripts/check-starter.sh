@@ -869,7 +869,7 @@ feature_records() {
     awk -v n="$2" '
       BEGIN {
         keys["Red"] = "Criterion Test Command Revision Expected Observed Stub"
-        keys["Green"] = "Test Command Implementation Result"
+        keys["Green"] = "Test Command Implementation Result Observed"
         keys["Recovered"] = "Test Command Earlier Failure Later Result Decision"
         keys["setup"] = "Check Before After Result Commits"
         keys["documentation"] = "Location Old Correction Verified Diff Checks Commits"
@@ -1683,6 +1683,47 @@ PY
       "Restore the prior approval and its registered code revision. Keep test preparation separate." \
       "Check the approved scope before resuming /anchor build $id."
   }
+  walkthrough_valid() {
+    python3 -I - "$dir" "$id" "$red_at" "$green_at" "$test_name" \
+      "$(field "$red_line" Observed)" "$(field "$green_line" Observed)" <<'PY'
+import re, subprocess, sys
+folder, task, red, green, reference, before, after = sys.argv[1:]
+def git(*args):
+    return subprocess.check_output(["git", "--literal-pathspecs", *args]).decode()
+def steps(rev):
+    if not git("ls-tree", rev, "--", path).startswith("100644 blob "):
+        raise ValueError
+    body = git("cat-file", "blob", rev + ":" + path)
+    header = re.split(r"(?m)^##+ ", body, 1)[0]
+    if header.splitlines().count("Status: approved") != 1:
+        raise ValueError
+    sections = re.findall(rf"(?ms)^### {task}: [^\n]+\n(.*?)(?=^#{{1,3}} |\Z)", body)
+    if len(sections) != 1:
+        raise ValueError
+    section = re.split(r"(?m)^(?:Proposed|Implemented) behavior\s*$", sections[0], 1)[0].strip()
+    if not (re.search(r"(?m)^\s*1[.)] +\S", section) or
+            re.search(r"(?m)^\|[ :|\-]+\|\n\| *[^ |].*\|", section)):
+        raise ValueError
+    return section
+try:
+    if reference not in ("walkthrough plan.md " + task, "walkthrough " + folder + "/plan.md " + task):
+        sys.exit(1)
+    path = folder + "/plan.md"
+    if (not before.strip() or not after.strip() or after.strip().lower() in ("pass", "passed", "fail", "skipped")
+            or before.strip() == after.strip()):
+        sys.exit(1)
+    approval = git("log", "-1", "--format=%H", "--grep=^Approval: user$", red, "--", path).strip()
+    if not approval:
+        sys.exit(1)
+    original = steps(approval)
+    changes = git("log", "--full-history", "-m", "--format=%H", approval + ".." + green, "--", path)
+    for revision in set(changes.splitlines() + [red, green]):
+        if steps(revision) != original:
+            sys.exit(1)
+except (ValueError, OSError, subprocess.CalledProcessError):
+    sys.exit(1)
+PY
+  }
   expected_failure() {
     red_test=$(field "$red_line" Test)
     case "$red_test" in "walkthrough "?*) return 0 ;; esac
@@ -2379,7 +2420,11 @@ PY
       fi
       case $test_name in
         "walkthrough "?*)
-          if [ -z "$implemented" ] || ! git -C "$code" merge-base --is-ancestor "$implemented" HEAD; then
+          if ! walkthrough_valid; then
+            refuse "$what has incomplete walkthrough evidence" \
+              "A passing label alone cannot prove that the approved procedure changed behavior." \
+              "Use the same approved plan steps and record both observed outcomes." "$next"
+          elif [ -z "$implemented" ] || ! git -C "$code" merge-base --is-ancestor "$implemented" HEAD; then
             refuse "$what names a walkthrough outside the candidate" "$why" \
               "Record the implementation revision for the walkthrough." "$next"
           elif prior_scope "$implemented" "$green_at"; then

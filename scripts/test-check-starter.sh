@@ -1893,7 +1893,7 @@ def build(fault):
         name = "test_" + str(i)
         (code/"tests").mkdir(exist_ok=True)
         (code/"tests"/name).write_text(name)
-        fields = dict(Criterion="AC1", Test=name, Command=name, Revision="tree", Expected="missing", Observed="missing")
+        fields = dict(Criterion="AC1", Test=name, Command=name, Revision="tree", Expected="missing", Observed="1 failure")
         red = "Red 999 " + t + ": " + " | ".join(k + ": " + v for k,v in fields.items())
         test = save("Test" if paired else "Test\n\n" + red)
         (code/("work" + str(i))).write_text("ready")
@@ -2510,6 +2510,31 @@ run_case "protected evidence reports version two only after verification" pass \
    change src/uncovered && ! scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
    ! grep -Fxq "anchor-evidence-v2" "$tmp/check.out" &&
    git reset -q --hard "$base" && verified'
+
+section "Executable Red outcomes"
+for layout in standalone companion; do
+  run_case "$layout rejects unsuccessful Red evidence and allows a valid retry" pass \
+    'if [ "$layout" = standalone ]; then project; else team_setup; fi &&
+     planned_feature && good=$red_line &&
+     for outcome in pass "0 failures" skipped "syntax error" "broken environment" "missing dependency" "1 failure: other test"; do
+       red_line="${good%1 failure}$outcome" &&
+       if [ "$layout" = standalone ]; then red && green; else team_red && team_green; fi &&
+       refused "$tf has no expected failure" && ! grep -q "^COVERED" "$tmp/check.out" &&
+       if [ "$layout" = standalone ]; then git reset -q --hard HEAD~2; else team_undo && team_undo; fi || exit 1
+     done &&
+     red_line=$good &&
+     if [ "$layout" = standalone ]; then red && green; else team_red && team_green; fi && verified'
+done
+run_case "open work cannot resume with an earlier pass" pass \
+  'project && planned_feature && good=$red_line && red_line="${good%1 failure}pass" &&
+   red && refused "$tf has no expected failure" && git reset -q --hard HEAD~1 &&
+   red_line=$good && red && in_progress'
+run_case "a batch cannot convert a skipped run into Red" pass \
+  'team_setup && planned_feature && (cd ../team && plain_test) &&
+   first_task "- Test commit: $(git -C ../team rev-parse HEAD)" &&
+   (cd ../team && change count.py) && first_task "- Done: yes" && good=$(batch_message evidence) &&
+   commit_all "$(echo "$good" | sed "s/1 failure/skipped/")" &&
+   refused "$tf has no expected failure" && git commit -q --amend -m "$good" && verified'
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

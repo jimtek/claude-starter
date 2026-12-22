@@ -1898,6 +1898,24 @@ class CandidateTests(unittest.TestCase):
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
             self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
 
+    def test_invalid_red_cannot_authorize_delivery(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        red = dict(test="count", command="check", expected="count missing", failure="count missing",
+                   revision=self.base, status=1, count=1)
+        entry = dict(test="count", command="check", also=[])
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        for bad in (dict(status=0), dict(status=True), dict(test="other"), dict(count=0),
+                    dict(failure="broken environment"), dict(revision="HEAD"), dict(command="other")):
+            entry["red"] = dict(red, **bad)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "failure"):
+                    v.required_checks(self.repo, self.repo)
+        entry["red"] = red
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
+
     def test_primary_result_matches_the_named_test(self):
         import os
         import pr_candidate as v

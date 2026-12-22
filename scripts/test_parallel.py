@@ -312,6 +312,14 @@ class BatchFixture(unittest.TestCase):
         def observed(project, team, record, task, revision):
             entry = record["binding"]["required_checks"][task]
             return dict(test=entry["test"], command=entry["command"], revision=revision, status=0, count=1)
+        def failed_run(project, team, record, task, revision):
+            entry = record["binding"]["required_checks"][task]
+            expected = "absent" if entry["test"].startswith("test_item_") else "the check is missing"
+            return dict(test=entry["test"], command=entry["command"], revision=revision,
+                        expected=expected, failure=expected, count=1, status=1)
+        self.host_red = patch("anchor_parallel._read_red", side_effect=failed_run, create=True)
+        self.host_red.start()
+        self.addCleanup(self.host_red.stop)
         self.host_results = patch("anchor_parallel._read_primary", side_effect=observed, create=True)
         self.host_results.start()
         self.addCleanup(self.host_results.stop)
@@ -4590,7 +4598,7 @@ class MergeProgressTests(WorkflowFixture):
             path = code / ("item" + str(index))
             (code / "tests" / test).write_text(test)
             self.assertFalse(path.exists())
-            fields = dict(Criterion="AC1", Test=test, Command=test, Revision="tree", Expected="absent", Observed="absent")
+            fields = dict(Criterion="AC1", Test=test, Command=test, Revision="tree", Expected="absent", Observed="1 failure")
             red = "Red 001 " + task + ": " + " | ".join(k + ": " + v for k, v in fields.items())
             git(code, "add", ".")
             git(code, "commit", "-qm", "Test" if paired else "Test\n\n" + red)
@@ -5023,6 +5031,19 @@ class RedEvidenceTests(IntegrationFixture):
             self.assertEqual(self.store.read(), r)
         saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
         self.assertEqual(saved["state"]["workers"]["T3"]["red"]["fields"], self.RED)
+
+    def test_red_requires_the_expected_failure(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        test = self.commit(root, "test_T3", "test_T3", "Test")
+        for outcome in ("pass", "0 failures", "skipped", "syntax error", "missing dependency",
+                        "1 failure: other test"):
+            with self.assertRaisesRegex(ValueError, "failure"):
+                a.save_red(self.store, record, "T3", "host-T3", test, dict(self.RED, Observed=outcome))
+            self.assertEqual(self.restart(), record)
+        saved = a.save_red(self.store, record, "T3", "host-T3", test, self.RED)
+        self.assertEqual(self.restart(), saved)
+        self.assertEqual(saved["state"]["workers"]["T3"]["red"]["commit"], test)
 
     def test_red_is_saved_after_the_test_commit(self):
         from anchor_parallel import save_red

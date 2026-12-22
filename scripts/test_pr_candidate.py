@@ -2660,6 +2660,17 @@ if mode == "nonzero":
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
             self.assertEqual(v.required_checks(self.repo, team), plan["tasks"])
 
+    def test_red_result_accepts_any_description(self):
+        from pr_candidate import red_result
+        selection = dict(test="count", command="check")
+        for text in ("AssertionError: SyntaxError not raised", "missing dependency is not reported",
+                     "0 failures and skipped rows"):
+            result = dict(selection, revision=self.base, status=1, count=1, expected=text, failure=text)
+            self.assertEqual(red_result(selection, result, self.base), result)
+            for bad in (dict(status=0), dict(count=0), dict(failure="other"), dict(expected=" ", failure=" ")):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "expected failure"):
+                    red_result(selection, dict(result, **bad), self.base)
+
     def test_delivered_task_needs_no_private_selection(self):
         import os
         import pr_candidate as v

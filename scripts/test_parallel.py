@@ -5019,6 +5019,32 @@ class RedEvidenceTests(IntegrationFixture):
         ready = collect(first)
         self.assertEqual(ready["state"]["workers"]["T3"]["commits"], [first])
 
+    def test_setup_outcome_uses_the_result_field(self):
+        from anchor_parallel import _exception_outcome
+        fields = dict(Check="format", Before="1 error", After="12 passed, 0 failed", Result="pass")
+        for text in (fields["After"], "skipped files are listed", "an unknown option is an error"):
+            _exception_outcome("setup", dict(fields, After=text))
+        for bad in (dict(Result="fail"), dict(Result="skipped"), dict(Result=""), dict(After=""), dict(Before="")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "setup"):
+                _exception_outcome("setup", dict(fields, **bad))
+
+    def test_red_description_reaches_collection(self):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        text = "AssertionError: SyntaxError not raised"
+        self.host_red.stop()
+        host = patch("anchor_parallel._read_red", side_effect=lambda project, team, record, task, revision: dict(
+            test="test_T3", command="run tests", revision=revision, expected=text, failure=text, count=1, status=1))
+        host.start()
+        self.addCleanup(host.stop)
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test_T3", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, dict(self.RED, Expected=text))
+        self.commit(root, "T3.txt", "ready", "Implement")
+        proof = self.result(root, "T3", first)
+        ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
     def test_failed_setup_cannot_advance(self):
         import anchor_parallel as a
         import os

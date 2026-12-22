@@ -2874,6 +2874,51 @@ for layout in standalone companion; do
     'labeled "Proposed behavior" : "Not approved" && both_bases refused "$tf has incomplete walkthrough evidence"'
 done
 
+section "Descriptions in evidence"
+# described LAYOUT EXPECTED [OBSERVED]: a finished task with these Red fields.
+described() {
+  kept_line=$red_line && red_line="${red_line%Expected:*}Expected: $2 | Observed: ${3:-1 failure}" &&
+    started "$1" && if [ "$1" = standalone ]; then red && green; else team_red && team_green; fi &&
+    red_line=$kept_line
+}
+# team_combined: the companion form of combined and recovered.
+team_combined() {
+  (cd ../team && mkdir -p tests && echo "def test_count(): assert count" > tests/test_count.py &&
+    echo count > count.py && commit_all "Count the words") && first_task "- Done: yes" &&
+    recovered "" "$(git -C ../team rev-parse HEAD~1)" "$(git -C ../team rev-parse HEAD)"
+}
+# reworded SED: changes the last record.
+reworded() { git commit -q --amend -m "$(git log -1 --format=%B | sed "$1")"; }
+for layout in standalone companion; do
+  for text in "AssertionError: SyntaxError not raised" "the import reports 0 failures and skipped rows"; do
+    run_case "$layout accepts the expected failure $text" pass \
+      'described $layout "$text" && both_bases verified "by 999 T1: "'
+  done
+  for count in pass skipped "0 failures"; do
+    run_case "$layout refuses $count as the result before the implementation" "$tf has no expected failure" \
+      'described $layout "the count is missing" "$count" && both_bases refused "$tf has no expected failure"'
+  done
+  run_case "$layout setup reads only the result field" pass \
+    'if [ $layout = standalone ]; then project && code_repo=.; else team_setup && code_repo=../team; fi &&
+     kind_feature "" && claim= &&
+     if [ $layout = standalone ]; then echo check > scripts/check-format.sh
+     else (cd ../team && change format.sh) && claim=" | Commits: $(git -C ../team rev-parse HEAD)"; fi &&
+     proof "$setup_proof$claim" && both_bases verified "by 999 T1: " &&
+     reworded "s/After: [^|]* |/After: 12 passed, 0 failed |/" && both_bases verified "by 999 T1: " &&
+     for result in fail skipped "0 failures"; do
+       reworded "s/Result: [^|]*/Result: $result /" && both_bases refused "$ep setup" || exit 1
+     done && reworded "s/Result: [^|]*/Result: pass /; s/ *$//" && verified'
+  run_case "$layout recovery accepts any reason after accepted" pass \
+    'started $layout && if [ $layout = standalone ]; then combined && recovered; else team_combined; fi &&
+     both_bases verified "$rv_notice" &&
+     reworded "s/Decision: .*/Decision: accepted, the pending release needs it/" && both_bases verified "$rv_notice" &&
+     for decision in "declined, the pending release needs it" "accepted," "accepted"; do
+       reworded "s/Decision: .*/Decision: $decision/" && both_bases refused "$rv" || exit 1
+     done && reworded "s/Decision: .*/Decision: accepted, shared/" && verified "$rv_notice"'
+  run_case "$layout leaves walkthrough observations to the reviewer" pass \
+    'new_view=" | Observed: passed" && labeled "Proposed behavior" : && both_bases verified "by 999 T1: "'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

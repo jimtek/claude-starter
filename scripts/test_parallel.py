@@ -4902,6 +4902,24 @@ class MergeProgressTests(WorkflowFixture):
         a.advance(self.store, record, self.team, candidate, default="main", approved=True)
         self.assertEqual(git(self.team, 'rev-parse', 'HEAD'), candidate['revision'])
 
+    def test_integration_keeps_scope_after_a_later_criterion(self):
+        import anchor_parallel as a
+        record, ids = self.prepare(True, "manual", 2)
+        folder = self.repo / self.feature
+        with (folder / "spec.md").open("a") as spec:
+            spec.write("- AC9: Another behavior\n")
+        with (folder / "tasks.md").open("a") as tasks:
+            tasks.write("## T9: Later\n- Criteria: AC9\n- Done: no\n")
+        git(self.repo, "commit", "-qam", "Approve another behavior\n\nApproval: user")
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
+
     def test_three_manual_workers_check_both_merges(self):
         self.exercise(False, "manual", 3)
 
@@ -5079,6 +5097,18 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(self.restart(), late)
         restored = self.store.save(late, record["binding"], record["state"])
         ready = a.collect(self.store, restored, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_worker_scope_survives_a_later_criterion(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test_T3", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
+        self.commit(root, "T3.txt", "ready", "Implement")
+        spec = self.repo / self.feature / "spec.md"
+        spec.write_text(spec.read_text() + "- AC9: Another behavior\n")
+        git(self.repo, "commit", "-qam", "Approve another behavior\n\nApproval: user")
+        ready = a.collect(self.store, record, "T3", "host-T3", self.result(root, "T3", first), approved=True)
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_collection_requires_the_red_test_result(self):

@@ -2643,6 +2643,83 @@ run_case "worker verification yields a verified record without code credit" pass
    done &&
    git commit -q --amend -m "$(verification_message "$tip" verification-only valid)" && verified'
 
+section "Changed scope after finished work"
+# started LAYOUT: an approved feature. finished LAYOUT: its first task is done.
+started() {
+  layout=$1
+  if [ "$1" = standalone ]; then project && code_repo=.; else team_setup && code_repo=../team; fi &&
+    planned_feature
+}
+finished() {
+  started "$1" &&
+    if [ "$1" = standalone ]; then red && green; else team_red && team_green; fi &&
+    first=$(short "$code_repo") && both_bases verified "COVERED $first by 999 T1: "
+}
+# plan_second CRITERIA: approves an open T2 together with any change to the spec.
+plan_second() {
+  printf '\n## T2: More\n- Criteria: %s\n- Test commit: none\n- Done: no\n' "$1" >> "$ft" &&
+    commit_all "$approved"
+}
+# second CRITERIA: builds T2 test-first with its own test.
+second() {
+  record="Test: test_more | Command: python3 tests/test_more.py"
+  failing="Red 999 T2: Criterion: $1 | $record | Revision: working tree | Expected: no more | Observed: 1 failure"
+  mkdir -p "$code_repo/tests" && echo "def test_more(): assert more" > "$code_repo/tests/test_more.py" || return 1
+  if [ "$layout" = standalone ]; then
+    commit_all "Test more
+
+$failing"
+  else
+    (cd ../team && commit_all "Test more")
+  fi && added=$(git -C "$code_repo" rev-parse HEAD) &&
+    awk -v h="$added" '/^## T2:/ {n=1} n && /^- Test commit:/ {$0 = "- Test commit: " h} {print}' "$ft" > "$ft.tmp" &&
+    mv "$ft.tmp" "$ft" && echo more >> "$code_repo/more.py" || return 1
+  if [ "$layout" = companion ]; then
+    commit_all "Record the failing test
+
+$failing" && (cd ../team && commit_all "Add more") || return 1
+    record="$record | Implementation: $(git -C ../team rev-parse HEAD)"
+  fi
+  edit "$ft" "s/^- Done: no/- Done: yes/" && commit_all "Finish more
+
+Green 999 T2: $record | Result: pass"
+}
+for layout in standalone companion; do
+  run_case "$layout keeps finished work after a new criterion" pass \
+    'finished $layout && echo "- AC3: Given two words, when counted, then the result is 2." >> "$fs" &&
+     plan_second AC3 && both_bases verified "COVERED $first by 999 T1: " && second AC3 &&
+     both_bases verified "COVERED $first by 999 T1: " "COVERED $(short "$code_repo") by 999 T2: "'
+  for part in text example; do
+    run_case "$layout needs new work for a changed criterion $part" pass \
+      'finished $layout && kept=$(grep -A5 "^## T1:" "$ft") &&
+       if [ $part = text ]; then edit "$fs" "s/then the result is 1/then the result is one/"
+       else edit "$fs" "s/\"a\" gives 1/\"b\" gives 1/"; fi && commit_all "$approved" &&
+       both_bases refused "changed criterion: specs/999-fixture AC1" && ! grep -q "criterion: .*AC2" "$tmp/check.out" &&
+       plan_second AC1 && in_progress "999 AC1: " &&
+       git -C "$code_repo" update-ref refs/anchor/base refs/remotes/origin/main &&
+       refused "changed criterion: specs/999-fixture AC1" && git -C "$code_repo" update-ref -d refs/anchor/base &&
+       second AC1 && both_bases verified "COVERED $first by 999 T1: " "COVERED $(short "$code_repo") by 999 T2: " &&
+       [ "$(grep -A5 "^## T1:" "$ft")" = "$kept" ]'
+  done
+  run_case "$layout ignores white space in a criterion" pass \
+    'finished $layout && edit "$fs" "s/Given one word, when/Given  one word,  when/" &&
+     ! git diff --quiet && commit_all "$approved" && both_bases verified "COVERED $first by 999 T1: "'
+  run_case "$layout refuses work before the first approval" "scope order:" \
+    'started $layout && git reset -q --soft HEAD~1 && git commit -qm "Draft the fixture" &&
+     if [ $layout = standalone ]; then red && green; else team_red && team_green; fi &&
+     echo "Approved later." >> "$fs" && commit_all "$approved" && both_bases refused "scope order:"'
+  run_case "$layout refuses a first approval that arrives with the finished task" "scope order:" \
+    'started $layout && git reset -q --soft HEAD~1 && git commit -qm "Draft the fixture" &&
+     if [ $layout = standalone ]; then red && green; else team_red && team_green; fi &&
+     echo "Approved now." >> "$fs" && git add -A &&
+     git commit -q --amend -m "$(git log -1 --format=%B)" -m "Approval: user" && both_bases refused "scope order:"'
+done
+run_case "a new criterion cannot arrive with the finished task that claims it" "changed criterion: specs/999-fixture AC3" \
+  'project && planned_feature && red && echo "- AC3: Late" >> "$fs" && first_task "- Criteria: AC1, AC2, AC3" && green &&
+   git commit -q --amend -m "$approved
+
+$green_line" && both_bases refused "changed criterion: specs/999-fixture AC3"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

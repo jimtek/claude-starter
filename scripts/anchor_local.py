@@ -321,6 +321,8 @@ def run_checks(home, project, team, operation, *, default_branch, selection=None
             if base is None:
                 base = default_check_base((home, project, team), default_branch)
             trusted_base(dict(base_sha=base))
+            if project != team and os.environ.get("ANCHOR_WORKFLOW_BASE"):
+                env["ANCHOR_WORKFLOW_BASE"] = os.environ["ANCHOR_WORKFLOW_BASE"]
             if os.environ.get("ANCHOR_REQUIRED_CHECKS"):
                 env["ANCHOR_REQUIRED_CHECKS"] = os.environ["ANCHOR_REQUIRED_CHECKS"]
             if os.environ.get("ANCHOR_TEST_APPROVAL"):
@@ -814,6 +816,7 @@ def review_context(evidence, revision, pin):
     from pr_candidate import INDEPENDENT_EVIDENCE_PROTOCOL, required_checks
     required_checks(project, evidence.args[2])
     context = digest([evidence.binding, pin, INDEPENDENT_EVIDENCE_PROTOCOL, runtimes, profile, list(profile["commands"]),
+                      os.environ.get("ANCHOR_WORKFLOW_BASE"),
                       os.environ.get("ANCHOR_UPGRADE_PREVIEW"), os.environ.get("ANCHOR_TEST_APPROVAL"),
                       os.environ.get("ANCHOR_REQUIRED_CHECKS")])
     return profile, runtimes[0], context

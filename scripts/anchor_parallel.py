@@ -1342,7 +1342,7 @@ def _progress_data(record, team, pending):
 def _verify_progress(store, record, candidate, notices):
     """Check the proposed pair without touching the original indexes or refs."""
     import tempfile
-    from pr_candidate import snapshot, mapped_test_paths, path_approvals
+    from pr_candidate import snapshot, mapped_test_paths, path_approvals, workflow_base
 
     project, team = Path(candidate["project"]), Path(candidate["code"])
     paths, evidence, message = _progress_data(record, team, candidate)
@@ -1378,6 +1378,9 @@ def _verify_progress(store, record, candidate, notices):
                    GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
                    ANCHOR_CHECK_PLAN=json.dumps(required),
                    ANCHOR_TEAM_TEST_PATHS="\n".join(patterns), ANCHOR_PATH_HISTORY=json.dumps(history))
+        anchor = workflow_base(store.project, store.team, candidate["project_commit"])
+        if anchor:
+            env["ANCHOR_WORKFLOW_REVISION"] = anchor
         result = subprocess.run(["/bin/sh", "-c", validator, "checker", "--protected-evidence",
                                  base, os.path.relpath(code, workflow)], cwd=workflow,
                                 capture_output=True, text=True, env=env)

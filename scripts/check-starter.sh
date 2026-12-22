@@ -1171,11 +1171,30 @@ fi
 eligible=
 before=
 if [ "$evidence" = verified ]; then
-  # Older work was approved before this rule arrived on the first-parent line.
-  # shortcut: a checker that was copied with no commit has no cutoff, so all work counts as new.
-  cutoffs=$(git log --first-parent -m --format='%H %P' -S'Workflow evidence NOT VERIFIED' \
-    -- scripts/check-starter.sh) || history_failure "the first-parent cutoff"
-  before=$(printf '%s\n' "$cutoffs" | tail -n 1 | cut -d' ' -f2)
+  # Never let a marker introduced on the feature branch shorten coverage.
+  workflow_base=$base
+  if [ "$code" != . ]; then
+    if [ "$independent" = yes ]; then
+      workflow_base=${ANCHOR_WORKFLOW_REVISION-}
+    else
+      workflow_base=$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}') || workflow_base=
+    fi
+  fi
+  if [ -n "$workflow_base" ]; then
+    cutoffs=$(git log --first-parent -m --format='%H %P' -S'Workflow evidence NOT VERIFIED' \
+      "$workflow_base" -- scripts/check-starter.sh) || history_failure "the first-parent cutoff"
+    before=$(printf '%s\n' "$cutoffs" | tail -n 1 | cut -d' ' -f2)
+    # A first approved installation can grandfather only the established
+    # history. The preview parent might already contain candidate work.
+    if [ -z "$cutoffs" ] && [ "$code" = . ] && [ "$independent" = yes ] &&
+      [ -n "${ANCHOR_UPGRADE_COMMIT-}" ] &&
+      git show "$ANCHOR_UPGRADE_COMMIT:scripts/check-starter.sh" | grep -Fq 'Workflow evidence NOT VERIFIED'; then
+      before=$(git merge-base "$base" "$ANCHOR_UPGRADE_COMMIT^") || history_failure "the approved upgrade base"
+    fi
+    if [ -n "$before" ] && ! git merge-base --is-ancestor "$before" HEAD; then
+      history_failure "the earlier workflow boundary"
+    fi
+  fi
   older=0
   why='A behavior change needs a scope that a human approved. A status field alone does not prove that decision.'
   for committed_dir in "$inputs"/specs/*; do

@@ -652,6 +652,33 @@ def verify(project, team, feature, *, worker=None, evidence=None):
     print("Verified code commit " + revisions[team])
 
 
+def workflow_base(project, team, revision):
+    """Bind a private companion history decision to the registered pair."""
+    raw = os.environ.get("ANCHOR_WORKFLOW_BASE")
+    if not raw or project == team:
+        return None
+    try:
+        data = json.loads(raw)
+        expected = [os.environ.get("ANCHOR_REGISTERED_PROJECT", str(project)),
+                    os.environ.get("ANCHOR_REGISTERED_TEAM", str(team))]
+        base = data["workflow"]
+        if data["roots"] != expected or not re.fullmatch(HASH, base):
+            raise ValueError
+        if base.encode() not in git(project, "rev-list", "--first-parent", revision, "--").splitlines():
+            raise ValueError
+        # A shared Git ancestor can predate adoption of this team.
+        rules = "docs/adopted-repo.md"
+        if not git(project, "ls-tree", base, "--", rules).startswith(b"100644 blob "):
+            raise ValueError
+        paths = re.findall(r"(?m)^- Code repo: *\x60?([^\x60\r\n]+?)\x60? *$",
+                           git(project, "show", base + ":" + rules).decode())
+        if len(paths) != 1 or os.path.normpath(paths[0]) != os.path.relpath(team, project):
+            raise ValueError
+        return base
+    except (KeyError, ValueError, TypeError, subprocess.CalledProcessError):
+        raise ValueError("restore the approved companion workflow base for this registration") from None
+
+
 def approved_upgrade(project, team, revision, base):
     """Only a trusted host can supply the original private upgrade preview."""
     raw = os.environ.get("ANCHOR_UPGRADE_PREVIEW")
@@ -674,7 +701,7 @@ def approved_upgrade(project, team, revision, base):
         if (not isinstance(source, str) or not source or previous["source"] != source
                 or previous["commit"] != preview["baseline"] or preview["target"] == preview["baseline"]):
             raise ValueError("baseline mismatch")
-        candidates = git(project, "rev-list", "--parents", base + ".." + revision, "--").decode()
+        candidates = git(project, "rev-list", "--first-parent", "--parents", base + ".." + revision, "--").decode()
         matches = []
         for row in candidates.splitlines():
             commit, *parents = row.split()
@@ -840,6 +867,7 @@ def isolated_checks(project, team, operation, worker):
                 upgrade = approved_upgrade(project, team, revisions["project_commit"], base)
                 history = path_approvals(project, team)
                 request.update(validator=script, evidence=dict(base=base, pin=pin, test_paths=paths,
+                               workflow_base=workflow_base(project, team, revisions["project_commit"]),
                                path_history=history, upgrade=upgrade, required_checks=required_checks(project, team),
                                digest=hashlib.sha256(script.encode()).hexdigest()))
             process = subprocess.run(

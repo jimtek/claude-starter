@@ -101,6 +101,15 @@ such as `Edit(../acme-api/tests/**)` protects nothing, and Claude Code gives no
 warning. `scripts/check-starter.sh` rejects it in a companion. It also rejects a full
 test path with one slash, or one outside the team's repo.
 
+## Companion history
+
+For older companion work the trusted host supplies `ANCHOR_WORKFLOW_BASE`
+as a JSON object. Set `roots` to the canonical workflow and team paths
+in registration order. Set `workflow` to the full approved workflow commit
+on the first-parent line. Verify the installed upgrade before recording
+this boundary. Keep it private and repeat verification when it changes.
+Never use a team commit or the candidate's checker as this decision.
+
 ## Approved test paths
 
 At the existing test protection decision, keep the agreed patterns relative

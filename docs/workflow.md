@@ -910,6 +910,16 @@ history. It cannot authenticate the human decision.
 | Typographical correction | No |
 | Refactoring that preserves behavior | No, but it needs regression verification |
 
+### Older work
+
+Read the first introduction of workflow evidence on the established
+first-parent line. In a standalone project start at the trusted default
+branch. A first approved upgrade covers only shared history before the
+upgrade. Check every candidate change outside that approved tree.
+In a companion use the approved workflow revision for protected checks.
+An ordinary local check uses the companion tracking branch when available.
+Without a trusted boundary grant no historical exemption.
+
 ### Approved scope
 Only the developer's explicit decision approves a spec. The approval commit
 changes `spec.md`, holds `Status: approved` and `Approval: user`, and has the

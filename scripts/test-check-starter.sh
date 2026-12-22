@@ -2412,6 +2412,34 @@ Proof 999 T1: $setup_proof | Commits: $other" &&
      echo retry >> "$ft" && commit_all "$batch" && verified'
 done
 
+section "Companion setup approval order"
+setup_pair() {
+  ANCHOR_CHECK_PLAN=$(python3 - "$@" <<'PYTHON'
+import json, sys
+approval, base, prior, tip, fault = sys.argv[1:]
+command = "scripts/check-format.sh"
+before = dict(command=command, revision=prior, count=1, status=0, observation="accepts bad code")
+after = dict(before, revision=tip, observation="rejects bad code")
+item = dict(approval=approval, command=command, before=before, after=after)
+if fault != "missing":
+    boundary = dict(workflow=approval, code=base, task="999 T1", command=command)
+    if fault == "late": boundary["code"] = tip
+    if fault == "other": boundary["task"] = "999 T2"
+    item["boundary"] = boundary
+print(json.dumps({"999 T1":dict(setup=item)}))
+PYTHON
+  ) && export ANCHOR_CHECK_PLAN
+}
+for fault in missing late other; do
+  run_case "setup refuses $fault companion decision" pass \
+    'team_setup && base=$(git -C ../team rev-parse HEAD) && kind_feature "" &&
+     approval=$(git rev-parse HEAD) && (cd ../team && change format.sh) &&
+     tip=$(git -C ../team rev-parse HEAD) && proof "$setup_proof | Commits: $tip" &&
+     setup_pair "$approval" "$base" "$base" "$tip" "$fault" &&
+     refused "$ep setup" && ! grep -q "^COVERED" "$tmp/check.out" &&
+     setup_pair "$approval" "$base" "$base" "$tip" valid && verified'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

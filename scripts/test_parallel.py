@@ -4803,6 +4803,34 @@ class RedEvidenceTests(IntegrationFixture):
                     sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
                     checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
 
+    def test_collection_rejects_late_setup_approval(self):
+        import os
+        import anchor_parallel as a
+        from unittest.mock import patch
+        tasks = self.repo / self.feature / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("## T3: Work", "## T3: Work\n- Tests: format"))
+        git(self.repo, "commit", "-qam", "Approve format\n\nApproval: user")
+        approval = git(self.repo, "rev-parse", "HEAD")
+        record, root = self.worker(True)
+        base = record["binding"]["code_commit"]
+        tip = self.commit(root, "format", "ready", "Setup")
+        fields = dict(Check="format", Before="accepts bad input", After="rejects bad input", Result="pass")
+        proof = self.result(root, "T3", None, "setup", evidence=fields)
+        proof["checks"][0]["command"] = "format"
+        before = dict(command="format", revision=base, status=0, count=1, observation=fields["Before"])
+        after = dict(before, revision=tip, observation=fields["After"])
+        boundary = dict(task="001 T3", workflow=approval, code=tip, command="format")
+        setup = dict(command="format", approval=approval, before=before, after=after, boundary=boundary)
+        data = dict(roots=[str(self.repo),str(self.team)], tasks={"001 T3":dict(setup=setup)})
+        def collect():
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                return a.collect(self.store, self.restart(), "T3", "host-T3", proof, approved=True)
+        with self.assertRaisesRegex(ValueError, "setup"):
+            collect()
+        self.assertEqual(record, self.restart())
+        boundary["code"] = base
+        self.assertEqual(collect()["state"]["workers"]["T3"]["stage"], "ready")
+
     def test_setup_retry_keeps_the_verified_commit(self):
         import os
         import anchor_parallel as a

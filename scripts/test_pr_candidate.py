@@ -1825,6 +1825,37 @@ class CandidateTests(unittest.TestCase):
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
             self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
 
+    def test_setup_approval_precedes_both_runs(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        team, base, approval = self.companion_base()
+        (team / "input").write_text("sample")
+        prior = commit(team)
+        (team / "check").write_text("ready")
+        tip = commit(team)
+        before = dict(command="format", observation="before", revision=prior, status=0, count=1)
+        after = dict(before, observation="after", revision=tip)
+        item = dict(approval=approval, command="format", before=before, after=after)
+        data = dict(roots=[str(self.repo), str(team)], tasks={"001 T1":dict(setup=item)})
+        boundary = dict(task="001 T1", workflow=approval, code=base, command="format")
+        other = git(team, "commit-tree", "HEAD^{tree}", "-m", "Other history")
+        for wrong in (None, dict(code=tip), dict(code=other), dict(workflow=tip),
+                      dict(command="other"), dict(task="001 T2")):
+            if wrong:
+                item["boundary"] = dict(boundary, **wrong)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "setup"):
+                    v.required_checks(self.repo, team)
+        for revision in (base, prior):
+            item["boundary"] = dict(boundary, code=revision)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                self.assertEqual(v.required_checks(self.repo, team), data["tasks"])
+        data["roots"].reverse()
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            with self.assertRaisesRegex(ValueError, "registration"):
+                v.required_checks(self.repo, team)
+
     def test_setup_check_matches_approval(self):
         import os
         import pr_candidate as v

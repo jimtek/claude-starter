@@ -44,6 +44,7 @@ GROUPS = [
         "test_worker_refreshes_only_candidate_revisions",
         "test_protected_fetch_binds_the_configured_branch",
         "test_upgrade_coverage_matches_the_approved_tree",
+        "test_changed_requirements_prevent_reuse",
         "test_incomplete_batch_cannot_reach_review",
         "test_path_approval_survives_relocation_and_reuse",
         "test_relocated_companion_preserves_test_paths",

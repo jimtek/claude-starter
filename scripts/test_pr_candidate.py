@@ -1693,6 +1693,23 @@ class CandidateTests(unittest.TestCase):
         self.follow_up(self.base)
         self.assertIn("review evidence changed", self.verify(False).stderr)
 
+    def test_required_results_match_the_implementation(self):
+        import os
+        import pr_candidate as verifier
+        from unittest.mock import patch
+        revision = git(self.repo, "rev-parse", "HEAD")
+        result = dict(command="lint", revision=revision, count=1, status=0)
+        entry = dict(test="count", command="test", also=["lint"], results=[result])
+        data = dict(roots=[str(self.repo)] * 2, tasks={"001 T1": entry})
+        for bad in (dict(status=False), dict(count=0), dict(revision="HEAD"), dict(command="other")):
+            entry["results"] = [dict(result, **bad)]
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "required"):
+                    verifier.required_checks(self.repo, self.repo)
+        entry["results"] = [result]
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(verifier.required_checks(self.repo, self.repo), data["tasks"])
+
     def test_focused_candidate_runs_required_checks(self):
         self.check.write_text("#!/bin/sh\nexit 1\n")
         self.accelerate()

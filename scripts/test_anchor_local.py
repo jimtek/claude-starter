@@ -3085,6 +3085,26 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             git(repo, "reset", "-q", "--hard", upgrade)
             self.assertEqual(checked(approval), upgrade)
 
+    def test_changed_requirements_prevent_reuse(self):
+        import json, os
+        from unittest.mock import patch
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            evidence = local.LocalEvidence(home, project, team)
+            revision, tip = heads()
+            entry = dict(test="count", command="test", also=[])
+            data = dict(roots=[str(project), str(team)], tasks={"001 T1": entry})
+            def context():
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    return local.review_context(evidence, revision, active.pin)[2]
+            with local.verified_session(args[:3], "main") as (active, unused):
+                original = context()
+                entry.update(also=["lint"], results=[])
+                with self.assertRaisesRegex(ValueError, "required"):
+                    context()
+                entry["results"] = [dict(command="lint", revision=tip, count=1, status=0)]
+                self.assertNotEqual(context(), original)
+
     def test_incomplete_batch_cannot_reach_review(self):
         import os, json
         from unittest.mock import patch

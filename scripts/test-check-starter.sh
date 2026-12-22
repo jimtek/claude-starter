@@ -2019,6 +2019,54 @@ run_case "a batch cannot omit the same required caller at both levels" pass \
    commit_all "$(batch_message evidence)" && refused "workflow evidence: cannot read" &&
    git commit -q --amend -m "$(batch_message evidence callers)" && verified'
 
+section "Required caller results"
+caller_plan() {
+  ANCHOR_CHECK_PLAN=$(python3 - "$1" "$2" <<'PYTHON'
+import json, sys
+revision, fault = sys.argv[1:]
+also = ["caller", "lint"]
+checks = [dict(command=c, revision=revision, status=0, count=1) for c in reversed(also)]
+if fault in also:
+    checks = [c for c in checks if c["command"] != fault]
+elif fault == "failed":
+    checks[0]["status"] = 1
+elif fault == "empty":
+    checks[0]["count"] = 0
+elif fault == "stale":
+    checks[0]["revision"] = "0"*40
+elif fault == "contradiction":
+    checks.append(dict(checks[0], status=1))
+elif fault == "primary":
+    also, checks = [], []
+entry = dict(test="test_count", command="python3 tests/test_count.py", also=also)
+if fault != "absent":
+    entry["results"] = checks
+if fault == "suite":
+    entry["observed"] = dict(test="test_count", command="suite", revision=revision)
+print(json.dumps({"999 T1":entry}))
+PYTHON
+  ) || return 1
+  export ANCHOR_CHECK_PLAN
+}
+for layout in standalone companion; do
+  run_case "$layout requires each successful caller result at the implementation" pass \
+    'if [ "$layout" = companion ]; then
+       team_setup && planned_feature && team_red && team_green && tip=$(git -C ../team rev-parse HEAD)
+     else
+       project && planned_feature && red && green && tip=$(git rev-parse HEAD)
+     fi &&
+     for fault in absent caller lint failed empty stale contradiction; do
+       caller_plan "$tip" "$fault" && refused "$tf has no matching passing command" || exit 1
+     done &&
+     caller_plan "$tip" valid && verified && caller_plan "$tip" primary && verified'
+done
+run_case "an equivalent suite still needs caller results" pass \
+  'project && planned_feature && red &&
+   green_line="Green 999 T1: Test: test_count | Command: suite | Result: pass" && green &&
+   tip=$(git rev-parse HEAD) && caller_plan "$tip" suite && full=$ANCHOR_CHECK_PLAN &&
+   ANCHOR_CHECK_PLAN=$(echo "$full" | python3 -c "import json,sys; d=json.load(sys.stdin); next(iter(d.values()))[\"results\"].pop(); print(json.dumps(d))") &&
+   refused "$tf has no matching passing command" && ANCHOR_CHECK_PLAN=$full && verified'
+
 section "Exception outcomes"
 for outcome in failed skipped "pass and fail"; do
   run_case "verification refuses $outcome" pass \

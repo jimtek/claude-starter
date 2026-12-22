@@ -4619,6 +4619,28 @@ class MergeProgressTests(WorkflowFixture):
     def test_three_automatic_workers_check_both_merges(self):
         self.exercise(True, "auto", 3)
 
+    def test_merge_rejects_incomplete_results(self):
+        import anchor_parallel as a
+        record, ids = self.prepare(True, "auto", 3)
+        for missing in (3, 2, 0):
+            def check(project, code, revision, tasks):
+                checks = [dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                          for i in range(len(tasks))]
+                if len(tasks) == missing:
+                    checks.pop()
+                return dict(project_commit=git(project, "rev-parse", "HEAD"), checks=checks)
+
+            def combine():
+                return a.combine(self.restart(), self.repo, self.team, self.root / str(missing), ids,
+                                 check, approved=set(ids), requires={}, integrated=())
+            if missing:
+                with self.assertRaisesRegex(ValueError, "required"):
+                    combine()
+            else:
+                self.assertEqual(combine()["selected"], ids)
+            self.assertEqual(self.restart(), record)
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+
     def test_each_merge_requires_the_approved_commands(self):
         import anchor_parallel as a
         record, ids = self.prepare(True, "auto", 3)

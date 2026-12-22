@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 
 ANCHOR_WORKER_PROTOCOL = 1
-INDEPENDENT_EVIDENCE_PROTOCOL = 1
+INDEPENDENT_EVIDENCE_PROTOCOL = 2
 
 
 def docker(runtime, *argv, stdin=None, capture=False):
@@ -133,6 +133,10 @@ def suite(q, session, runtime):
     if operation != "readiness":
         binding = q["evidence"]
         validator = q["validator"]
+        if (type(binding.get("protocol")) is not int or binding["protocol"] != INDEPENDENT_EVIDENCE_PROTOCOL
+                or verifier.INDEPENDENT_EVIDENCE_PROTOCOL != INDEPENDENT_EVIDENCE_PROTOCOL):
+            raise ValueError("incompatible evidence request")
+        verifier.require_checker_protocol(validator)
         if (not validator or hashlib.sha256(validator.encode()).hexdigest() != binding["digest"]
                 or not re.fullmatch(verifier.HASH, binding["pin"])
                 or binding["base"] != verifier.session_base()):
@@ -152,7 +156,8 @@ def suite(q, session, runtime):
             detail = (error.output or b"")[:8192].decode(errors="replace")
             raise ValueError("independent workflow evidence failed: " + json.dumps(detail)) from None
         notices = output.decode().splitlines()
-        if "Workflow evidence verified" not in notices:
+        if ("Workflow evidence verified" not in notices
+                or notices.count(f"anchor-evidence-v{INDEPENDENT_EVIDENCE_PROTOCOL}") != 1):
             raise ValueError("independent evidence is incomplete")
         report = dict(receipt=binding, notices=notices)
         if copies[0] != copies[1]:

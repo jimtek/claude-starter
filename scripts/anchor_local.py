@@ -15,6 +15,8 @@ if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pr_candidate import HASH, WORKFLOW_FILES, within
 
+INDEPENDENT_EVIDENCE_PROTOCOL = 2
+
 
 def roots(home, project, team):
     pair = [Path(root).resolve(strict=True) for root in (project, team)]
@@ -165,7 +167,7 @@ CONTROLS = {
                                  "INDEPENDENT_EVIDENCE_PROTOCOL"),
     "scripts/anchor_git.py": ("ANCHOR_GIT_PROTOCOL",),
     "scripts/anchor_worker.py": ("ANCHOR_WORKER_PROTOCOL", "INDEPENDENT_EVIDENCE_PROTOCOL"),
-    "scripts/anchor_local.py": (),
+    "scripts/anchor_local.py": ("INDEPENDENT_EVIDENCE_PROTOCOL",),
     "scripts/merge_check.py": (),
 }
 
@@ -179,9 +181,15 @@ def validate_installation(stage, pin, *, create=False):
     files = {line.split(b"\t", 1)[1] for line in entries if line.startswith((b"100644 ", b"100755 "))}
     if any(name.encode() not in files for name in (*WORKFLOW_FILES, *CONTROLS)):
         raise ValueError("incomplete distribution")
+    import pr_candidate as verifier
+    if verifier.INDEPENDENT_EVIDENCE_PROTOCOL != INDEPENDENT_EVIDENCE_PROTOCOL:
+        raise ValueError("incompatible evidence verifier")
+    checker = distribution_git(source, "cat-file", "blob", pin + ":scripts/check-starter.sh")
+    verifier.require_checker_protocol(checker.decode())
     for name, protocols in CONTROLS.items():
         data = distribution_git(source, "cat-file", "blob", pin + ":" + name)
-        if any(f"{key} = 1".encode() not in data.splitlines() for key in protocols):
+        versions = {"INDEPENDENT_EVIDENCE_PROTOCOL": INDEPENDENT_EVIDENCE_PROTOCOL}
+        if any(f"{key} = {versions.get(key, 1)}".encode() not in data.splitlines() for key in protocols):
             raise ValueError("incompatible installed controls")
         try:
             compile(data, name, "exec")
@@ -834,6 +842,7 @@ def review_checks(evidence, feature, base, heads, pin, force_full, *, sources=No
         return proof, None
     if check_proof(evidence, feature, heads[0], pin, prior, coverage_base) != proof["context"]:
         return dict(ran=["scripts/run-checks.sh"], reused=[], context=proof["context"],
+                    protocol=INDEPENDENT_EVIDENCE_PROTOCOL,
                     reason="incomplete check proof"), None
     if sources is not None:
         sources.update(prior)
@@ -844,7 +853,8 @@ def select_checks(evidence, feature, base, heads, pin, force_full, sources):
     """Calculate one selection so replay can walk back one round at a time."""
     import pr_candidate as verifier
     home, project, team = evidence.args
-    result = dict(ran=["scripts/run-checks.sh"], reused=[], reason="no approved map or runtime")
+    result = dict(ran=["scripts/run-checks.sh"], reused=[], protocol=INDEPENDENT_EVIDENCE_PROTOCOL,
+                  reason="no approved map or runtime")
     try:
         profile, runtime, result["context"] = review_context(evidence, heads[0], pin)
         commands = profile["commands"]
@@ -1038,6 +1048,8 @@ def check_proof(evidence, feature, revision, pin, sources, coverage_base=None):
         while True:
             record = evidence.original(key)
             proof = record["verification"].copy()
+            if type(proof.get("protocol")) is not int or proof["protocol"] != INDEPENDENT_EVIDENCE_PROTOCOL:
+                return None
             if proof.pop("coverage_base", None) != coverage_base:
                 return None
             heads = record["heads"]

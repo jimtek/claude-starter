@@ -565,8 +565,10 @@ After successful review checks read the JSON lines array in
 `$notices_dir/result`. Pass these notices to the reviewer as private data.
 Ignore worker logs for this decision. A missing result stops review.
 
-Use a launcher, verifier and supervisor with independent evidence protocol
-1. A successful generic probe or an older review cannot supply the
+Use independent evidence protocol 2 for the controller, verifier, checker,
+parallel coordinator and supervisor. This version requires the same setup
+record, prior companion decision, exact completion inputs and literal Git
+paths. Upgrade the trusted controls together before protected work. A successful generic probe or an older review cannot supply the
 required evidence receipt. Preserve older reports. When proof predates
 the current capability, restore compatible controls and run fresh isolated
 checks before publication. Keep the same registered review mode.

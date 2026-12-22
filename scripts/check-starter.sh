@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks that the starter's files and safeguards are intact and that feature
 # approvals are consistent. Needs jq or python3.
+INDEPENDENT_EVIDENCE_PROTOCOL=2
 independent=no
 if [ "${1-}" = --protected-evidence ]; then
   [ "$#" = 3 ] || exit 2
@@ -2469,7 +2470,9 @@ if [ "$failures" -gt 0 ]; then
   exit 1
 fi
 case $evidence in
-  verified) echo "Workflow evidence verified" ;;
+  verified)
+    if [ "$independent" = yes ]; then echo "anchor-evidence-v$INDEPENDENT_EVIDENCE_PROTOCOL"; fi
+    echo "Workflow evidence verified" ;;
   progress) echo "Workflow evidence IN PROGRESS, not verified" ;;
   none) echo "Structure valid. Workflow evidence NOT VERIFIED: no Git history" ;;
 esac

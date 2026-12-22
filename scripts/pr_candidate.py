@@ -933,6 +933,12 @@ def mapped_test_paths(project, team, revision):
     return result
 
 
+def require_checker_protocol(script):
+    declarations = [line for line in script.splitlines() if line.startswith("INDEPENDENT_EVIDENCE_PROTOCOL=")]
+    if declarations != [f"INDEPENDENT_EVIDENCE_PROTOCOL={INDEPENDENT_EVIDENCE_PROTOCOL}"]:
+        raise ValueError("incompatible evidence checker, restore the trusted distribution")
+
+
 def probe_evidence(worker, directory):
     """Probe in private storage, without a candidate request or host secrets."""
     try:
@@ -941,7 +947,8 @@ def probe_evidence(worker, directory):
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as error:
         raise ValueError("cannot probe independent evidence support, restore the worker and retry") from error
-    if result.stdout.strip() != f"anchor-evidence-v{INDEPENDENT_EVIDENCE_PROTOCOL}".encode():
+    expected = f"anchor-evidence-v{INDEPENDENT_EVIDENCE_PROTOCOL}".encode()
+    if result.stdout not in (expected, expected + b"\n"):
         raise ValueError("incompatible evidence worker, upgrade the supervisor and retry")
 
 
@@ -973,6 +980,7 @@ def isolated_checks(project, team, operation, worker):
             path = os.environ.get("ANCHOR_VALIDATOR")
             if path and operation != "readiness":
                 script = Path(path).read_text()
+                require_checker_protocol(script)
                 pin = os.environ["ANCHOR_VALIDATOR_PIN"]
                 base = session_base()
                 if not base or not re.fullmatch(HASH, pin) or not script:
@@ -981,6 +989,7 @@ def isolated_checks(project, team, operation, worker):
                 upgrade = approved_upgrade(project, team, revisions["project_commit"], base)
                 history = path_approvals(project, team)
                 request.update(validator=script, evidence=dict(base=base, pin=pin, test_paths=paths,
+                               protocol=INDEPENDENT_EVIDENCE_PROTOCOL,
                                workflow_base=workflow_base(project, team, revisions["project_commit"]),
                                path_history=history, upgrade=upgrade, required_checks=required_checks(project, team),
                                digest=hashlib.sha256(script.encode()).hexdigest()))
@@ -1006,7 +1015,10 @@ def isolated_checks(project, team, operation, worker):
                     raise ValueError("candidate moved during checks")
             if "evidence" in request:
                 notices = result.get("notices")
-                if (result.get("receipt") != request["evidence"] or not isinstance(notices, list)
+                receipt = result.get("receipt")
+                if (not isinstance(receipt, dict) or type(receipt.get("protocol")) is not int
+                        or receipt["protocol"] != INDEPENDENT_EVIDENCE_PROTOCOL
+                        or receipt != request["evidence"] or not isinstance(notices, list)
                         or not all(isinstance(line, str) for line in notices)):
                     raise ValueError("missing or stale independent evidence")
                 output = os.environ.get("ANCHOR_NOTICES")
@@ -1021,7 +1033,7 @@ def isolated_checks(project, team, operation, worker):
 
 
 PIN_PROTOCOL = 1
-INDEPENDENT_EVIDENCE_PROTOCOL = 1
+INDEPENDENT_EVIDENCE_PROTOCOL = 2
 EVIDENCE_PROTOCOL = 1
 GIT_POLICY_PROTOCOL = 1
 WORKFLOW_FILES = (
@@ -1071,6 +1083,8 @@ def pinned(project, team, args):
     if f"PIN_PROTOCOL = {PIN_PROTOCOL}".encode() not in script.splitlines():
         raise ValueError("incompatible pin: retry with a trusted revision supporting isolated verification")
     if args.command == "protected":
+        if "scripts/check-starter.sh" in files:
+            require_checker_protocol(files["scripts/check-starter.sh"].decode())
         capability = f"INDEPENDENT_EVIDENCE_PROTOCOL = {INDEPENDENT_EVIDENCE_PROTOCOL}".encode()
         if capability not in script.splitlines():
             raise ValueError("incompatible evidence verifier, restore a compatible trusted pin and retry")

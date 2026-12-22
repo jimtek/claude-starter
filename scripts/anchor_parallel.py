@@ -12,6 +12,8 @@ from anchor_git import command as protected_git, protected_branch
 from anchor_local import atomic_save, digest, read_reference
 from pr_candidate import HASH, within
 
+INDEPENDENT_EVIDENCE_PROTOCOL = 2
+
 
 def approved_tasks(project):
     """Read the current feature only. Preserve task order in the mapping."""
@@ -1434,6 +1436,9 @@ def _verify_progress(store, record, candidate, notices):
     import tempfile
     from pr_candidate import snapshot, mapped_test_paths, path_approvals, workflow_base
 
+    import pr_candidate as verifier
+    if verifier.INDEPENDENT_EVIDENCE_PROTOCOL != INDEPENDENT_EVIDENCE_PROTOCOL:
+        raise ValueError("incompatible evidence verifier")
     project, team = Path(candidate["project"]), Path(candidate["code"])
     paths, evidence, message = _progress_data(record, team, candidate)
     feature = record["binding"]["feature"]
@@ -1481,6 +1486,7 @@ def _verify_progress(store, record, candidate, notices):
                                      "commit", "--allow-empty", "-q", "-F", "-"), input=message.encode(), check=True)
         subprocess.run(protected_git(code, "update-ref", "refs/anchor/base", base), check=True)
         validator = Path(__file__).with_name("check-starter.sh").read_text()
+        verifier.require_checker_protocol(validator)
         env = dict(PATH=os.environ["PATH"], HOME=directory, GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
                    ANCHOR_CHECK_PLAN=json.dumps(required),
@@ -1491,10 +1497,11 @@ def _verify_progress(store, record, candidate, notices):
         result = subprocess.run(["/bin/sh", "-c", validator, "checker", "--protected-evidence",
                                  base, os.path.relpath(code, workflow)], cwd=workflow,
                                 capture_output=True, text=True, env=env)
-        if result.returncode or "Workflow evidence verified" not in result.stdout.splitlines():
+        if (result.returncode or "Workflow evidence verified" not in result.stdout.splitlines()
+                or result.stdout.splitlines().count(f"anchor-evidence-v{INDEPENDENT_EVIDENCE_PROTOCOL}") != 1):
             raise ValueError("Combined evidence refused: " + result.stdout + result.stderr)
         notices.extend(line for line in result.stdout.splitlines() if line.startswith("REVIEW "))
-        return digest([message, planned])
+        return digest([INDEPENDENT_EVIDENCE_PROTOCOL, message, planned])
 
 
 def save_progress(store, record, project, team):
@@ -1542,7 +1549,7 @@ def save_progress(store, record, project, team):
     if f"- Spec: {feature}" not in working[2].partition("## Current work\n")[2].partition("\n## ")[0].splitlines():
         raise ValueError("Active feature changed during progress save")
     planned = _progress_files(original, original, evidence, feature)
-    if pending.get("progress_proof") and pending["progress_proof"] != digest([message, planned]):
+    if pending.get("progress_proof") and pending["progress_proof"] != digest([INDEPENDENT_EVIDENCE_PROTOCOL, message, planned]):
         raise ValueError("Recheck the original verified progress evidence")
     updates = _progress_files(original, working, evidence, feature)
     branch = "refs/heads/" + (record["binding"]["target"] if project == team else "main")

@@ -262,9 +262,13 @@ Only after both runs pass, echo the exact evidence binding as `receipt`
 and return the validator output lines as `notices` with the run result.
 Keep that output separate from candidate logs. Treat all values as data.
 Before setup or dispatch, the supervisor must answer `--anchor-probe`
-with exactly `anchor-evidence-v1` on stdout and exit zero. It receives
-no request or credentials for this probe. The approved verifier and
-installed worker must both declare independent evidence protocol 1.
+with exactly `anchor-evidence-v2` on stdout and exit zero. It receives
+no request or credentials for this probe. Require independent evidence
+protocol 2 in the controller, verifier, worker and checker. Bind the integer
+`protocol` to both request and receipt. Require the checker capability line
+alongside verified evidence before releasing any result. An older receipt
+requires fresh verification. Leave Git, launcher and authentication
+protocols unchanged.
 The probe establishes compatibility only. Every protected result still
 needs the matching receipt. Keep the existing installation on failure.
 

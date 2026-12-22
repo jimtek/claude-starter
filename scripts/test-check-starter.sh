@@ -3181,6 +3181,7 @@ snapshot_run() {
       git update-ref refs/anchor/base FETCH_HEAD && git remote remove origin) &&
     (cd "$shots/copy" && git remote remove origin && git config core.hooksPath .githooks && "$@")
 }
+# shellcheck disable=SC2034
 older_notice='NOTICE older tasks: 1 task'
 run_case "an upgraded companion keeps older work with only the starter remote" pass \
   'older_companion && verified "$older_notice" && snapshot_run verified "$older_notice" &&
@@ -3235,6 +3236,7 @@ run_case "an advanced default branch gives no approval to a rule" "is approved o
 
 section "Corrected records after a delivery"
 # wrong SED: SED breaks the last record, and the check refuses it. The commit is published.
+# shellcheck disable=SC2034
 wrong() {
   line=$(git log -1 --format=%B | grep -E "^(Green|Proof|Recovered) ") && reworded "$1" &&
     published=$(git rev-parse HEAD) && check_copy 1 "  Fact: "

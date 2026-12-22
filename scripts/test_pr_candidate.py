@@ -2292,6 +2292,41 @@ if mode == "nonzero":
         (session / "base").write_text(base)
         return patch.dict(os.environ, ANCHOR_SESSION=str(session))
 
+    def test_snapshot_preserves_historical_path_boundaries(self):
+        import os
+        import pr_candidate as verifier
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready")
+        base = commit(team)
+        (team / "guide.md").write_text("guide")
+        change = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        (self.repo / "CLAUDE.md").write_text("- Test paths: tests/**\n@docs/adopted-repo.md\n")
+        (self.feature / "spec.md").write_text("Status: approved\nApproval: user\n## Acceptance criteria\n- AC1: Guide\n")
+        self.tasks.write_text("Status: approved\n## T1: Guide\n- Criteria: AC1\n- Done: no\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Scope\n\nApproval: user")
+        workflow = git(self.repo, "rev-parse", "HEAD")
+        self.tasks.write_text(self.tasks.read_text().replace("Done: no", "Done: yes"))
+        git(self.repo, "commit", "-qam", "Document\n\nProof 001 T1: documentation | Location: guide.md | "
+            "Old: missing | Correction: add | Verified: read | Diff: unchanged behavior | Checks: none available | "
+            "Commits: " + change)
+        with self.session_base(base):
+            copies = verifier.snapshot(self.repo, team, self.root / "relocated")
+        for boundary, expected in [(change, 1), (base, 0)]:
+            history = [dict(workflow=workflow, code=boundary, paths=["tests/**"])]
+            result = subprocess.run([SCRIPT.with_name("check-starter.sh"), "--protected-evidence", base,
+                                     copies["code"]], cwd=copies["project"], text=True, capture_output=True,
+                                    env=dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)))
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            self.assertIn("FAIL test path approval" if expected else "Workflow evidence verified", result.stdout)
+            if expected:
+                self.assertNotIn("COVERED ", result.stdout)
+
     def test_snapshot_names_the_trusted_base(self):
         for layout, team in self.base_layouts():
             base, feature = self.advanced_base(team)

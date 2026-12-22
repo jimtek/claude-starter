@@ -2043,6 +2043,59 @@ run_case "a draft remains structural until approval" pass \
    scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
    grep -Fxq "Workflow evidence verified" "$tmp/check.out"'
 
+section "Test path ancestry"
+companion_boundary() {
+  ANCHOR_PATH_HISTORY=$(printf '[{"workflow":"%s","code":"%s","paths":["tests/**"]}]' "$1" "$2")
+  export ANCHOR_PATH_HISTORY
+}
+run_case "late approval cannot cover the test or its own boundary" pass \
+  'team_setup && workflow=$(git rev-parse HEAD) && base=$(git -C ../team rev-parse HEAD) &&
+   planned_feature && team_red && test_tip=$(git -C ../team rev-parse HEAD) && team_green &&
+   companion_boundary "$workflow" "$(git -C ../team rev-parse HEAD)" && refused "test path approval" &&
+   companion_boundary "$workflow" "$test_tip" && portable_result 1 "test path approval" &&
+   companion_boundary "$workflow" "$base" && verified'
+run_case "an exception cannot use a later path decision" pass \
+  'team_setup && workflow=$(git rev-parse HEAD) && base=$(git -C ../team rev-parse HEAD) &&
+   planned_feature && (cd ../team && change guide.md) && tip=$(git -C ../team rev-parse HEAD) &&
+   proof "$doc_proof | Commits: $tip" && companion_boundary "$workflow" "$tip" &&
+   refused "test path approval" && companion_boundary "$workflow" "$base" && verified'
+path_read_error() {
+  real_git=$(command -v git) && export real_git edge && mkdir bin &&
+    cat > bin/git <<'EOF'
+#!/bin/sh
+case " $* " in
+  *" merge-base --is-ancestor $edge "*) exit 128 ;;
+esac
+exec "$real_git" "$@"
+EOF
+  chmod +x bin/git && PATH="$PWD/bin:$PATH" && export PATH
+}
+run_case "a Git ancestry error cannot select an older pattern" pass \
+  'project && planned_feature && decision=$(git rev-parse HEAD) &&
+   export ANCHOR_PATH_HISTORY="$decision tests/**" &&
+   red && edge="$decision $(git rev-parse HEAD)" && green &&
+   path_read_error && refused "test path approval" && edge=disabled && verified'
+for stage in correction "intervening change"; do
+  run_case "a path history error stops classification of the $stage" pass \
+    'project && planned_feature && decision=$(git rev-parse HEAD) &&
+     export ANCHOR_PATH_HISTORY="$decision tests/**" && red &&
+     change tests/test_count.py && fix=$(git rev-parse HEAD) &&
+     change docs/handoff.md && intervening=$(git rev-parse HEAD) &&
+     echo "- Test fixes: $fix correction" >> "$ft" && green &&
+     if [ "$stage" = correction ]; then edge="$decision $fix"; else edge="$decision $intervening"; fi &&
+     path_read_error && refused "test path approval" && edge=disabled && verified'
+done
+run_case "a side branch needs an earlier decision before a merge" pass \
+  'team_setup && workflow=$(git rev-parse HEAD) && base=$(git -C ../team rev-parse HEAD) &&
+   planned_feature && (cd ../team && git checkout -qb side && change guide.md) &&
+   side=$(git -C ../team rev-parse HEAD) &&
+   (cd ../team && git checkout -q - && change other.md && base_here &&
+    git merge -q --no-ff -m "Merge guide" side) &&
+   proof "$doc_proof | Commits: $side" &&
+   companion_boundary "$workflow" "$(git -C ../team rev-parse HEAD^1)" &&
+   refused "test path approval" && companion_boundary "$workflow" "$base" &&
+   verified "COVERED $(short ../team "$side") by 999 T1: guide.md"'
+
 section "Approved stub coverage"
 stub_plan() {
   ANCHOR_CHECK_PLAN=$(python3 - "$1" "$2" <<'PYTHON'

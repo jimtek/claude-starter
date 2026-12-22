@@ -3233,6 +3233,45 @@ run_case "an advanced default branch gives no approval to a rule" "is approved o
   'project && code_repo=. && planned_feature && approval "$fs" "$rule" && commit_all "Use the rule" &&
    base_here && next_feature && advance && refused "scope approval: $fs is approved only by a rule"'
 
+section "Corrected records after a delivery"
+# wrong SED: SED breaks the last record, and the check refuses it. The commit is published.
+wrong() {
+  line=$(git log -1 --format=%B | grep -E "^(Green|Proof|Recovered) ") && reworded "$1" &&
+    published=$(git rev-parse HEAD) && check_copy 1 "  Fact: "
+}
+# corrected LINE: a new commit holds the complete corrected record.
+corrected() { echo note >> "$fp" && commit_all "Correct the record
+
+$1"; }
+# after_each_delivery: the check passes now and after each delivery with new work.
+after_each_delivery() {
+  both_bases verified || return 1
+  for how in records squash merge; do
+    here=$(git rev-parse HEAD) tip=$(git -C "$code_repo" rev-parse HEAD) trunk=$(git -C "$code_repo" rev-parse refs/remotes/origin/main)
+    deliver $how && next_branch && advance && both_bases verified && new_work &&
+      git -C "$code_repo" update-ref refs/remotes/origin/main "$trunk" &&
+      git -C "$code_repo" reset -q --hard "$tip" && git reset -q --hard "$here" || return 1
+  done
+}
+for layout in standalone companion; do
+  for kind in documentation tests-only verification-only refactoring; do
+    # shellcheck disable=SC2034
+    case $kind in
+      documentation) fault="s/ | Verified: [^|]*|/ |/" ;;
+      tests-only) fault="s/ | Defect: [^|]*|/ |/" ;;
+      verification-only) fault="s/ | Result: pass//" ;;
+      refactoring) fault="s/ | Covered: [^|]*|/ |/" ;;
+    esac
+    run_case "$layout keeps a corrected $kind record after a delivery" pass \
+      'layout_project && exception $kind && wrong "$fault" &&
+       if [ $layout:$kind = standalone:documentation ]; then line="$line | Commits: $published"; fi &&
+       corrected "$line" && after_each_delivery'
+  done
+  run_case "$layout refuses two records of one kind in a candidate commit" "workflow evidence: cannot read the records" \
+    'finished $layout && git commit -q --amend -m "$(git log -1 --format=%B)
+$(git log -1 --format=%B | grep "^Green" | sed "s/test_count.py/other.py/")"'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

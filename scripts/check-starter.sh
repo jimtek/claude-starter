@@ -565,6 +565,7 @@ inputs=.
 if [ "$history" = yes ]; then
   inputs=$(mktemp -d) || history_failure "temporary feature inputs"
   trap 'rm -rf "$inputs"' EXIT
+  revising=
   entries=$(git ls-tree -r "$workflow_head" -- specs) || history_failure "the committed feature files"
   while read -r mode type oid path; do
     case $path in
@@ -582,6 +583,12 @@ if [ "$history" = yes ]; then
     mkdir -p "$inputs/$folder" || history_failure "$folder"
     git cat-file blob "$oid" > "$inputs/$path" || history_failure "$path"
     [ "$(status "$inputs/$path")" = approved ] || continue
+    # A draft that nobody committed changes no evidence. Read the committed file.
+    if [ "$independent" = no ] && [ -f "$path" ] && [ "$(status "$path")" = draft ]; then
+      revising="$revising
+$folder"
+      continue
+    fi
     staged=$(git --literal-pathspecs ls-files --stage -- "$path") || history_failure "the index for $path"
     [ "$staged" = "$(printf '100644 %s 0\t%s' "$oid" "$path")" ] ||
       feature_failure "$path" "differs in the index"
@@ -1230,6 +1237,11 @@ if [ "$evidence" = verified ]; then
     [ -d "$committed_dir" ] || continue
     dir=${committed_dir#"$inputs"/}
     spec=$dir/spec.md
+    # A removed document is not a draft.
+    if [ "$(find "$inputs/$dir" -name '*.md' | wc -l)" -eq 3 ] && grep -q '^Status: draft' "$inputs/$dir"/*.md; then
+      revising="$revising
+$dir"
+    fi
     [ "$(status "$inputs/$spec")" = approved ] || continue
     mark=$failures
     next="Spec drafting, planning and test creation stay possible. Run /anchor spec-feature $dir, then run scripts/check-starter.sh again."
@@ -1650,7 +1662,8 @@ EOF
     echo "REVIEW stub $stub: inspect the code repository with git show --no-ext-diff --no-textconv $stub"
   }
   # Print each changed criterion as AC1:open or AC1:none. Compare the text and
-  # the examples of one criterion, without white space. A row of SCOPES holds
+  # the examples of one criterion, without white space. A later paragraph at the
+  # left margin belongs to no criterion. A row of SCOPES holds
   # the task, its state, its criteria and the revision of its approved scope.
   changed_criteria() {
     python3 -I - "$workflow_head" "$1" "$2" <<'PY'
@@ -1661,7 +1674,7 @@ def criteria(rev):
         return {}
     text = subprocess.check_output(["git", "show", rev + ":" + path]).decode()
     return {block.split(":")[0][2:]: block.split()
-            for block in re.findall(r"(?ms)^- AC\d+:.*?(?=^- AC\d+:|^#|\Z)", text)}
+            for block in re.findall(r"(?ms)^- AC\d+:.*?(?=^- AC\d+:|^#|^[ \t]*\n(?=\S)|\Z)", text)}
 now, seen, states = criteria(head), {}, {}
 for task, state, listed, rev in map(str.split, scopes.strip().splitlines()):
     if state != "open" and rev not in seen:
@@ -2564,6 +2577,30 @@ EOF
     done
   done <<EOF
 $eligible
+EOF
+  # The finished work of a revision in draft is not verified. Name its commits,
+  # so that a local run can tell them from work that no task covers.
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    number=${dir#specs/} number=${number%%-*}
+    if printf '%s\n' "$eligible" | grep -Fxq "$dir"; then
+      progress="$progress
+  $number: a revision is in draft, not verified"
+      continue
+    fi
+    records=$(feature_records "$dir" "$number") || continue
+    tasks=$(awk "$task_states" "$inputs/$dir/tasks.md") || history_failure "$dir/tasks.md"
+    while read -r id state criteria hashes; do
+      [ "$state" = "done" ] || continue
+      for h in $hashes $(printf '%s\n' "$records" | awk -v task="$id:" '$4 == task' | grep -Eo '[0-9a-f]{40,64}'); do
+        if full=$(resolve "$h"); then stubs="$stubs
+$full"; fi
+      done
+    done <<IN
+$tasks
+IN
+  done <<EOF
+$(printf '%s\n' "$revising" | sort -u)
 EOF
   exec 3>&-
   if [ "$older_tasks" -gt 0 ]; then

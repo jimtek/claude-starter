@@ -1801,6 +1801,23 @@ class CandidateTests(unittest.TestCase):
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
             self.assertEqual(verifier.required_checks(self.repo, self.repo), data["tasks"])
 
+    def test_primary_result_matches_the_named_test(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        result = dict(test="count", command="test", revision=self.base, status=0, count=1)
+        entry = dict(test="count", command="test", also=[])
+        plan = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        for bad in (dict(test="other"), dict(status=False), dict(count=0), dict(command="lint"),
+                    dict(revision="HEAD"), dict(count=True)):
+            entry["primary"] = dict(result, **bad)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                with self.assertRaisesRegex(ValueError, "primary"):
+                    v.required_checks(self.repo, self.repo)
+        entry["primary"] = result
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), plan["tasks"])
+
     def test_required_results_match_the_implementation(self):
         import os
         import pr_candidate as verifier

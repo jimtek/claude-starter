@@ -3145,6 +3145,27 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             return
         self.fail("missing companion")
 
+    def test_primary_proof_controls_reuse(self):
+        import json, os
+        from unittest.mock import patch
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            workflow, tip = heads()
+            primary = dict(test="count", command="test", revision=tip, count=1, status=0)
+            entry = dict(test="count", command="test", also=[], primary=primary)
+            data = dict(roots=[str(project),str(team)], tasks={"001 T1":entry})
+            evidence = local.LocalEvidence(home, project, team)
+            def context():
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    return local.review_context(evidence, workflow, active.pin)[2]
+            with local.verified_session(args[:3], "main") as (active, unused):
+                original = context()
+                primary["status"] = 1
+                with self.assertRaisesRegex(ValueError, "primary"):
+                    context()
+                primary.update(status=0, count=2)
+                self.assertNotEqual(original, context())
+
     def test_changed_requirements_prevent_reuse(self):
         import json, os
         from unittest.mock import patch

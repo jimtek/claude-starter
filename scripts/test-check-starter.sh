@@ -2016,7 +2016,7 @@ run_case "a batch cannot omit the same required caller at both levels" pass \
   'team_setup && planned_feature && (cd ../team && plain_test) &&
    first_task "- Test commit: $(git -C ../team rev-parse HEAD)" &&
    (cd ../team && change count.py) && first_task "- Done: yes" &&
-   export ANCHOR_CHECK_PLAN="{\"999 T1\":{\"test\":\"test_count\",\"command\":\"python3 tests/test_count.py\",\"also\":[\"check callers\"]}}" &&
+   export ANCHOR_CHECK_PLAN="{\"999 T1\":{\"test\":\"test_count\",\"command\":\"python3 tests/test_count.py\",\"also\":[\"check callers\"],\"primary\":{\"test\":\"test_count\",\"command\":\"python3 tests/test_count.py\",\"revision\":\"$(git -C ../team rev-parse HEAD)\",\"status\":0,\"count\":1}}}" &&
    commit_all "$(batch_message evidence)" && refused "workflow evidence: cannot read" &&
    git commit -q --amend -m "$(batch_message evidence callers)" && verified'
 
@@ -2098,10 +2098,11 @@ run_case "a side branch needs an earlier decision before a merge" pass \
 
 section "Approved stub coverage"
 stub_plan() {
-  ANCHOR_CHECK_PLAN=$(python3 - "$1" "$2" <<'PYTHON'
+  ANCHOR_CHECK_PLAN=$(python3 - "$1" "$2" "$(git -C "$repo" rev-parse HEAD)" <<'PYTHON'
 import json, sys
 stub = dict(task="999 T1", revision=sys.argv[1], paths=[sys.argv[2]])
-print(json.dumps({"999 T1":dict(test="test_count", command="python3 tests/test_count.py", also=[], stub=stub)}))
+primary = dict(test="test_count", command="python3 tests/test_count.py", revision=sys.argv[3], count=1, status=0)
+print(json.dumps({"999 T1":dict(test=primary["test"], command=primary["command"], also=[], stub=stub, primary=primary)}))
 PYTHON
   ) || return 1
   export ANCHOR_CHECK_PLAN
@@ -2149,6 +2150,8 @@ elif fault == "contradiction":
 elif fault == "primary":
     also, checks = [], []
 entry = dict(test="test_count", command="python3 tests/test_count.py", also=also)
+entry["primary"] = dict(test="test_count", command="suite" if fault == "suite" else entry["command"],
+                        revision=revision, count=1, status=0)
 if fault != "absent":
     entry["results"] = checks
 if fault == "suite":
@@ -2305,6 +2308,26 @@ run_case "a companion needs the earlier team revision at approval" pass \
      ANCHOR_CHECK_PLAN=$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); next(iter(d.values())).update(scope=dict(workflow=sys.argv[2], code=sys.argv[3], implementation=sys.argv[4])); print(json.dumps(d))" "$selection" "$workflow" "$boundary" "$tip") &&
      if [ "$boundary" = "$tip" ]; then refused "scope order:"; else verified; fi || exit 1
    done'
+
+section "Observed primary result"
+for fault in absent status count revision test command; do
+  run_case "matching primary command still needs proof of $fault" pass \
+    'project && planned_feature && red && green && caller_plan "$(git rev-parse HEAD)" primary &&
+     valid=$ANCHOR_CHECK_PLAN &&
+     ANCHOR_CHECK_PLAN=$(python3 - "$valid" "$fault" <<"PYTHON"
+import json,sys
+data=json.loads(sys.argv[1])
+entry=data["999 T1"]
+fault=sys.argv[2]
+if fault=="absent":
+    del entry["primary"]
+else:
+    entry["primary"][fault]={"status":1,"count":0,"revision":"0"*40,"test":"other","command":"lint"}[fault]
+print(json.dumps(data))
+PYTHON
+     ) && refused "$tf has no matching passing command" &&
+     ANCHOR_CHECK_PLAN=$valid && verified'
+done
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

@@ -307,6 +307,14 @@ class RecoveryRecordTests(unittest.TestCase):
 
 class BatchFixture(unittest.TestCase):
     def setUp(self):
+        from unittest.mock import patch
+        # Supply only the host observation. Exercise production validation.
+        def observed(project, team, record, task, revision):
+            entry = record["binding"]["required_checks"][task]
+            return dict(test=entry["test"], command=entry["command"], revision=revision, status=0, count=1)
+        self.host_results = patch("anchor_parallel._read_primary", side_effect=observed, create=True)
+        self.host_results.start()
+        self.addCleanup(self.host_results.stop)
         if not getattr(self, "real_progress", False):
             # These unit repositories omit the project history and checker.
             from unittest.mock import patch
@@ -4629,6 +4637,33 @@ class MergeProgressTests(WorkflowFixture):
     def test_three_automatic_workers_check_both_merges(self):
         self.exercise(True, "auto", 3)
 
+    def test_merge_requires_primary_observation_at_each_revision(self):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(True, "auto", 3)
+        for missing in (2, 3, 0):
+            def check(project, code, revision, tasks):
+                observed.stage = len(tasks)
+                return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                            checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                    for i in range(len(tasks))])
+            original = a._read_primary
+            def observed(project, team, saved, key, revision):
+                item = original(project, team, saved, key, revision)
+                if getattr(observed, "stage", None) == missing:
+                    item["status"] = 1
+                return item
+            def combine():
+                return a.combine(record, self.repo, self.team, self.root / str(missing), ids,
+                                 check, approved=set(ids), requires={}, integrated=())
+            with patch.object(a, "_read_primary", side_effect=observed):
+                if missing:
+                    with self.assertRaisesRegex(ValueError, "primary"):
+                        combine()
+                else:
+                    self.assertEqual(combine()["selected"], ids)
+            self.assertEqual(self.restart(), record)
+
     def test_merge_rejects_incomplete_results(self):
         import anchor_parallel as a
         record, ids = self.prepare(True, "auto", 3)
@@ -4780,6 +4815,30 @@ class RedEvidenceTests(IntegrationFixture):
             self.assertEqual(self.restart(), record)
             self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
         ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_batch_primary_result_requires_verified_execution(self):
+        import os
+        from unittest.mock import patch
+        import anchor_parallel as a
+        self.host_results.stop()
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
+        tip = self.commit(root, "T3.txt", "ready", "Implement")
+        proof = self.result(root, "T3", first)
+        primary = dict(test="test_T3", command="run tests", status=0, count=1, revision=tip)
+        entry = dict(test="test_T3", command="run tests", also=[])
+        data = dict(roots=[str(self.repo), str(self.team)], tasks={"001 T3":entry})
+        for bad in (None, dict(primary, revision=first), dict(primary, test="other"), dict(primary, count=0)):
+            entry["primary"] = bad
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "primary"):
+                    a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+            self.assertEqual(self.restart(), record)
+        entry["primary"] = primary
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            ready = a.collect(self.store, self.restart(), "T3", "host-T3", proof, approved=True)
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_collection_requires_prior_scope(self):

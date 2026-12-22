@@ -1801,6 +1801,30 @@ class CandidateTests(unittest.TestCase):
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
             self.assertEqual(verifier.required_checks(self.repo, self.repo), data["tasks"])
 
+    def test_recovery_requires_matching_observations(self):
+        import os
+        from unittest.mock import patch
+        import pr_candidate as v
+        (self.repo / "feature").write_text("implemented")
+        tip = commit(self.repo)
+        before = dict(test="count", command="check", revision=self.base, status=1, count=1, failure="missing")
+        after = dict(test="count", command="check", revision=tip, status=0, count=1)
+        decision = dict(task="001 T1", revision=tip, accepted=True, reason="shared")
+        proof = dict(before=before, after=after, expected="missing", decision=decision)
+        entry = dict(test="count", command="check")
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        for bad in (dict(before=dict(before, status=0)), dict(before=dict(before, count=0)),
+                    dict(before=dict(before, failure="unrelated error")), dict(after=dict(after, test="other")),
+                    dict(after=dict(after, revision=self.base)), dict(decision=dict(decision, task="001 T2")),
+                    dict(decision=dict(decision, accepted=1)), dict(decision=dict(decision, reason=" "))):
+            entry["recovery"] = dict(proof, **bad)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "recovery"):
+                    v.required_checks(self.repo, self.repo)
+        entry["recovery"] = proof
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
+
     def test_setup_check_matches_approval(self):
         import os
         import pr_candidate as v

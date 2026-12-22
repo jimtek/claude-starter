@@ -3145,6 +3145,34 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             return
         self.fail("missing companion")
 
+    def test_declined_recovery_cannot_authorize_publication(self):
+        import json, os
+        from unittest.mock import patch
+        from test_pr_candidate import commit
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            workflow, base = heads()
+            (team / "count").write_text("implemented")
+            tip = commit(team)
+            before = dict(test="count", command="check", revision=base, status=1, count=1, failure="missing")
+            after = dict(test="count", command="check", revision=tip, status=0, count=1)
+            decision = dict(task="001 T1", revision=tip, accepted=False, reason="shared")
+            proof = dict(before=before, after=after, expected="missing", decision=decision)
+            data = dict(roots=[str(project),str(team)], tasks={"001 T1":dict(test="count", command="check", recovery=proof)})
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                def context():
+                    with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                        return local.review_context(evidence, workflow, active.pin)[2]
+                with self.assertRaisesRegex(ValueError, "recovery"):
+                    context()
+                decision["accepted"] = True
+                current = context()
+                decision["revision"] = base
+                with self.assertRaisesRegex(ValueError, "recovery"):
+                    context()
+                self.assertTrue(current)
+
     def test_unproved_setup_blocks_delivery(self):
         import os, json
         from unittest.mock import patch

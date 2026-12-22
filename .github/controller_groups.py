@@ -49,6 +49,7 @@ GROUPS = [
         "test_late_approval_blocks_delivery",
         "test_primary_proof_controls_reuse",
         "test_unproved_setup_blocks_delivery",
+        "test_declined_recovery_cannot_authorize_publication",
         "test_changed_requirements_prevent_reuse",
         "test_incomplete_batch_cannot_reach_review",
         "test_path_approval_survives_relocation_and_reuse",

@@ -2349,6 +2349,39 @@ run_case "setup cannot substitute the command after approval" pass \
    refused "$ep setup" && reproof "$(echo "$setup_proof" | sed "s/check-format/other/")" &&
    refused "$ep setup" && reproof "$setup_proof" && verified'
 
+section "Recovery decision and outcome"
+for failure in "pass" "0 failures" "skipped" "syntax error"; do
+  run_case "recovery cannot use $failure as a demonstrated failure" pass \
+    'project && planned_feature && combined && recovered && good=$(git log -1 --format=%B) &&
+     git commit -q --amend -m "$(echo "$good" | sed "s/Failure: 1 failure/Failure: $failure/")" &&
+     refused "$rv" && ! grep -q "^COVERED" "$tmp/check.out" &&
+     git commit -q --amend -m "$good" && verified "$rv_notice"'
+done
+for decision in "declined, shared" "pending" "accepted" "accepted, declined" "I think this is fine"; do
+  run_case "recovery requires an affirmative decision instead of $decision" pass \
+    'project && planned_feature && combined && recovered && good=$(git log -1 --format=%B) &&
+     git commit -q --amend -m "$(echo "$good" | sed "s/Decision: .*/Decision: $decision/")" &&
+     refused "$rv" && ! grep -q "recovered verification, not test-first" "$tmp/check.out" &&
+     git commit -q --amend -m "$good" && verified "$rv_notice"'
+done
+run_case "protected recovery needs an independent demonstration and decision" pass \
+  'project && base=$(git rev-parse HEAD) && git update-ref refs/anchor/base "$base" &&
+   planned_feature && prior=$(git rev-parse HEAD) && combined && tip=$(git rev-parse HEAD) && recovered &&
+   ! scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
+   grep -F "FAIL $rv" "$tmp/check.out" &&
+   ANCHOR_CHECK_PLAN=$(python3 - "$prior" "$tip" <<"PYTHON"
+import json,sys
+test,command="test_count","python3 tests/test_count.py"
+before=dict(test=test,command=command,revision=sys.argv[1],status=1,count=1,failure="missing count")
+after=dict(test=test,command=command,revision=sys.argv[2],status=0,count=1)
+decision=dict(task="999 T1",revision=sys.argv[2],accepted=True,reason="because the work was published")
+proof=dict(before=before,after=after,expected="missing count",decision=decision)
+print(json.dumps({"999 T1":dict(test=test,command=command,recovery=proof)}))
+PYTHON
+   ) && export ANCHOR_CHECK_PLAN &&
+   scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
+   grep -F "$rv_notice" "$tmp/check.out" && grep -Fx "Workflow evidence verified" "$tmp/check.out"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

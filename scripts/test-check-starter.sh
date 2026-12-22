@@ -1584,7 +1584,10 @@ scope_claim() {
     edit "$ft" "s/^Status: approved/Status: draft/" &&
       file=specs/999-fixture/$part.md &&
       edit "$file" "s/^Status: approved/Status: draft/" &&
-      commit_all "Return the feature to draft" && both_bases uncovered "$tip" "$app" &&
+      commit_all "Return the feature to draft" && in_progress "$tip: in progress, not verified" &&
+      git -C "$code_repo" update-ref refs/anchor/base refs/remotes/origin/main &&
+      refused "commit coverage: $tip is in progress, not verified: $app" &&
+      git -C "$code_repo" update-ref -d refs/anchor/base &&
       git rm -q "$file" && git commit -qm "Remove the draft" &&
       both_bases uncovered "$tip" "$app" && git reset -q --hard HEAD~2 &&
       both_bases covered "$tip" "$app" || return 1

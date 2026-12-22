@@ -2299,19 +2299,19 @@ section "Scope approval order"
 run_case "late approval cannot cover existing implementation" pass \
   'project && planned_feature && red && green && changed=$(git rev-parse HEAD) &&
    edit "$fs" "s/^- AC1:.*/- AC1: New scope/" && commit_all "$approved" &&
-   refused "scope order:" && git reset -q --hard "$changed" && verified'
+   refused "changed criterion: specs/999-fixture AC1" && git reset -q --hard "$changed" && verified'
 run_case "same commit cannot approve its own implementation" pass \
   'project && planned_feature && red && prior=$(git rev-parse HEAD) &&
    edit "$fs" "s/^- AC1:.*/- AC1: New scope/" && green &&
    git commit -q --amend -m "$approved
 
-$green_line" && refused "scope order:" &&
+$green_line" && refused "changed criterion: specs/999-fixture AC1" &&
    git reset -q --hard "$prior" && edit "$fs" "s/^- AC1:.*/- AC1: New scope/" &&
    commit_all "$approved" && green && verified'
 run_case "recovery does not supply prior scope" pass \
   'project && planned_feature && combined && earlier=$(git rev-parse HEAD~1) && later=$(git rev-parse HEAD) &&
    edit "$fs" "s/^- AC1:.*/- AC1: New scope/" && commit_all "$approved" &&
-   recovered "" "$earlier" "$later" && refused "scope order:" &&
+   recovered "" "$earlier" "$later" && refused "changed criterion: specs/999-fixture AC1" &&
    git reset -q --hard "$later" && recovered && verified "$rv_notice"'
 run_case "a companion needs the earlier team revision at approval" pass \
   'team_setup && base=$(git -C ../team rev-parse HEAD) && planned_feature &&

@@ -1693,6 +1693,56 @@ class CandidateTests(unittest.TestCase):
         self.follow_up(self.base)
         self.assertIn("review evidence changed", self.verify(False).stderr)
 
+    def test_structural_result_cannot_authorize_delivery(self):
+        import hashlib, os
+        import anchor_worker as worker
+        import pr_candidate as verifier
+        from unittest.mock import patch
+
+        session = self.root / "session"
+        project = session / "copies/run/candidate/tree"
+        project.parent.mkdir(parents=True)
+        init(project)
+        (project / ".claude").mkdir()
+        (project / ".claude/settings.json").write_text(json.dumps({"permissions": {"ask": ["Edit(tests/**)"]}}))
+        (project / "CLAUDE.md").write_text("- Test paths: tests/**\n")
+        spec = project / "SPEC.md"
+        spec.write_text("Status: draft\n")
+        base = commit(project)
+        git(project, "update-ref", "refs/anchor/base", base)
+        (session / "request").write_text(json.dumps(dict(roots=[str(project)] * 2)))
+        (session / "base").write_text(base)
+        source = SCRIPT.with_name("check-starter.sh").read_text()
+        binding = dict(base=base, pin=base, digest=hashlib.sha256(source.encode()).hexdigest())
+        calls = []
+
+        def container(runtime, tree, directory, checks, **kwargs):
+            if kwargs.get("capture"):
+                return subprocess.check_output(checks[0], cwd=project)
+            calls.append(checks)
+
+        def run(operation, tip):
+            q = dict(run_id="1"*32, operation=operation, project=str(project), code=str(project),
+                     code_commit=tip, project_commit=tip, validator=source, evidence=binding)
+            return worker.suite(q, session, {})
+
+        with patch.object(worker, "run_container", container), patch.dict(os.environ), \
+                patch.object(Path, "cwd", return_value=project.parents[1]), \
+                patch.object(verifier, "GIT", "git"), patch.object(verifier, "git",
+                    side_effect=lambda repo, *args: subprocess.check_output(["git", "-C", repo, *args])):
+            for operation in ("review", "merge", "verify"):
+                with self.assertRaisesRegex(ValueError, "project approval"):
+                    run(operation, base)
+            self.assertEqual(calls, [])
+            spec.write_text("Status: approved\n")
+            approved = commit(project)
+            self.assertEqual(run("review", approved)["receipt"], binding)
+            self.assertEqual(calls, [[["./scripts/run-checks.sh"]]])
+            (project / "later").write_text("behavior")
+            with self.assertRaisesRegex(ValueError, "uncovered"):
+                run("verify", commit(project))
+            self.assertEqual(len(calls), 1)
+
     def test_stub_requires_the_approved_change(self):
         import pr_candidate as verifier
         import os

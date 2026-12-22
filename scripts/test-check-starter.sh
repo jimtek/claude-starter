@@ -2020,6 +2020,29 @@ run_case "a batch cannot omit the same required caller at both levels" pass \
    commit_all "$(batch_message evidence)" && refused "workflow evidence: cannot read" &&
    git commit -q --amend -m "$(batch_message evidence callers)" && verified'
 
+section "Setup approval boundary"
+for prior in branch base; do
+  run_case "removing project approval on $prior cannot reopen setup" pass \
+    'template_repo && base_here && filled_in approved && commit_all "Approve project" &&
+     if [ "$prior" = base ]; then base_here; fi &&
+     filled_in draft && commit_all "Remove approval" && change src/later.txt &&
+     refused "project approval" && portable_result 1 "project approval" &&
+     git reset -q --hard HEAD~2 && verified && portable_result 0 "Workflow evidence verified"'
+done
+run_case "a draft remains structural until approval" pass \
+  'template_repo && base_here && base=$(git rev-parse HEAD) &&
+   git update-ref refs/anchor/base "$base" &&
+   for stage in empty code; do
+     if [ "$stage" = code ]; then change src/new.txt; fi &&
+     structure_only && portable_result 0 && ! grep -q "Workflow evidence verified" "$tmp/portable.out" &&
+     ! scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
+     grep -Fq "FAIL project approval" "$tmp/check.out" &&
+     ! grep -Fq "Workflow evidence verified" "$tmp/check.out" || exit 1
+   done &&
+   filled_in approved && commit_all "Approve setup" &&
+   scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
+   grep -Fxq "Workflow evidence verified" "$tmp/check.out"'
+
 section "Approved stub coverage"
 stub_plan() {
   ANCHOR_CHECK_PLAN=$(python3 - "$1" "$2" <<'PYTHON'

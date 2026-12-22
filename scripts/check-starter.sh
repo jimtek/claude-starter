@@ -989,6 +989,7 @@ def batch(holder, data):
             commands = {c["command"] for c in proof["checks"]}
             selection = plan.get(sys.argv[1]+" "+task)
             if selection is not None:
+                require("stub" not in selection)
                 matched = match_result(selection, fields, commands, tip)
                 # Only the validated batch reader can emit this internal marker.
                 print(holder, "Checked", tag, tip)
@@ -1463,6 +1464,52 @@ $active_globs
 EOF
     return 1
   }
+  # Check the workflow approval before treating a stub as open or complete.
+  approved_stub() {
+    [ "$(resolve "$stub")" = "$stub" ] || return 1
+    test_ref=$test_commit
+    if [ "$code" = . ]; then test_ref=${red%% *}; fi
+    stub_test=$(resolve "$test_ref") || return 1
+    [ "$stub" != "$stub_test" ] &&
+      git -C "$code" merge-base --is-ancestor "$stub" "$stub_test" &&
+      git -C "$code" merge-base --is-ancestor "$stub_test" HEAD || return 1
+    stub_paths=$(python3 -I - "$code" "${red%% *}" "$number $id" "$stub" "$independent" <<'PY'
+import json, os, subprocess, sys
+repo, red, key, revision, protected = sys.argv[1:]
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", root, *args]).decode()
+try:
+    message = git(".", "show", "-s", "--format=%B", red).splitlines()
+    if message.count("Approval: user") != 1 or sum(line.startswith("Red ") for line in message) != 1:
+        sys.exit(1)
+    parents = git(repo, "rev-list", "--parents", "-n", "1", revision, "--").split()
+    if len(parents) != 2 or parents[0] != revision:
+        sys.exit(1)
+    paths = git(repo, "diff", "--name-only", "--no-renames", "-z",
+                parents[1], revision, "--").split("\0")[:-1]
+    if not paths or not all(p.isprintable() for p in paths):
+        sys.exit(1)
+    for path in paths:
+        if not git(repo, "--literal-pathspecs", "ls-tree", revision, "--", path).startswith("100644 blob "):
+            sys.exit(1)
+    raw = os.environ.get("ANCHOR_CHECK_PLAN")
+    if protected == "yes" or raw:
+        approval = json.loads(raw or "{}")[key]["stub"]
+        if (approval["task"] != key or approval["revision"] != revision
+                or not isinstance(approval["paths"], list) or sorted(approval["paths"]) != sorted(paths)):
+            sys.exit(1)
+    print(*paths, sep="\n")
+except (KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+    sys.exit(1)
+PY
+    ) || return 1
+    while IFS= read -r stub_path; do
+      if is_test_path "$stub_path" "$stub"; then return 1; fi
+    done <<EOF
+$stub_paths
+EOF
+    echo "REVIEW stub $stub: inspect the code repository with git show --no-ext-diff --no-textconv $stub"
+  }
   # Only the successful validation branch for a task can supply commit IDs.
   credit() {
     revisions=$1
@@ -1547,6 +1594,13 @@ $(printf '%s\n' "$records" | awk -v n="$number" '$2 == "Integration" {print n, s
       red_line=${red#* }
       stub=$(field "$red_line" Stub)
       [ "$test_commit" != none ] || test_commit=
+      if [ -n "$stub" ] && ! approved_stub; then
+        refuse "stub approval: $number $id has no matching isolated stub" \
+          "An earlier commit alone cannot prove an approved declaration." \
+          "Check the exact revision, changed files, test ancestry and recorded user approval." \
+          "Restore the approved selection and retry /anchor build $id. Use recovery for prior implementation."
+        continue
+      fi
       if [ "$state" != "done" ]; then
         [ "$code" = . ] || red=
         for h in $test_commit ${red%% *}; do
@@ -1879,15 +1933,6 @@ PY
             "List only approved test changes between the test and the implementation." "$next"
           continue
         fi
-        stub_commit=
-        if [ -n "$stub" ]; then
-          if ! stub_commit=$(resolve "$stub") || [ "$stub_commit" = "$tested" ] ||
-            ! git -C "$code" merge-base --is-ancestor "$stub_commit" "$tested"; then
-            refuse "$what has a stub outside the test history" "$why" \
-              "Record the separate stub commit before the test." "$next"
-            continue
-          fi
-        fi
         outside=$(outside_tests "$tested") || history_failure "the test changes at $tested"
         if [ -n "$outside" ]; then
           refuse "$what has a combined commit: the test commit $(git -C "$code" rev-parse --short "$tested") changes a file outside the test paths:$outside" \
@@ -1936,7 +1981,7 @@ $changed
 EOF
         done
         if [ "$failures" -eq "$mark" ]; then
-          credit "$tested $implemented $stub_commit $listed"
+          credit "$tested $implemented $stub $listed"
         fi
       fi
     done <<EOF

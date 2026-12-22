@@ -723,9 +723,28 @@ def required_checks(project, team):
     if (not isinstance(data, dict) or data.get("roots") != roots or not isinstance(data.get("tasks"), dict)
             or not data["tasks"]):
         raise ValueError("restore the required checks for this registration")
-    for entry in data["tasks"].values():
+    approved_stubs = set()
+    for key, entry in data["tasks"].items():
         if not isinstance(entry, dict):
             raise ValueError("restore the required check selection")
+        if "stub" in entry:
+            try:
+                stub = entry["stub"]
+                revision = stub["revision"]
+                if (stub["task"] != key or not re.fullmatch(HASH, revision)
+                        or revision in approved_stubs or not isinstance(stub["paths"], list)
+                        or not stub["paths"]):
+                    raise ValueError
+                parents = git(team, "rev-list", "--parents", "-n", "1", revision, "--").decode().split()
+                if len(parents) != 2 or parents[0] != revision:
+                    raise ValueError
+                changed = git(team, "diff", "--no-renames", "--name-only", "-z",
+                              parents[1], revision, "--").decode().split("\0")[:-1]
+                if sorted(stub["paths"]) != sorted(changed):
+                    raise ValueError
+                approved_stubs.add(revision)
+            except (KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+                raise ValueError("restore the exact stub approval for this task and repository") from None
         # Batches carry results in the integration record. A direct selection
         # can also carry the private results of required caller and lint checks.
         if "results" not in entry:

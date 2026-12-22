@@ -964,7 +964,16 @@ line. In a companion, the lines go in companion progress commits only.
 
 - Red: add `| Stub: <commit>` when a stub exists. A standalone test commit
   holds the line. In a companion a progress commit after the team's test
-  commit holds it.
+  commit holds it. Use the full commit ID. Record the existing stub decision
+  with one `Approval: user` line in that Red message. Keep one task per
+  approval. In a companion keep this decision in the companion only.
+  For protected verification the host includes `stub` in that task's private
+  check selection. Set `task` to the same feature and task key, `revision`
+  to the full approved commit ID and `paths` to its exact code-relative
+  files. Obtain these from the approved change independently of Red.
+  The local checker verifies the record. The protected checker also
+  compares it with this selection. Review the indicated diff to confirm
+  the stub only raises and implements no behavior.
 - Green: the standalone implementation commit holds the line. In a
   companion the progress commit holds it, with
   `| Implementation: <team commit>`.

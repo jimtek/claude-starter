@@ -658,6 +658,26 @@ def save_red(store, record, task, owner, commit, fields):
     return _update_worker(store, record, task, red=red)
 
 
+def _read_primary(project, team, record, task, revision):
+    """Read host evidence separately from the worker and combined reports."""
+    from pr_candidate import required_checks
+    key = record["binding"]["feature"].split("/")[1][:3] + " " + task
+    entry = required_checks(project, team).get(key, {})
+    for result in [entry.get("primary"), *entry.get("merges", [])]:
+        if result and result["revision"] == revision:
+            return result
+    raise ValueError("missing independent primary test result")
+
+
+def _primary(project, team, record, task, revision, checks):
+    from pr_candidate import primary_result
+    result = _read_primary(project, team, record, task, revision)
+    primary_result(record["binding"]["required_checks"][task], result, revision)
+    if result["command"] not in {c["command"] for c in checks}:
+        raise ValueError("primary command missing from checks")
+    return result
+
+
 def _require_commands(record, task, checks, revision, red=None):
     """The coordinator records the selection before worker results arrive."""
     selection = record["binding"].get("required_checks", {}).get(task, {})
@@ -733,6 +753,7 @@ def collect(store, record, task, owner, proof, *, approved):
     if required:
         fields = worker["red"]["fields"] if store.project != store.team else None
         _require_commands(record, task, proof["checks"], revision, fields)
+        _primary(store.project, store.team, record, task, revision, proof["checks"])
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
                           test_history=dict(test=proof.get("test"), fixes=proof.get("fixes", [])),
@@ -1131,6 +1152,7 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
         for key in selected[:index]:
             if record["state"]["workers"][key]["proof"]["kind"] in RED_FIELDS:
                 _require_commands(record, key, report["checks"], revision)
+                _primary(project, team, record, key, revision, report["checks"])
         if index == len(selected):
             return dict(candidate, report=report, intermediate=intermediate)
         intermediate.append(dict(revision=revision, checks=_progress_checks(report["checks"], revision, code)))
@@ -1374,6 +1396,16 @@ def _verify_progress(store, record, candidate, notices):
             required[name] = dict(required[name], scope=scope)
         if evidence[key]["proof"]["kind"] in RED_FIELDS:
             _require_commands(record, key, candidate["report"]["checks"], candidate["revision"])
+            name = feature.split("/")[1][:3] + " " + key
+            proof = evidence[key]["proof"]
+            primary = _primary(store.project, store.team, record, key, proof["revision"], proof["checks"])
+            merges = []
+            for step in [*candidate["intermediate"], dict(revision=candidate["revision"],
+                                                          checks=candidate["report"]["checks"])]:
+                rev = step["revision"]
+                if rev != proof["revision"] and proof["revision"] in _git(team, "rev-list", rev).splitlines():
+                    merges.append(_primary(store.project, store.team, record, key, rev, step["checks"]))
+            required[name] = dict(required[name], primary=primary, merges=merges)
     branch = record["state"]["default_branch"]
     base = _git(team, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}")
     patterns = mapped_test_paths(store.project, store.team, candidate["project_commit"])

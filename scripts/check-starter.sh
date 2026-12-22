@@ -929,7 +929,17 @@ def passing(checks, revision):
 def git(*args):
     return subprocess.check_output(["git", "-C", sys.argv[2], *args], text=True).strip()
 
-def integration(holder, data, workers):
+def observed_primary(selection, revision, commands):
+    observations = [selection.get("primary"), *selection.get("merges", [])]
+    found = [o for o in observations if isinstance(o, dict) and o.get("revision") == revision]
+    require(len(found) == 1)
+    item = found[0]
+    passing(found, revision)
+    require(item["test"] == selection["test"] and item["command"] in commands)
+    require(item["command"] == selection["command"] or selection.get("observed") ==
+            dict(test=item["test"], command=item["command"], revision=revision))
+
+def integration(holder, data, workers, selections):
     revision = data["revision"]
     if revision in workers:
         require(not data.get("intermediate"))
@@ -955,7 +965,11 @@ def integration(holder, data, workers):
         require(right in remaining and right != left)
         required.update(remaining.pop(right))
         passing(step["checks"], merge)
-        require(required <= {c["command"] for c in step["checks"]})
+        commands = {c["command"] for c in step["checks"]}
+        require(required <= commands)
+        for tip, selection in selections.items():
+            if tip not in remaining:
+                observed_primary(selection, merge, commands)
         prior = merge
     require(not remaining)
     if sys.argv[2] == ".":
@@ -979,6 +993,7 @@ def match_result(selection, fields, commands, revision):
 
 def batch(holder, data):
     workers = {}
+    selections = {}
     integrated = oid(data["revision"])
     passing(data["checks"], integrated)
     git("merge-base", "--is-ancestor", integrated, "HEAD")
@@ -1011,6 +1026,8 @@ def batch(holder, data):
             if selection is not None:
                 require("stub" not in selection)
                 matched = match_result(selection, fields, commands, tip)
+                observed_primary(selection, tip, {matched})
+                selections[tip] = selection
                 # Only the validated batch reader can emit this internal marker.
                 print(holder, "Checked", tag, tip)
             else:
@@ -1047,7 +1064,7 @@ def batch(holder, data):
                   matched, "| Implementation:", tip, "| Result: pass")
 
     if workers:
-        integration(holder, data, workers)
+        integration(holder, data, workers, selections)
 
 try:
     plan = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}"))
@@ -2002,6 +2019,13 @@ also = plan.get("also")
 if (not isinstance(also, list) or any(not isinstance(c, str) or not c.strip() for c in also)
         or (plan.get("test"), plan.get("command")) != (test, expected)):
     sys.exit(1)
+if not test.startswith("walkthrough "):
+    primary = plan.get("primary")
+    if (not isinstance(primary, dict) or primary.get("revision") != revision
+            or primary.get("test") != test or primary.get("command") != passed
+            or type(primary.get("count")) is not int or primary["count"] < 1
+            or type(primary.get("status")) is not int or primary["status"] != 0):
+        sys.exit(1)
 if not checked:
     results = plan.get("results", [])
     if not isinstance(results, list) or len(results) != len(set(also)):

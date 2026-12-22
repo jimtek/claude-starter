@@ -740,6 +740,20 @@ def path_approvals(project, team):
         raise ValueError("restore the approved test paths for this registration") from None
 
 
+def primary_result(selection, result, revision):
+    """Validate an independent observation, including a named test in a suite."""
+    if (not isinstance(result, dict) or not isinstance(revision, str) or not re.fullmatch(HASH, revision)
+            or result.get("revision") != revision or not result.get("test")
+            or result["test"] != selection.get("test") or not result.get("command")
+            or type(result.get("count")) is not int or result["count"] < 1
+            or type(result.get("status")) is not int or result["status"] != 0):
+        raise ValueError("repeat the primary test at the selected revision")
+    if (result["command"] != selection.get("command")
+            and selection.get("observed") != dict(test=result["test"], command=result["command"], revision=revision)):
+        raise ValueError("verify the primary test in the substitute suite")
+    return result
+
+
 def required_checks(project, team):
     raw = os.environ.get("ANCHOR_REQUIRED_CHECKS")
     if not raw:
@@ -754,6 +768,17 @@ def required_checks(project, team):
     for key, entry in data["tasks"].items():
         if not isinstance(entry, dict):
             raise ValueError("restore the required check selection")
+        if "primary" in entry or "merges" in entry:
+            merges = entry.get("merges", [])
+            if not isinstance(merges, list):
+                raise ValueError("invalid primary merge observations")
+            seen = set()
+            for item in [entry.get("primary"), *merges]:
+                revision = item.get("revision") if isinstance(item, dict) else None
+                primary_result(entry, item, revision)
+                if revision in seen:
+                    raise ValueError("conflicting primary observations")
+                seen.add(revision)
         if "scope" in entry:
             try:
                 scope = entry["scope"]

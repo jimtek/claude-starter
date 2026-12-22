@@ -959,6 +959,16 @@ in `also`. Preserve the selection in the coordinator's private binding as
 of order. A substitute suite requires an independently verified `observed`
 entry naming the test, command and exact revision.
 
+For executable tests, obtain `primary` from an independent observation.
+Record the named `test`, actual `command`, full `revision`, positive `count`
+and integer `status` of zero. Matching command text alone proves nothing.
+For an equivalent suite also keep the matching `observed` entry.
+Supply `merges` as a list of the same observations for every intermediate
+and final merge that contains this task. Use one observation per revision.
+Refresh these private inputs before collection, at each merge callback,
+on restart and before integration. Never copy them from worker messages.
+Approved walkthroughs keep their separate proof.
+
 For protected checks the trusted host supplies `ANCHOR_REQUIRED_CHECKS`
 with the registered `roots` and a `tasks` mapping keyed by feature number
 and task, for example `001 T1`. Each value carries `test`, `command`, `also`

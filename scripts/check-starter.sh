@@ -1003,6 +1003,15 @@ def batch(holder, data):
     workers = {}
     selections = {}
     integrated = oid(data["revision"])
+    def within(tip):
+        return subprocess.run(["git", "-C", sys.argv[2], "merge-base", "--is-ancestor", integrated, tip],
+                              stderr=subprocess.DEVNULL).returncode == 0
+    merged = within(sys.argv[6]) and (integrated != sys.argv[6] or any(i["commits"] for i in data["tasks"].values()))
+    if sys.argv[2] != "." and (merged or not within("HEAD")):
+        for task in data["tasks"]:
+            require(re.fullmatch("T[1-9][0-9]*", task))
+            print(holder, "Delivered", sys.argv[1] + " " + task + ":")
+        return
     passing(data["checks"], integrated)
     git("merge-base", "--is-ancestor", integrated, "HEAD")
     require(data["tasks"])
@@ -1038,7 +1047,7 @@ def batch(holder, data):
         tag = sys.argv[1] + " " + task + ":"
         if kind in ("build", "tests-only"):
             commands = {c["command"] for c in proof["checks"]}
-            selection = plan.get(sys.argv[1]+" "+task)
+            selection = None if merged else plan.get(sys.argv[1]+" "+task)
             if selection is not None:
                 require("stub" not in selection)
                 matched = match_result(selection, fields, commands, tip)
@@ -1231,6 +1240,12 @@ if [ "$evidence" = verified ]; then
       history_failure "the earlier workflow boundary"
     fi
   fi
+  # A merged user approval stays valid when a squash removes its commit.
+  merged_approval() {
+    [ "$code" = . ] && git merge-base --is-ancestor "$base" "$2" &&
+      merged_spec=$(document_at "$base" "$1") && printf '%s\n' "$merged_spec" | grep -q "$approved_status" &&
+      printf '%s\n' "$merged_spec" | grep -qx 'Approval: user' && git diff --quiet "$base" "$2" -- "$1"
+  }
   older=0
   why='A behavior change needs a scope that a human approved. A status field alone does not prove that decision.'
   for committed_dir in "$inputs"/specs/*; do
@@ -1260,6 +1275,7 @@ $dir"
       fi
     fi
     value=$(approval "$inputs/$spec")
+    if [ "$legacy" = no ] && [ -n "$base" ] && merged_approval "$spec" "$workflow_head"; then legacy=yes; fi
     case $legacy:$value in
       yes:*) ;;
       no:user)
@@ -1429,8 +1445,11 @@ else
   stubs=
   recovered_tasks=
   progress=
+  delivered=
   integrations=
   older_tasks=0
+  # reaches FIRST LAST: LAST holds FIRST in the history of the code repo.
+  reaches() { git -C "$code" merge-base --is-ancestor "$1" "$2"; }
   resolve() {
     [ "${#1}" -ge 7 ] || return 1
     case $1 in *[!0-9a-f]*) return 1 ;; esac
@@ -1590,7 +1609,7 @@ PY
       patterns=
       while read -r boundary entry_patterns; do
         [ "$boundary" != "$2" ] || continue
-        if git -C "$code" merge-base --is-ancestor "$boundary" "$2"; then
+        if reaches "$boundary" "$2"; then
           patterns=$entry_patterns
           break
         else
@@ -1622,8 +1641,8 @@ EOF
     if [ "$code" = . ]; then test_ref=${red%% *}; fi
     stub_test=$(resolve "$test_ref") || return 1
     [ "$stub" != "$stub_test" ] &&
-      git -C "$code" merge-base --is-ancestor "$stub" "$stub_test" &&
-      git -C "$code" merge-base --is-ancestor "$stub_test" HEAD || return 1
+      reaches "$stub" "$stub_test" &&
+      reaches "$stub_test" HEAD || return 1
     stub_paths=$(python3 -I - "$code" "${red%% *}" "$number $id" "$stub" "$independent" <<'PY'
 import json, os, subprocess, sys
 repo, red, key, revision, protected = sys.argv[1:]
@@ -1699,6 +1718,8 @@ PY
       document_at "$before" "$scope_spec" | grep -q "$approved_status" &&
       git diff --quiet "$before" "$scope_prior" -- "$scope_spec"; then
       scope_at=$before
+    elif merged_approval "$scope_spec" "$scope_prior"; then
+      scope_at=$base
     else
       scope_at=$(git log -1 --format=%H --grep='^Approval: user$' "$scope_prior" -- "$scope_spec") || return 1
       [ -n "$scope_at" ] && git diff --quiet "$scope_at" "$scope_prior" -- "$scope_spec" || return 1
@@ -1706,6 +1727,44 @@ PY
     if [ "$code" != . ]; then scope_at=$(host_scope) || return 1; fi
     scopes="$scopes
 $id done $criteria $scope_at"
+  }
+  # Only a task that can cover a candidate commit needs its evidence again. A
+  # squash replaces the commits that a record names. A merge keeps them.
+  delivered_task() {
+    if [ "$code" = . ]; then
+      printf '%s\n' "$delivered_tasks" | grep -Fxq "$id" || return 1
+      # The branch from before a squash still holds the original records.
+      for h in $(printf '%s\n' "$mine" | awk '$2 ~ /^(Green|Proof|Recovered)$/ { print $1 }'); do
+        git merge-base --is-ancestor "$h" "$base" || git merge-base --is-ancestor "$base" "$h" || return 1
+      done
+      scopes="$scopes
+$id done $criteria $base"
+      return 0
+    fi
+    [ -n "$terminal" ] || return 1
+    claims="$test_commit $(field "$line" Implementation) $(field "$line" Later) $(field "$line" Commits | tr ',' ' ')"
+    # A verification names no commit. Only its recorded pair shows that it ended.
+    merged=yes
+    case $line in
+      "Proof "*": verification-only "*)
+        claims=$(field "$line" Revision)
+        if [ -z "$(field "$line" Completion)" ] || [ "$(resolve "$claims")" = "$base" ]; then merged=no; fi ;;
+      "Proof "*": refactoring "*) claims="$claims $(field "$line" After)" ;;
+    esac
+    found=no
+    if [ "${line%% *}" = Delivered ]; then claims='' found=yes; fi
+    for claim in $claims; do
+      case $claim in *[!0-9a-f]*) continue ;; esac
+      found=yes
+      if full=$(resolve "$claim") && reaches "$full" HEAD; then
+        [ "$merged" = yes ] && reaches "$full" "$base" || return 1
+      fi
+    done
+    [ "$found" = yes ] || return 1
+    at=${terminal%% *}
+    [ "${line%% *}" = Proof ] || at=$at^
+    scopes="$scopes
+$id done $criteria $at"
   }
   # The host can name the approval at launch. A later one leaves it in force.
   host_scope() {
@@ -2056,8 +2115,8 @@ PY
     for fix in $fixes; do
       full=$(resolve "$fix") || return 1
       [ "$previous" != "$full" ] && [ "$full" != "$2" ] &&
-        git -C "$code" merge-base --is-ancestor "$previous" "$full" &&
-        git -C "$code" merge-base --is-ancestor "$full" "$2" || return 1
+        reaches "$previous" "$full" &&
+        reaches "$full" "$2" || return 1
       outside=$(outside_tests "$full") && [ -z "$outside" ] || return 1
       printf '%s ' "$full"
       previous=$full
@@ -2105,6 +2164,11 @@ $(printf '%s\n' "$records" | awk -v n="$number" '$2 == "Integration" {print n, s
       old_text=$(document_at "$before" "$dir/tasks.md") || history_failure "the earlier tasks of $dir"
       old_tasks=$(printf '%s\n' "$old_text" | awk "$task_states" | awk '$2 == "done" { print $1 }')
     fi
+    delivered_tasks=
+    if [ "$code" = . ]; then
+      merged_text=$(document_at "$base" "$dir/tasks.md") || history_failure "the merged tasks of $dir"
+      delivered_tasks=$(printf '%s\n' "$merged_text" | awk "$task_states" | awk '$2 == "done" { print $1 }')
+    fi
     scopes=
     while read -r id state criteria test_commit fixes; do
       [ -n "$id" ] || continue
@@ -2120,6 +2184,13 @@ $id done $criteria $before"
         continue
       fi
       mine=$(printf '%s\n' "$records" | awk -v feature="$number" -v task="$id:" '$3 == feature && $4 == task')
+      terminal=$(record '^(Green|Proof|Recovered)$')
+      [ -n "$terminal" ] || terminal=$(record '^Delivered$')
+      line=${terminal#* }
+      if [ "$state" = "done" ] && delivered_task; then
+        delivered="$delivered $number $id,"
+        continue
+      fi
       red=$(record '^Red$')
       red_line=${red#* }
       stub=$(field "$red_line" Stub)
@@ -2153,15 +2224,13 @@ $full"
           setup = 1
           next
         }
-        $2 ~ /^(Green|Proof|Recovered)$/ { other = 1 }
+        $2 ~ /^(Green|Proof|Recovered|Delivered)$/ { other = 1 }
         END { for (key in identities) count++; exit setup && (other || count != 1) }'; then
         refuse "setup record: $number $id has competing evidence" \
           "The verified setup and the credited change must come from one record." \
           "Reconcile the original setup proof and remove conflicting claims." "$next"
         continue
       fi
-      terminal=$(record '^(Green|Proof|Recovered)$')
-      line=${terminal#* }
       # An exception can record its proof together with the approval.
       [ "${line%% *}" != Proof ] || scopes="$scopes
 $id done $criteria ${terminal%% *}"
@@ -2182,11 +2251,11 @@ $id done $criteria ${terminal%% *}"
         elif [ "$criteria" = none ]; then
           refuse "recovered verification: $number $id has no criterion" "$why" \
             "Link the task to its approved criterion." "$next"
-        elif [ -n "$later" ] && ! git -C "$code" merge-base --is-ancestor "$later" HEAD; then
+        elif [ -n "$later" ] && ! reaches "$later" HEAD; then
           refuse "recovered verification: $number $id names a revision outside HEAD" "$why" \
             "Record the tested implementation of this branch." "$next"
         elif [ -z "$earlier" ] || [ -z "$later" ] || [ "$earlier" = "$later" ] ||
-          ! git -C "$code" merge-base --is-ancestor "$earlier" "$later"; then
+          ! reaches "$earlier" "$later"; then
           refuse "recovered verification: $number $id has an earlier revision that is not a strict ancestor of the later revision" "$why" \
             "Show the failure on a revision before the implementation, in a disposable checkout." "$next"
         elif ! recovery_valid; then
@@ -2241,7 +2310,7 @@ $id done $criteria ${terminal%% *}"
             esac ;;
           verification-only)
             checked=$(resolve "$(field "$line" Revision)")
-            if [ -z "$checked" ] || ! git -C "$code" merge-base --is-ancestor "$checked" HEAD; then
+            if [ -z "$checked" ] || ! reaches "$checked" HEAD; then
               problem="names a revision outside the code history"
             elif [ "$(field "$line" Result)" != pass ]; then
               problem="requires a passing run"
@@ -2271,7 +2340,7 @@ EOF
             fi ;;
           tests-only)
             if [ -z "$test_commit" ] || ! tested=$(resolve "$test_commit") ||
-              ! git -C "$code" merge-base --is-ancestor "$tested" HEAD; then
+              ! reaches "$tested" HEAD; then
               problem="names a test commit that is absent from the code repo"
             else
               outside=$(outside_tests "$tested") || history_failure "the test changes at $tested"
@@ -2299,9 +2368,9 @@ EOF
             early=$(resolve "$(field "$line" Before)")
             late=$(resolve "$(field "$line" After)")
             if [ -z "$early" ] || [ -z "$late" ] || [ "$early" = "$late" ] ||
-              ! git -C "$code" merge-base --is-ancestor "$early" "$late"; then
+              ! reaches "$early" "$late"; then
               problem="has a Before revision that is not a strict ancestor of its After revision"
-            elif ! git -C "$code" merge-base --is-ancestor "$late" HEAD ||
+            elif ! reaches "$late" HEAD ||
               [ "$(field "$line" Result)" != pass ]; then
               problem="requires passing regression results for both revisions in this history"
             fi ;;
@@ -2316,7 +2385,7 @@ EOF
         validated=$allowed
         for h in $here; do
           [ -z "$problem" ] || break
-          if ! full=$(resolve "$h") || ! git -C "$code" merge-base --is-ancestor "$full" HEAD; then
+          if ! full=$(resolve "$h") || ! reaches "$full" HEAD; then
             problem="names a commit that is absent from the code repo: $h"
             break
           fi
@@ -2333,8 +2402,8 @@ $files
 EOF
               continue
             fi
-            if [ "$early" = "$full" ] || ! git -C "$code" merge-base --is-ancestor "$early" "$full" ||
-              ! git -C "$code" merge-base --is-ancestor "$full" "$late"; then
+            if [ "$early" = "$full" ] || ! reaches "$early" "$full" ||
+              ! reaches "$full" "$late"; then
               problem="claims a change outside its verified revisions"
             fi
           fi
@@ -2412,7 +2481,7 @@ EOF
       [ "$code" = . ] || implementation=$(field "$green_line" Implementation)
       require_plan=no
       if [ "$independent" = yes ] && full=$(resolve "$implementation") &&
-        ! git -C "$code" merge-base --is-ancestor "$full" "$base"; then
+        ! reaches "$full" "$base"; then
         require_plan=yes
         implementation=$full
       fi
@@ -2494,7 +2563,7 @@ PY
             refuse "$what has incomplete walkthrough evidence" \
               "A passing label alone cannot prove that the approved procedure changed behavior." \
               "Use the same approved plan steps and record both observed outcomes." "$next"
-          elif [ -z "$implemented" ] || ! git -C "$code" merge-base --is-ancestor "$implemented" HEAD; then
+          elif [ -z "$implemented" ] || ! reaches "$implemented" HEAD; then
             refuse "$what names a walkthrough outside the candidate" "$why" \
               "Record the implementation revision for the walkthrough." "$next"
           elif prior_scope "$implemented" "$green_at"; then
@@ -2511,12 +2580,12 @@ PY
         refuse "$what records a test commit that does not hold the Red line" \
           "In a standalone project the test commit records the failing result." \
           "Record the commit with the Red line under \"Test commit\" in $dir/tasks.md." "$next"
-      elif [ -z "$implemented" ] || ! git -C "$code" merge-base --is-ancestor "$implemented" HEAD; then
+      elif [ -z "$implemented" ] || ! reaches "$implemented" HEAD; then
         refuse "$what names an implementation revision outside the history of HEAD" \
           "The record must describe the code that this branch delivers." \
           "Record the implementation commit of this branch." "$next"
       elif [ "$tested" = "$implemented" ] ||
-        ! git -C "$code" merge-base --is-ancestor "$tested" "$implemented"; then
+        ! reaches "$tested" "$implemented"; then
         refuse "$what has a test commit that is not a strict ancestor of the implementation revision" \
           "$why" "Commit the test alone before the implementation. For existing commits use the recovery path." "$next"
       else
@@ -2603,6 +2672,9 @@ IN
 $(printf '%s\n' "$revising" | sort -u)
 EOF
   exec 3>&-
+  if [ -n "$delivered" ]; then
+    echo "NOTICE delivered tasks:${delivered%,}: no candidate commit belongs to them. Their evidence was not checked again."
+  fi
   if [ "$older_tasks" -gt 0 ]; then
     echo "NOTICE older tasks: $older_tasks task(s) were done before this check. Their test-first evidence was not checked."
   fi
@@ -2669,7 +2741,7 @@ EOF
     working=no
     if printf '%s\n' "$stubs" | grep -Fxq "$c"; then working=yes; fi
     for r in $roots; do
-      if git -C "$code" merge-base --is-ancestor "$r" "$c" 2>/dev/null; then working=yes; fi
+      if reaches "$r" "$c" 2>/dev/null; then working=yes; fi
     done
     if [ "$working" = yes ] && [ "$protected" = no ]; then
       progress="$progress

@@ -841,6 +841,28 @@ def verification_result(project, team, key, result):
         raise ValueError("repeat verification on the exact inputs at completion") from None
 
 
+def delivered_result(project, team, key, entry):
+    """A squash removed the commits of a finished task, so its results cover nothing."""
+    names = dict(scope="implementation", primary="revision", stub="revision", verification="code")
+    tips = [entry[k].get(name) for k, name in names.items() if isinstance(entry.get(k), dict)]
+    tips += [entry[k]["after"].get("revision") for k in ("recovery", "setup")
+             if isinstance(entry.get(k), dict) and isinstance(entry[k].get("after"), dict)]
+    if not tips or not all(isinstance(tip, str) and re.fullmatch(HASH, tip) for tip in tips) or any(
+            subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor", tip, "HEAD"],
+                           capture_output=True).returncode == 0 for tip in tips):
+        return False
+    if project != team:
+        return all(git(project, "log", "-1", "--format=%H", "-F", "--grep=" + tip) for tip in tips)
+    if git(project, "log", "-1", "--format=%H", "-E", "--grep=^(Green|Proof|Recovered) " + re.escape(key) + ":"):
+        return False
+    number, _, task = key.partition(" ")
+    listed = git(project, "ls-tree", "-r", "--name-only", "HEAD", "--", "specs").decode().splitlines()
+    paths = [p for p in listed if re.fullmatch(rf"specs/{re.escape(number)}-[^/]+/tasks\.md", p)]
+    text = git(project, "show", "HEAD:" + paths[0]).decode() if len(paths) == 1 else ""
+    saved = re.search(rf"(?ms)^## {re.escape(task)}:.*?(?=^## |\Z)", text)
+    return bool(saved) and "- Done: yes" in saved[0].splitlines()
+
+
 def required_checks(project, team):
     raw = os.environ.get("ANCHOR_REQUIRED_CHECKS")
     if not raw:
@@ -851,10 +873,13 @@ def required_checks(project, team):
     if (not isinstance(data, dict) or data.get("roots") != roots or not isinstance(data.get("tasks"), dict)
             or not data["tasks"]):
         raise ValueError("restore the required checks for this registration")
-    approved_stubs = set()
+    approved_stubs, selected = set(), {}
     for key, entry in data["tasks"].items():
         if not isinstance(entry, dict):
             raise ValueError("restore the required check selection")
+        if delivered_result(project, team, key, entry):
+            continue
+        selected[key] = entry
         if "defect" in entry:
             try:
                 primary = entry["primary"]
@@ -929,7 +954,7 @@ def required_checks(project, team):
             remaining.remove(result["command"])
         if remaining:
             raise ValueError("missing required caller or lint results")
-    return data["tasks"]
+    return selected
 
 
 def mapped_test_paths(project, team, revision):

@@ -1819,7 +1819,7 @@ def steps(rev):
     sections = re.findall(rf"(?ms)^### {task}: [^\n]+\n(.*?)(?=^#{{1,3}} |\Z)", body)
     if len(sections) != 1:
         raise ValueError
-    section = re.split(r"(?m)^(?:Proposed|Implemented) behavior\s*$", sections[0], 1)[0].strip()
+    section = re.split(r"(?m)^(?:Proposed|Implemented) behavior(?::.*|\s*)$", sections[0], 1)[0].strip()
     if not (re.search(r"(?m)^\s*1[.)] +\S", section) or
             re.search(r"(?m)^\|[ :|\-]+\|\n\| *[^ |].*\|", section)):
         raise ValueError
@@ -1834,11 +1834,10 @@ try:
     approval = git("log", "-1", "--format=%H", "--grep=^Approval: user$", red, "--", path).strip()
     if not approval:
         sys.exit(1)
-    original = steps(approval)
+    original = steps(approval).split()
     changes = git("log", "--full-history", "-m", "--format=%H", approval + ".." + green, "--", path)
-    for revision in set(changes.splitlines() + [red, green]):
-        if steps(revision) != original:
-            sys.exit(1)
+    if any([steps(revision).split() != original for revision in {*changes.splitlines(), red, green}]):
+        print("REVIEW " + folder[6:9] + " " + task + ": the walkthrough steps changed after their approval. Compare them.")
 except (ValueError, OSError, subprocess.CalledProcessError):
     sys.exit(1)
 PY

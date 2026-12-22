@@ -2045,7 +2045,7 @@ Approval: user" &&
      if [ "$repo" = . ]; then red && green; else git -C ../team reset -q --hard "$oid" && team_red && team_green; fi &&
      stub_plan "$(git -C "$repo" rev-parse HEAD)" stub.py && refused "stub approval" &&
      stub_plan "$oid" other.py && refused "stub approval" &&
-     stub_plan "$oid" stub.py && both_bases verified "REVIEW stub" "$oid"'
+     stub_plan "$oid" stub.py && code_repo=$repo && both_bases verified "REVIEW stub" "$oid"'
 done
 run_case "an approved stub cannot also change tests" "stub approval" \
   'project && planned_feature && mkdir -p tests && echo test > tests/early.py &&

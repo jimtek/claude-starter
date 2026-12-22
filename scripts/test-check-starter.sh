@@ -3341,6 +3341,33 @@ run_case "two finished tasks keep their own fields" pass \
   'finished standalone && plan_second AC1 && layout=standalone && second AC1 &&
    both_bases verified "REVIEW recorded text: 999 T1: read Expected, Observed; 999 T2: read Expected, Observed. The check"'
 
+section "Ordinary text in records"
+# named_task NAME: a finished test-first task whose test has this name.
+named_task() {
+  kept_red=$red_line kept_green=$green_line
+  red_line=$(printf '%s\n' "$red_line" | sed "s/Test: test_count/Test: $1/")
+  green_line=$(printf '%s\n' "$green_line" | sed "s/Test: test_count/Test: $1/")
+  started "$layout" && mkdir -p "$code_repo/tests" && echo "$1" > "$code_repo/tests/names.py" &&
+    if [ "$layout" = standalone ]; then red && green; else
+      team_red && (cd ../team && echo count > count.py && commit_all "Count the words") && first_task "- Done: yes" &&
+        commit_all "Record the passing test
+
+$green_line | Implementation: $(git -C ../team rev-parse HEAD)"
+    fi && red_line=$kept_red green_line=$kept_green
+}
+for layout in standalone companion; do
+  for kind in setup documentation tests-only verification-only refactoring; do
+    run_case "$layout reads the kind beside a test named $kind" pass \
+      'named_task "$kind keeps its name" && text_notice "Expected, Observed"'
+  done
+  run_case "$layout reads the kind beside a text that names another kind" pass \
+    'layout_project && exception documentation && reworded "s/Old: [^|]*|/Old: setup steps are absent |/" &&
+     text_notice "Old, Correction, Verified, Diff"'
+  run_case "$layout keeps a record that ends with the word Repeated" pass \
+    'started $layout && if [ $layout = standalone ]; then combined && recovered; else team_combined; fi &&
+     reworded "s/Decision: .*/Decision: accepted, the failing import was Repeated/" && both_bases verified "$rv_notice"'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

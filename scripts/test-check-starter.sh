@@ -2733,6 +2733,41 @@ run_case "a new criterion cannot arrive with the finished task that claims it" "
 
 $green_line" && both_bases refused "changed criterion: specs/999-fixture AC3"'
 
+section "Draft revisions"
+# drafted DOCUMENT: returns this document and the later ones to draft.
+drafted() {
+  case $1 in spec) later="spec plan tasks" ;; plan) later="plan tasks" ;; *) later=tasks ;; esac
+  for f in $later; do edit "specs/999-fixture/$f.md" "s/^Status: approved/Status: draft/" || return 1; done
+}
+# protected_run COMMAND...: the same checkout with the base of a protected review.
+protected_run() {
+  git -C "$code_repo" update-ref refs/anchor/base refs/remotes/origin/main && "$@" &&
+    git -C "$code_repo" update-ref -d refs/anchor/base
+}
+for layout in standalone companion; do
+  for part in spec plan tasks; do
+    run_case "$layout drafts a revised $part over finished work" pass \
+      'finished $layout && approved_at=$(git rev-parse HEAD) && drafted $part &&
+       in_progress "999: a revision is in draft, not verified" &&
+       printf "\nMore detail.\n" >> "specs/999-fixture/$part.md" && in_progress && commit_all "Draft a revision" &&
+       in_progress "$first: in progress, not verified" &&
+       protected_run refused "commit coverage: $first is in progress, not verified" &&
+       (cd "$code_repo" && change src/other.txt) && other=$(short "$code_repo") &&
+       refused "commit coverage: $other is uncovered: src/other.txt" &&
+       protected_run refused "commit coverage: $other is uncovered: src/other.txt" &&
+       git -C "$code_repo" reset -q --hard HEAD~1 &&
+       for f in spec plan tasks; do edit "specs/999-fixture/$f.md" "s/^Status: draft/Status: approved/"; done &&
+       commit_all "$approved" && both_bases verified "COVERED $first by 999 T1: "'
+  done
+  run_case "$layout refuses a changed document that still says approved" pass \
+    'finished $layout && for f in "$fs" "$fp" "$ft"; do
+       echo "More detail." >> "$f" && refused "feature input: $f differs in the working copy" &&
+       git add "$f" && refused "feature input: $f differs in the index" && git reset -q --hard &&
+       cp "$f" ../saved && rm "$f" && ln -s "$PWD/../saved" "$f" && refused "feature input: $f is a link" &&
+       rm "$f" && git reset -q --hard || exit 1
+     done && both_bases verified "COVERED $first by 999 T1: "'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

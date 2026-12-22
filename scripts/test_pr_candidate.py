@@ -1752,7 +1752,7 @@ class CandidateTests(unittest.TestCase):
         (session / "request").write_text(json.dumps(dict(roots=[str(project)] * 2)))
         (session / "base").write_text(base)
         source = SCRIPT.with_name("check-starter.sh").read_text()
-        binding = dict(base=base, pin=base, digest=hashlib.sha256(source.encode()).hexdigest())
+        binding = dict(protocol=2, base=base, pin=base, digest=hashlib.sha256(source.encode()).hexdigest())
         calls = []
 
         def container(runtime, tree, directory, checks, **kwargs):
@@ -2236,7 +2236,7 @@ import sys
 
 mode = {mode!r}
 if sys.argv[1:] == ["--anchor-probe"]:
-    print("ok" if mode == "old worker" else "anchor-evidence-v1")
+    print("ok" if mode == "old worker" else "anchor-evidence-v2")
     sys.exit(0)
 root = Path(__file__).parent
 request = json.load(sys.stdin)
@@ -2325,7 +2325,7 @@ if mode == "nonzero":
     def test_protected_pin_requires_evidence_capability(self):
         self.trusted_source()
         script = self.source / "scripts/pr_candidate.py"
-        script.write_text(SCRIPT.read_text().replace("INDEPENDENT_EVIDENCE_PROTOCOL = 1", ""))
+        script.write_text(SCRIPT.read_text().replace("INDEPENDENT_EVIDENCE_PROTOCOL = 2", ""))
         old = commit(self.source)
         policy = self.source / "policy"
         policy.write_text("#!/bin/sh\nexec git \"$@\"\n")

@@ -754,7 +754,7 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         for tool in ("git", "worker"):
             path = source / ("scripts/anchor_" + tool + ".py")
             path.write_text("#!/usr/bin/env python3\nANCHOR_" + tool.upper() + "_PROTOCOL = 1\n" +
-                            ("INDEPENDENT_EVIDENCE_PROTOCOL = 1\nprint('anchor-evidence-v1')\n"
+                            ("INDEPENDENT_EVIDENCE_PROTOCOL = 2\nprint('anchor-evidence-v2')\n"
                              if tool == "worker" else ""))
             path.chmod(0o755)
         return source, commit(source)
@@ -766,8 +766,8 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         script.write_bytes(Path(__file__).with_name("anchor_git.py").read_bytes())
         (source / "scripts/anchor_worker.py").write_text(
             "#!/usr/bin/env python3\nANCHOR_WORKER_PROTOCOL = 1\n"
-            "INDEPENDENT_EVIDENCE_PROTOCOL = 1\n"
-            "import sys\nif '--anchor-probe' in sys.argv: print('anchor-evidence-v1'); sys.exit(0)\n" +
+            "INDEPENDENT_EVIDENCE_PROTOCOL = 2\n"
+            "import sys\nif '--anchor-probe' in sys.argv: print('anchor-evidence-v2'); sys.exit(0)\n" +
             worker.replace("q = json.load(sys.stdin)", "q = json.load(sys.stdin)\n"
                            "if 'evidence' in q: q.update(receipt=q['evidence'], notices=[])"))
         pin = commit(source)
@@ -3457,7 +3457,7 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         tip = commit(project)
         (session / "request").write_text(json.dumps(dict(roots=[str(project)] * 2)))
         (session / "base").write_text(base)
-        binding = dict(base=base, pin=base, digest=hashlib.sha256(source.encode()).hexdigest())
+        binding = dict(protocol=2, base=base, pin=base, digest=hashlib.sha256(source.encode()).hexdigest())
         q = dict(run_id="1"*32, operation="review", project=str(project), code=str(project),
                  code_commit=tip, project_commit=tip, validator=source, evidence=binding)
         calls = []
@@ -4140,7 +4140,7 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
         source, good = self.distribution()
         worker = source / "scripts/anchor_worker.py"
         original = worker.read_text()
-        worker.write_text(original.replace("anchor-evidence-v1", "ok"))
+        worker.write_text(original.replace("anchor-evidence-v2", "ok"))
         incompatible = commit(source)
         worker.write_text(original)
         retry = commit(source)

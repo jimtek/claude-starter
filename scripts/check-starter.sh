@@ -79,10 +79,7 @@ if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] &&
 fi
 if [ -L specs ]; then feature_failure specs "is a link"; fi
 
-# Keep the existing rules for missing files. Block unreadable files
-# before checking approval status or document length. A folder without
-# read or search access hides its records, so they would look absent.
-# A link that cannot be followed hides its target in the same way.
+# Block unreadable files and links first. Their records would look absent.
 check_link() {
   if [ -L "$1" ] && [ ! -e "$1" ]; then
     fail "unreadable link: $1"
@@ -713,9 +710,7 @@ EOF
   fi
 fi
 
-# 10. Workflow evidence in Git history. An active project has an approved
-# SPEC.md or is a companion. The unconfigured template gets only the
-# structural checks above. A copy without Git history is never verified.
+# 10. Workflow evidence in Git history, for an approved project or a companion.
 # An absent document at an earlier revision is normal. A failed read is not.
 document_at() {
   entry=$(git ls-tree "$1" -- "$2") || return 1
@@ -893,9 +888,7 @@ task_states='
   id != "" && /^- Test fixes:/ { fixes = hashes($0) }
   END { flush() }'
 # feature_records DIR NUMBER: prints "<commit> <line>" for each record line of
-# a feature, newest first. A record line starts with Red, Green, Proof or
-# Recovered, the feature number and the task. Its fields are "Key: value"
-# with " | " between them.
+# a feature, newest first. Its fields are "Key: value" with " | " between them.
 feature_records() {
   # A message cannot supply the separator used for the next commit ID.
   separator=$(printf '\001')
@@ -934,10 +927,10 @@ feature_records() {
         print holder, $0
       }' > "$inputs/records" || return 1
   # A squash can hold a record and its correction. Only merged work may do so.
-  awk '$2 == "Repeated" { print $1 }' "$inputs/records" | while read -r holder _; do
+  awk 'NF == 2 { print $1 }' "$inputs/records" | while read -r holder _; do
     [ "$code" = . ] && git merge-base --is-ancestor "$holder" "$base" || exit 1
   done || return 1
-  grep -v ' Repeated$' "$inputs/records"
+  grep -v '^[0-9a-f]* Repeated$' "$inputs/records"
   # A parallel batch writes its records as JSON in one progress commit. The
   # helper that writes it needs python3 too.
   batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || return 1
@@ -1442,9 +1435,8 @@ with tempfile.TemporaryDirectory() as tmp:
 PY
 }
 
-# Commit coverage. Each commit that HEAD holds and the base does not hold
-# needs a record of a done task, unless it is a merge of the default branch
-# or changes only workflow records. An interval between two commits covers nothing.
+# Commit coverage. Each candidate commit needs a record of a done task, unless it
+# merges the default branch or changes only workflow records.
 if [ "$evidence" != verified ]; then
   :
 elif ! git -C "$code" rev-parse -q --verify HEAD >/dev/null 2>&1; then
@@ -1600,9 +1592,8 @@ try:
     if repo != "." or len(versions)>1:
         ancestor(versions[-1]["workflow"],head)
         ancestor(versions[-1]["code"],"HEAD",repo)
-    # A moving default branch can put the current base after a feature
-    # commit, even after a merge. Accept the same mapping only where the
-    # shared history already contains its declaration and permissions.
+    # The base can move past a feature commit. Accept the same mapping only
+    # where the shared history already declares it.
     applicable = list(reversed(versions))
     if repo == "." and start == base:
         for row in git("rev-list", "--boundary", start+".."+head, "--").splitlines():
@@ -2041,11 +2032,11 @@ PY
   credit() {
     case $line in
       Recovered*) unread="Failure, Decision" ;;
-      *": setup "*) unread="Before, After" ;;
-      *": documentation "*) unread="Old, Correction, Verified, Diff" ;;
-      *": tests-only "*) unread="Behavior, Defect, Failure" ;;
-      *": refactoring "*) unread=Covered ;;
-      *": verification-only "*) unread= ;;
+      "Proof $number $id: setup "*) unread="Before, After" ;;
+      "Proof $number $id: documentation "*) unread="Old, Correction, Verified, Diff" ;;
+      "Proof $number $id: tests-only "*) unread="Behavior, Defect, Failure" ;;
+      "Proof $number $id: refactoring "*) unread=Covered ;;
+      "Proof $number $id: verification-only "*) unread= ;;
       *) unread="Expected, Observed" ;;
     esac
     [ -z "$unread" ] || judged="$judged $number $id: read $unread;"
@@ -2056,8 +2047,7 @@ PY
 $revision $number $id"
     done
   }
-  # Parse Git's binary path list before passing text to shell readers.
-  # Only printable UTF-8 paths can be represented in the evidence report.
+  # The evidence report can show only printable UTF-8 paths.
   git_paths() {
     python3 -I - "$code" "$@" <<'PY'
 import subprocess, sys

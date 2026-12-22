@@ -4776,7 +4776,7 @@ class MergeProgressTests(WorkflowFixture):
         with patch.dict(os.environ, ANCHOR_WORKFLOW_BASE=json.dumps(decision)):
             self.assertTrue(a.advance(self.store, record, self.team, candidate, default="main", approved=True))
 
-    def verify_batch(self, paired, mixed):
+    def verify_batch(self, paired, mixed, built=False):
         import anchor_parallel as a
         import os
         from unittest.mock import patch
@@ -4802,10 +4802,15 @@ class MergeProgressTests(WorkflowFixture):
         history = dict(roots=[str(self.repo), str(self.team)], versions=[
             dict(workflow=workflow, code=base, paths=["tests/**"])])
         ids = ["T3", "T8"]
+        if built:
+            self.binding["required_checks"] = {"T3": dict(test="test_item_0", command="test_item_0", also=[])}
         record = self.reserve(ids)
         for key in ids:
             record = a.confirm_launch(self.store, self.stage(record, key), key, key)
             root = Path(record["state"]["workers"][key]["checkout"]["code"])
+            if built and key == "T3":
+                record = self.build_item(record, key, root, paired)
+                continue
             if mixed and key == "T8":
                 (root / "guide.md").write_text("Guide")
                 git(root, "add", "guide.md")
@@ -4818,8 +4823,9 @@ class MergeProgressTests(WorkflowFixture):
                          checks=[dict(command="verify", revision=tip, count=1, status=0)], evidence=fields)
             record = a.collect(self.store, record, key, key, proof, approved=True)
         def check(project, code, revision, selected):
+            commands = ["verify"] + ["test_item_0"] * built
             return dict(project_commit=git(project, "rev-parse", "HEAD"),
-                        checks=[dict(command="verify", revision=revision, count=1, status=0)])
+                        checks=[dict(command=c, revision=revision, count=1, status=0) for c in commands])
         candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids, check,
                               approved=set(ids), requires={}, integrated=())
         def snapshot():
@@ -4846,6 +4852,35 @@ class MergeProgressTests(WorkflowFixture):
             if paired:
                 self.assertNotIn("Record integrated task progress", git(self.team, "log", "--format=%B"))
             self.assertEqual(git(self.team, "rev-parse", "HEAD" if paired else "HEAD^"), candidate["revision"])
+
+    def build_item(self, record, task, code, paired):
+        """Build one test-first task in the worker and collect its result."""
+        import anchor_parallel as a
+        fields = dict(Criterion="AC1", Test="test_item_0", Command="test_item_0", Revision="tree",
+                      Expected="absent", Observed="1 failure")
+        red = f"Red 001 {task}: " + " | ".join(k + ": " + v for k, v in fields.items())
+        (code / "tests").mkdir(exist_ok=True)
+        (code / "tests/test_item_0").write_text("test_item_0")
+        git(code, "add", ".")
+        git(code, "commit", "-qm", "Test" if paired else "Test\n\n" + red)
+        test = git(code, "rev-parse", "HEAD")
+        if paired:
+            record = a.save_red(self.store, record, task, task, test, fields)
+        (code / "item0").write_text("ready")
+        git(code, "add", ".")
+        green = f"Green 001 {task}: Test: test_item_0 | Command: test_item_0 | Result: pass"
+        git(code, "commit", "-qm", "Implement" if paired else "Implement\n\n" + green)
+        tip = git(code, "rev-parse", "HEAD")
+        proof = dict(task=task, kind="build", test=test, revision=tip, decisions=["approved"], cwd=str(code),
+                     sequence="sequenceDiagram\n    A->>B: Check",
+                     checks=[dict(command="test_item_0", revision=tip, count=1, status=0)])
+        return a.collect(self.store, record, task, task, proof, approved=True)
+
+    def test_workflow_w8_parallel_batch(self):
+        self.verify_batch(False, False, built=True)
+
+    def test_workflow_w8_companion_parallel_batch(self):
+        self.verify_batch(True, False, built=True)
 
     def test_verification_batch_reaches_real_checker(self):
         self.verify_batch(False, False)

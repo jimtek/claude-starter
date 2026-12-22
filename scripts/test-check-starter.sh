@@ -2672,30 +2672,41 @@ plan_second() {
   printf '\n## T2: More\n- Criteria: %s\n- Test commit: none\n- Done: no\n' "$1" >> "$ft" &&
     commit_all "$approved"
 }
-# second CRITERIA: builds T2 test-first with its own test.
-second() {
-  record="Test: test_more | Command: python3 tests/test_more.py"
-  failing="Red 999 T2: Criterion: $1 | $record | Revision: working tree | Expected: no more | Observed: 1 failure"
-  mkdir -p "$code_repo/tests" && echo "def test_more(): assert more" > "$code_repo/tests/test_more.py" || return 1
+# build_task FEATURE TASK CRITERIA NAME [STAGE]: builds an open task test-first
+# with its own test. STAGE runs between the failing test and the implementation.
+build_task() {
+  list=$(ls specs/"$1"-*/tasks.md) || return 1
+  record="Test: test_$4 | Command: python3 tests/test_$4.py"
+  failing="Red $1 $2: Criterion: $3 | $record | Revision: working tree | Expected: no $4 | Observed: 1 failure"
+  mkdir -p "$code_repo/tests" && echo "def test_$4(): assert $4" > "$code_repo/tests/test_$4.py" || return 1
   if [ "$layout" = standalone ]; then
-    commit_all "Test more
+    commit_all "Test $4
 
 $failing"
   else
-    (cd ../team && commit_all "Test more")
-  fi && added=$(git -C "$code_repo" rev-parse HEAD) &&
-    awk -v h="$added" '/^## T2:/ {n=1} n && /^- Test commit:/ {$0 = "- Test commit: " h} {print}' "$ft" > "$ft.tmp" &&
-    mv "$ft.tmp" "$ft" && echo more >> "$code_repo/more.py" || return 1
+    (cd ../team && commit_all "Test $4")
+  fi && added=$(git -C "$code_repo" rev-parse HEAD) && task_line "$2" "- Test commit: $added" || return 1
   if [ "$layout" = companion ]; then
     commit_all "Record the failing test
 
-$failing" && (cd ../team && commit_all "Add more") || return 1
+$failing" || return 1
+  fi
+  ${5-:} && echo "$4" >> "$code_repo/$4.py" || return 1
+  if [ "$layout" = companion ]; then
+    (cd ../team && commit_all "Add $4") || return 1
     record="$record | Implementation: $(git -C ../team rev-parse HEAD)"
   fi
-  edit "$ft" "s/^- Done: no/- Done: yes/" && commit_all "Finish more
+  task_line "$2" "- Done: yes" && commit_all "Finish $4
 
-Green 999 T2: $record | Result: pass"
+Green $1 $2: $record | Result: pass"
 }
+# task_line TASK LINE: replaces the line of TASK in $list that starts like LINE.
+task_line() {
+  awk -v task="## $1:" -v line="$2" '/^## /{n = index($0, task) == 1}
+    n && index($0, substr(line, 1, index(line, ":"))) == 1 {$0 = line} {print}' "$list" > "$list.tmp" && mv "$list.tmp" "$list"
+}
+# second CRITERIA: builds T2 of the fixture.
+second() { build_task 999 T2 "$1" more; }
 for layout in standalone companion; do
   run_case "$layout keeps finished work after a new criterion" pass \
     'finished $layout && echo "- AC3: Given two words, when counted, then the result is 2." >> "$fs" &&
@@ -3045,6 +3056,112 @@ for layout in standalone companion; do
      refused "feature input: $fp differs in the working copy" && git reset -q --hard &&
      first_task "- Criteria: AC1" && git add "$ft" && git show "HEAD:$ft" > "$ft" && first_task "- Done: no" &&
      refused "feature input: $ft differs in the index" && git reset -q --hard && both_bases verified "by 999 T1: "'
+done
+
+section "Workflows that must pass"
+# next_feature: approves a new feature with one open task.
+next_feature() {
+  mkdir specs/998-next && for f in spec plan tasks; do
+    git show "HEAD:specs/999-fixture/$f.md" | sed "s/^# 999/# 998/; s/^- Done: yes/- Done: no/
+s/^- Test commit: .*/- Test commit: none/; s/^- Test fixes: .*/- Test fixes: none/" > "specs/998-next/$f.md" || return 1
+  done
+  commit_all "$approved"
+}
+# exception KIND: completes T1 with the proof of KIND in this layout.
+exception() {
+  if [ "$1" = setup ]; then kind_feature ""; else kind_feature AC1; fi && prior=$(git -C "$code_repo" rev-parse HEAD) &&
+    case $1 in
+      tests-only) (cd "$code_repo" && plain_test) ;;
+      documentation) (cd "$code_repo" && mkdir -p docs && echo guide > docs/guide.md) ;;
+      setup) (cd "$code_repo" && mkdir -p scripts && echo check > scripts/check-format.sh) ;;
+      refactoring) (cd "$code_repo" && mkdir -p src && change src/count.py) ;;
+    esac && claim= || return 1
+  if [ "$layout" = companion ]; then
+    case $1 in documentation | setup) (cd ../team && commit_all "Change the $1") || return 1 ;; esac
+    claim=" | Commits: $(git -C ../team rev-parse HEAD)"
+  fi
+  tip=$(git -C "$code_repo" rev-parse HEAD)
+  case $1 in
+    setup) proof "$setup_proof$claim" ;;
+    documentation) proof "$doc_proof$claim" ;;
+    tests-only)
+      first_task "- Test commit: $tip" && proof "$(tests_proof | sed "s/Revision: [0-9a-f]*/Revision: $tip/")$claim" ;;
+    verification-only)
+      if [ "$layout" = companion ]; then claim=" | Completion: $tip"; fi
+      proof "$(ver_proof | sed "s/Revision: [0-9a-f]*/Revision: $tip/")$claim" ;;
+    refactoring) proof "$(refactor_proof "$prior" "$tip")" ;;
+  esac
+}
+# stubbed: a test-first task whose approved stub comes before the test.
+stubbed() {
+  planned_feature && (cd "$code_repo" && echo "raise NotImplementedError" > stub.py && commit_all "Add a stub") &&
+    kept_line=$red_line && red_line="$red_line | Stub: $(git -C "$code_repo" rev-parse HEAD)
+Approval: user" && if [ "$layout" = standalone ]; then red && green; else team_red && team_green; fi && red_line=$kept_line
+}
+# layout_project: an approved project of this layout without a feature.
+layout_project() {
+  if [ "$layout" = standalone ]; then project && code_repo=.; else team_setup && code_repo=../team; fi
+}
+for layout in standalone companion; do
+  run_case "W1 $layout: build a task test-first up to the final review" pass \
+    'started $layout && both_bases verified &&
+     if [ $layout = standalone ]; then red; else team_red; fi && in_progress &&
+     if [ $layout = standalone ]; then green; else team_green; fi && both_bases verified "by 999 T1: "'
+  run_case "W2 $layout: stop after the test commit and continue in a new session" pass \
+    'started $layout && if [ $layout = standalone ]; then red; else team_red; fi && in_progress &&
+     (cd "$code_repo" && mkdir -p src && echo draft >> src/count.py) && in_progress && (cd "$code_repo" && git add src) &&
+     in_progress && if [ $layout = standalone ]; then green; else team_green; fi && both_bases verified "by 999 T1: "'
+  run_case "W3 $layout: correct a refusal and run the same check again" pass \
+    'finished $layout && saved=$(git log -1 --format=%B) && reworded "s/ | Result: pass//" &&
+     refused "$tf has a record with a missing field: Green:Result" && git commit -q --amend -m "$saved" &&
+     both_bases verified "by 999 T1: "'
+  run_case "W4 $layout: approve a new criterion after finished work and build it" pass \
+    'finished $layout && drafted spec && in_progress && echo "- AC3: Given two words, then the result is 2." >> "$fs" &&
+     in_progress && commit_all "Draft a new criterion" && in_progress &&
+     for f in "$fs" "$fp" "$ft"; do edit "$f" "s/^Status: draft/Status: approved/"; done && plan_second AC3 &&
+     both_bases verified && build_task 999 T2 AC3 more in_progress && both_bases verified "by 999 T1: " "by 999 T2: "'
+  run_case "W5 $layout: deliver a feature and start another" pass \
+    'finished $layout && start=$(git rev-parse HEAD) && tip=$(git -C "$code_repo" rev-parse HEAD) &&
+     trunk=$(git -C "$code_repo" rev-parse refs/remotes/origin/main) && for how in merge squash records; do
+       git -C "$code_repo" update-ref refs/remotes/origin/main "$trunk" && git reset -q --hard "$start" &&
+       git -C "$code_repo" reset -q --hard "$tip" && deliver $how && verified && next_branch && both_bases noticed &&
+       next_feature && both_bases noticed && build_task 998 T1 AC1 other in_progress &&
+       both_bases verified "NOTICE delivered tasks: 999 T1: " "by 998 T1: " || exit 1
+     done'
+  run_case "W6 $layout: complete an instruction change with each sequence label" pass \
+    'layout_project && start=$(git rev-parse HEAD) && tip=$(git -C "$code_repo" rev-parse HEAD) &&
+     layout_project() { git reset -q --hard "$start" && git -C "$code_repo" reset -q --hard "$tip"; } &&
+     for label in "behavior" "behavior: see \"Sequence\" in spec.md"; do
+       layout_project && planned_feature && walkthrough_steps && printf "\nProposed %s\n" "$label" >> "$fp" &&
+       commit_all "Record the missing behavior
+
+Approval: user
+Red 999 T1: Criterion: AC1 | Test: walkthrough plan.md T1 | Command: fresh session | Revision: working tree | Expected: no stop | Observed: no stop" &&
+       check_copy 0 && edit "$fp" "s/^Proposed behavior/Implemented behavior/" && implementation= &&
+       if [ $layout = companion ]; then
+         (cd ../team && change rule.md) && implementation=" | Implementation: $(git -C ../team rev-parse HEAD)"
+       else echo rule >> .claude/skills/anchor/help.md; fi && first_task "- Done: yes" && commit_all "Record the outcome
+
+Green 999 T1: Test: walkthrough plan.md T1 | Command: fresh session | Result: pass$implementation | Observed: stopped" &&
+       both_bases verified "by 999 T1: " && ! grep -q "steps changed" "$tmp/check.out" || exit 1
+     done'
+  run_case "W7 $layout: complete each exception kind" pass \
+    'layout_project && start=$(git rev-parse HEAD) && base=$(git -C "$code_repo" rev-parse HEAD) &&
+     for kind in setup documentation tests-only verification-only refactoring stub; do
+       git reset -q --hard "$start" && git -C "$code_repo" reset -q --hard "$base" &&
+       if [ $kind = stub ]; then stubbed; else exception $kind; fi && both_bases verified || { echo "kind: $kind"; exit 1; }
+     done'
+  run_case "W9 $layout: upgrade a project with older finished work and build a new task" pass \
+    'older_done && code_repo=. && if [ $layout = companion ]; then
+       companion && identity ../team && code_repo=../team && (cd ../team && change app) && base_here ../team &&
+       commit_all "Set up the companion"
+     fi && both_bases verified "NOTICE older tasks: 1 task" &&
+     echo "- AC3: Given two words, then the result is 2." >> "$fs" && approval "$fs" user && plan_second AC3 &&
+     both_bases verified && build_task 999 T2 AC3 more in_progress &&
+     both_bases verified "NOTICE older tasks: 1 task" "by 999 T2: "'
+  run_case "W10 $layout: recover a task that was published in one commit" pass \
+    'started $layout && if [ $layout = standalone ]; then combined && recovered; else team_combined; fi &&
+     both_bases verified "$rv_notice"'
 done
 
 section "Case selection"

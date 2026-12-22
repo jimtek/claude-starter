@@ -646,6 +646,25 @@ def _evidence_fields(fields):
     return values
 
 
+def _read_red(project, team, record, task, revision):
+    from pr_candidate import required_checks
+    key = record["binding"]["feature"].split("/")[1][:3] + " " + task
+    return required_checks(project, team).get(key, {}).get("red")
+
+
+def _expected_failure(store, record, task, revision, fields):
+    from pr_candidate import red_result
+    selection = record["binding"]["required_checks"][task]
+    result = red_result(selection, _read_red(store.project, store.team, record, task, revision), revision)
+    if fields is not None:
+        count = result["count"]
+        observed = "1 failure" if count == 1 else f"{count} failures"
+        if (fields.get("Test") != result["test"] or fields.get("Command") != result["command"]
+                or fields.get("Expected") != result["failure"] or fields.get("Observed") != observed):
+            raise ValueError("record the expected failure for the selected test")
+    return result
+
+
 def save_red(store, record, task, owner, commit, fields):
     """Save a worker's failing result after its test commit and before any implementation."""
     _require_mutable(record, task)
@@ -656,6 +675,8 @@ def save_red(store, record, task, owner, commit, fields):
     if not isinstance(commit, str) or not re.fullmatch(HASH, commit):
         raise ValueError("Require the full test commit ID")
     red = dict(commit=commit, fields=_evidence_fields(fields))
+    if "Expected" in fields or "Observed" in fields:
+        _expected_failure(store, record, task, commit, fields)
     if worker.get("red"):
         if worker["red"] != red:
             raise ValueError("Keep the saved Red fields of the first test commit")
@@ -796,6 +817,8 @@ def collect(store, record, task, owner, proof, *, approved):
     if required:
         fields = worker["red"]["fields"] if store.project != store.team else None
         _require_commands(record, task, proof["checks"], revision, fields)
+        if proof["kind"] == "build":
+            _expected_failure(store, record, task, proof["test"], fields)
         _primary(store.project, store.team, record, task, revision, proof["checks"])
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
@@ -1060,6 +1083,9 @@ def resume(store, record, binding, owners, task=None, *, verified):
             raise ValueError(f"Missing worktree for {key}: {root}")
         revision = _git(root, "rev-parse", "HEAD")
         verify_checkout(info, root, revision, verified)
+        saved = item.get("red")
+        if saved and ("Expected" in saved["fields"] or "Observed" in saved["fields"]):
+            _expected_failure(store, record, key, saved["commit"], saved["fields"])
         stage = item.pop("before_stop")
         if stage == "ready" and _evidence_issue(item):
             raise ValueError(f"Stale proof for {key}. Recheck the worker result.")
@@ -1456,6 +1482,9 @@ def _verify_progress(store, record, candidate, notices):
             _require_commands(record, key, candidate["report"]["checks"], candidate["revision"])
             name = feature.split("/")[1][:3] + " " + key
             proof = evidence[key]["proof"]
+            if proof["kind"] == "build":
+                failed = _expected_failure(store, record, key, proof["test"], proof.get("evidence"))
+                required[name] = dict(required[name], red=failed)
             primary = _primary(store.project, store.team, record, key, proof["revision"], proof["checks"])
             merges = []
             for step in [*candidate["intermediate"], dict(revision=candidate["revision"],

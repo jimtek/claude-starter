@@ -994,6 +994,15 @@ line. In a companion, the lines go in companion progress commits only.
     Proof NNN Tn: <kind> | <the fields of the kind>
     Recovered NNN Tn: Test: <name> | Command: <command> | Earlier: <revision> | Failure: <observed failure> | Later: <revision> | Result: pass | Decision: <decision and reason>
 
+- For an executable Red record use `1 failure` or a positive plural count
+  in `Observed`. Record a count only after confirming the expected defect.
+  In the existing private task selection supply `red` with the selected
+  `test`, `command`, full test commit `revision`, normalized `status` 1,
+  positive failure `count` and matching `expected` and `failure` descriptions.
+  Use the actual failing run on the original test inputs. Stop on a pass,
+  a skipped run, a broken environment or a different failure. Keep the
+  original result on retry. Use recovery if implementation already exists.
+  Walkthroughs keep descriptive observations.
 - Red: add `| Stub: <commit>` when a stub exists. A standalone test commit
   holds the line. In a companion a progress commit after the team's test
   commit holds it. Use the full commit ID. Record the existing stub decision

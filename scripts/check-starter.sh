@@ -1683,6 +1683,42 @@ PY
       "Restore the prior approval and its registered code revision. Keep test preparation separate." \
       "Check the approved scope before resuming /anchor build $id."
   }
+  expected_failure() {
+    red_test=$(field "$red_line" Test)
+    case "$red_test" in "walkthrough "?*) return 0 ;; esac
+    red_commit=$test_commit
+    if [ "$code" = . ]; then red_commit=${red%% *}; fi
+    python3 -I - "$number $id" "$red_test" "$(field "$red_line" Command)" \
+      "$(field "$red_line" Expected)" "$(field "$red_line" Observed)" "$red_commit" "$independent" "$code" "$base" <<'PY'
+import json, os, re, subprocess, sys
+key, test, command, expected, observed, commit, protected, repo, base = sys.argv[1:]
+if (not expected.strip() or not re.fullmatch(r"1 failure|(?:[2-9]|[1-9][0-9]+) failures", observed)
+        or re.search(r"\b(syntax\s*error|broken environment|missing dependency|skipped|0 failures)\b", expected, re.I)):
+    sys.exit(1)
+try:
+    data = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key, {}).get("red")
+    if data is None and protected != "yes":
+        sys.exit(0)
+    if not re.fullmatch("[0-9a-f]{7,64}", commit):
+        sys.exit(1)
+    oid = subprocess.check_output(["git", "-C", repo, "rev-parse", "--disambiguate="+commit], text=True).strip()
+    if data is None:
+        sys.exit(subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", oid, base]).returncode != 0)
+    if (data["revision"] != oid or data["test"] != test or data["command"] != command
+            or data["expected"] != expected or data["failure"] != expected
+            or type(data["status"]) is not int or data["status"] != 1
+            or type(data["count"]) is not int or data["count"] != int(observed.split()[0])):
+        sys.exit(1)
+except (TypeError, ValueError, AttributeError, KeyError, subprocess.CalledProcessError):
+    sys.exit(1)
+PY
+  }
+  red_refusal() {
+    refuse "test-first evidence: $number $id has no expected failure" \
+      "A passing, skipped or unrelated run cannot establish test-first work." \
+      "Confirm the selected test failed for the expected reason before implementing." \
+      "Retry /anchor build $id or use recovery if implementation already exists."
+  }
   recovery_valid() {
     python3 -I - "$number $id" "$earlier" "$later" "$independent" "$(field "$line" Test)" \
       "$(field "$line" Command)" "$(field "$line" Failure)" "$(field "$line" Decision)" <<'PY'
@@ -1929,6 +1965,7 @@ $(printf '%s\n' "$records" | awk -v n="$number" '$2 == "Integration" {print n, s
         continue
       fi
       if [ "$state" != "done" ]; then
+        if [ -n "$red" ] && ! expected_failure; then red_refusal; continue; fi
         [ "$code" = . ] || red=
         for h in $test_commit ${red%% *}; do
           if full=$(resolve "$h"); then roots="$roots $full"; fi
@@ -2303,6 +2340,7 @@ PY
         refuse "$what has a test commit that is not a strict ancestor of the implementation revision" \
           "$why" "Commit the test alone before the implementation. For existing commits use the recovery path." "$next"
       else
+        if ! expected_failure; then red_refusal; continue; fi
         if ! prior_scope "$implemented" "$green_at"; then scope_refusal; continue; fi
         if ! listed=$(test_fixes "$tested" "$implemented"); then
           refuse "$what has an invalid test correction" "$why" \

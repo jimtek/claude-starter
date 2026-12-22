@@ -742,6 +742,21 @@ def path_approvals(project, team):
         raise ValueError("restore the approved test paths for this registration") from None
 
 
+def red_result(selection, result, revision):
+    """Only the host can attest that the selected test failed as expected."""
+    if (not isinstance(result, dict) or not isinstance(revision, str) or not re.fullmatch(HASH, revision)
+            or result.get("revision") != revision or type(result.get("status")) is not int
+            or result["status"] != 1 or type(result.get("count")) is not int or result["count"] < 1
+            or any(not isinstance(result.get(k), str) or not result[k].strip()
+                   or not result[k].isprintable() for k in ("expected", "test", "command"))
+            or result["test"] != selection.get("test") or result["command"] != selection.get("command")
+            or result.get("failure") != result["expected"]
+            or re.search(r"\b(syntax\s*error|broken environment|missing dependency|skipped|0 failures)\b",
+                         result["failure"], re.I)):
+        raise ValueError("confirm the expected failure of the selected test before implementation")
+    return result
+
+
 def primary_result(selection, result, revision):
     """Validate an independent observation, including a named test in a suite."""
     if (not isinstance(result, dict) or not isinstance(revision, str) or not re.fullmatch(HASH, revision)
@@ -840,6 +855,9 @@ def required_checks(project, team):
     for key, entry in data["tasks"].items():
         if not isinstance(entry, dict):
             raise ValueError("restore the required check selection")
+        if "red" in entry:
+            red = entry["red"]
+            red_result(entry, red, red.get("revision") if isinstance(red, dict) else None)
         if "verification" in entry:
             verification_result(project, team, key, entry["verification"])
         if "recovery" in entry:

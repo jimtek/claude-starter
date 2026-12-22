@@ -3216,6 +3216,8 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             prior = dict(command="format", observation="accepts bad input", count=1, revision=base, status=0)
             final = dict(prior, observation="rejects bad input", revision=tip, count=0)
             item = dict(command="format", approval=approval, before=prior, after=final)
+            if project != team:
+                item["boundary"] = dict(task="001 T1", workflow=approval, code=base, command="format")
             data = dict(roots=[str(project),str(team)], tasks={"001 T1":dict(setup=item)})
             evidence = local.LocalEvidence(home, project, team)
             with local.verified_session(args[:3], "main") as (active, unused):

@@ -2827,6 +2827,49 @@ run_case "a private result for a delivered task is ignored" pass \
    ANCHOR_CHECK_PLAN="{\"999 T1\": {\"test\": \"other\", \"command\": \"other\", \"also\": \"invalid\"}}" &&
    export ANCHOR_CHECK_PLAN && both_bases noticed'
 
+section "Walkthrough labels"
+# labeled LABEL CHANGE [APPROVAL]: an instruction change with its sequence under
+# LABEL. CHANGE edits the plan between the two observations.
+labeled() {
+  # shellcheck disable=SC2034
+  if [ "$layout" = companion ]; then team_setup && code_repo=../team; else project && code_repo=.; fi &&
+    planned_feature && walkthrough_steps && printf '\n%s\n' "$1" >> "$fp" &&
+    commit_all "Record the missing behavior
+
+${3-Approval: user}
+Red 999 T1: Criterion: AC1 | Test: walkthrough plan.md T1 | Command: fresh session | Revision: working tree | Expected: no stop${old_view- | Observed: no stop}" &&
+    eval "$2" && implementation= &&
+    if [ "$layout" = companion ]; then
+      (cd ../team && change rule.md) && implementation=" | Implementation: $(git -C ../team rev-parse HEAD)"
+    else
+      echo rule >> .claude/skills/anchor/help.md
+    fi &&
+    first_task "- Done: yes" && commit_all "Record the outcome
+
+Green 999 T1: Test: walkthrough plan.md T1 | Command: fresh session | Result: pass$implementation${new_view- | Observed: stopped before edits}"
+}
+# shellcheck disable=SC2034
+steps_changed='REVIEW 999 T1: the walkthrough steps changed after their approval. Compare them.'
+for layout in standalone companion; do
+  for label in "behavior" "behavior: see \"Sequence\" in spec.md."; do
+    run_case "$layout accepts the label $label" pass \
+      'labeled "Proposed $label" "edit \"\$fp\" \"s/^Proposed behavior/Implemented behavior/\"" &&
+       both_bases verified "by 999 T1: " && ! grep -q "steps changed" "$tmp/check.out"'
+  done
+  run_case "$layout reports changed walkthrough steps" pass \
+    'labeled "Proposed behavior" "edit \"\$fp\" \"s/^2. Check the stop/2. Look for the stop/\"" &&
+     both_bases verified "$steps_changed" "by 999 T1: " && [ "$(grep -c "steps changed" "$tmp/check.out")" -eq 1 ]'
+  run_case "$layout needs an observation before the change" "$tf has a record with a missing field: Red:Observed" \
+    'old_view= && labeled "Proposed behavior" : && both_bases refused "$tf has a record with a missing field: Red:Observed"'
+  run_case "$layout needs an observation after the change" "$tf has incomplete walkthrough evidence" \
+    'new_view= && labeled "Proposed behavior" : && both_bases refused "$tf has incomplete walkthrough evidence"'
+  run_case "$layout needs the steps in the final plan" "$tf has incomplete walkthrough evidence" \
+    'labeled "Proposed behavior" "edit \"\$fp\" \"/^[12]\\. /d\"" &&
+     both_bases refused "$tf has incomplete walkthrough evidence"'
+  run_case "$layout needs an approved plan for the steps" "$tf has incomplete walkthrough evidence" \
+    'labeled "Proposed behavior" : "Not approved" && both_bases refused "$tf has incomplete walkthrough evidence"'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

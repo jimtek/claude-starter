@@ -4825,6 +4825,17 @@ class RedEvidenceTests(IntegrationFixture):
                     sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
                     checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
 
+    def test_parallel_paths_keep_exact_names(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        name = '  café "notes".md'
+        self.commit(root, name, "guide", "Guide")
+        proof = self.result(root, "T3", None, "documentation", evidence=self.DOC)
+        ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        worker = ready["state"]["workers"]["T3"]
+        self.assertEqual(worker["changes"], [name])
+        self.assertEqual(a._progress_evidence(root, "T3", worker, proof["revision"])["changes"], [name])
+
     def test_collection_rejects_late_setup_approval(self):
         import os
         import anchor_parallel as a

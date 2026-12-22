@@ -2449,6 +2449,24 @@ if q.get("argv", [None])[0] == "push":
             git(root, "commit", "-qm", "Track dependencies")
         path.write_text(json.dumps(profile))
 
+    def test_path_changes_invalidate_reuse(self):
+        from test_pr_candidate import git, commit
+        for args, _, _, heads in self.mapped_reviews():
+            team = args[2]
+            base = heads()[1]
+            odd = team / "input\nname"
+            odd.write_text("content")
+            tip = commit(team)
+            with self.assertRaisesRegex(ValueError, "path"):
+                list(local.changed_inputs(team, base, tip))
+            git(team, "reset", "--hard", base)
+            name = '  café "space"'
+            (team / name).write_text("content")
+            tip = commit(team)
+            for quoted in ("true", "false"):
+                git(team, "config", "core.quotePath", quoted)
+                self.assertEqual(list(local.changed_inputs(team, base, tip)), [name])
+
     def test_followup_detects_ignored_gitlinks(self):
         from test_pr_candidate import commit, git
 

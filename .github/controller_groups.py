@@ -52,6 +52,7 @@ GROUPS = [
         "test_declined_recovery_cannot_authorize_publication",
         "test_changed_setup_approval_invalidates_reuse",
         "test_stale_verification_cannot_be_reused",
+        "test_path_changes_invalidate_reuse",
         "test_changed_requirements_prevent_reuse",
         "test_incomplete_batch_cannot_reach_review",
         "test_path_approval_survives_relocation_and_reuse",

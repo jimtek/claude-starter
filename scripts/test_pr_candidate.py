@@ -2445,6 +2445,41 @@ if mode == "nonzero":
         (session / "base").write_text(base)
         return patch.dict(os.environ, ANCHOR_SESSION=str(session))
 
+    def test_relocated_paths_survive_git_quoting(self):
+        import os
+        import pr_candidate as verifier
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready")
+        base = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        (self.repo / "CLAUDE.md").write_text("- Test paths: tests/**\n@docs/adopted-repo.md\n")
+        (self.feature / "spec.md").write_text("Status: approved\nApproval: user\n## Acceptance criteria\n- AC1: Guide\n")
+        self.tasks.write_text("Status: approved\n## T1: Guide\n- Criteria: AC1\n- Done: no\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Scope\n\nApproval: user")
+        workflow = git(self.repo, "rev-parse", "HEAD")
+        history = [dict(workflow=workflow, code=base, paths=["tests/**"])]
+        for folder, expected in (("tests", 1), ("docs", 0)):
+            git(team, "reset", "--hard", base)
+            git(self.repo, "reset", "--hard", workflow)
+            (team / folder).mkdir(exist_ok=True)
+            (team / folder / 'é "guide".md').write_text("guide")
+            change = commit(team)
+            self.tasks.write_text(self.tasks.read_text().replace("Done: no", "Done: yes"))
+            git(self.repo, "commit", "-qam", "Document\n\nProof 001 T1: documentation | Location: guide | "
+                "Old: missing | Correction: guide | Verified: read | Diff: unchanged | Checks: pass | Commits: " + change)
+            with self.session_base(base):
+                pair = verifier.snapshot(self.repo, team, self.root / folder)
+            result = subprocess.run([SCRIPT.with_name("check-starter.sh"), "--protected-evidence", base,
+                                     pair["code"]], cwd=pair["project"], text=True, capture_output=True,
+                                    env=dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)))
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            self.assertIn("changes a test path" if expected else "Workflow evidence verified", result.stdout)
+
     def test_snapshot_preserves_historical_path_boundaries(self):
         import os
         import pr_candidate as verifier

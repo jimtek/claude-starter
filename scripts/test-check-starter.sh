@@ -2468,6 +2468,40 @@ run_case "a reverted instruction still invalidates the run" pass \
    git reset -q --hard HEAD~1 && edit CLAUDE.md "s/^- Task: .*/- Task: T1/" &&
    commit_all "Select" && proof "$(ver_proof)" && verified'
 
+section "Literal Git paths"
+for layout in standalone companion; do
+  run_case "$layout checks literal test edits and approved corrections" pass \
+    'if [ "$layout" = companion ]; then team_setup && repo=../team; else project && repo=.; fi &&
+     planned_feature &&
+     if [ "$repo" = . ]; then red; else team_red; fi &&
+     file="tests/é test \"case\".py" && echo change > "$repo/$file" &&
+     if [ "$repo" = . ]; then green; else team_green; fi &&
+     for quoting in true false; do
+       git -C "$repo" config core.quotePath "$quoting" &&
+       refused "$tf has an unlisted change" || exit 1
+     done &&
+     if [ "$repo" = . ]; then git reset -q --hard HEAD~1; else team_undo; fi &&
+     (cd "$repo" && change "$file") && fix=$(short "$repo") &&
+     echo "- Test fixes: $fix correction" >> "$ft" &&
+     if [ "$repo" = . ]; then green; else team_green; fi && verified'
+done
+run_case "a literal test name survives Git display quoting" pass \
+  'project && planned_feature && red &&
+   git mv tests/test_count.py "tests/é \\count.py" && git commit -q --amend --no-edit &&
+   green && verified'
+run_case "a renamed test cannot become documentation" pass \
+  'project && kind_feature AC1 && mkdir -p tests && echo test > "tests/é.py" &&
+   commit_all "Test" && base_here && git mv "tests/é.py" guide.md &&
+   proof "$doc_proof" && refused "$ep documentation has a commit that changes a test path" &&
+   git reset -q --hard HEAD~1 && echo guide > guide.md && proof "$doc_proof" && verified'
+for escape in "\\t" "\\n"; do
+  run_case "a control character in a path refuses coverage ($escape)" pass \
+    'project && kind_feature AC1 && file=$(printf "tests/one%btwo.py" "$escape") &&
+     mkdir -p tests && echo changed > "$file" && proof "$doc_proof" &&
+     refused "workflow evidence: cannot read" && ! grep -q "^COVERED " "$tmp/check.out" &&
+     git reset -q --hard HEAD~1 && echo guide > guide.md && proof "$doc_proof" && verified'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

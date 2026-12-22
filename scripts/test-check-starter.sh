@@ -1616,8 +1616,9 @@ $green_line | Implementation: $(git -C ../team rev-parse HEAD)" && team_green &&
    both_bases verified "COVERED $(short ../team) by 999 T1: count.py"'
 
 run_case "a test correction cannot include application code" pass \
-  'project && planned_feature && echo stub > stub.py && commit_all "Add a stub" &&
-   stub=$(short) && red_line="$red_line | Stub: $(git rev-parse HEAD)" && red &&
+  'project && planned_feature && echo "raise NotImplementedError" > stub.py && commit_all "Add a stub" &&
+   stub=$(short) && red_line="$red_line | Stub: $(git rev-parse HEAD)
+Approval: user" && red &&
    change src/extra.py && extra=$(short) && echo "- Test fixes: $extra correction" >> "$ft" && green &&
    both_bases uncovered "$extra" src/extra.py &&
    git reset -q --hard HEAD~2 && change tests/test_count.py && correction=$(short) &&
@@ -2018,6 +2019,39 @@ run_case "a batch cannot omit the same required caller at both levels" pass \
    export ANCHOR_CHECK_PLAN="{\"999 T1\":{\"test\":\"test_count\",\"command\":\"python3 tests/test_count.py\",\"also\":[\"check callers\"]}}" &&
    commit_all "$(batch_message evidence)" && refused "workflow evidence: cannot read" &&
    git commit -q --amend -m "$(batch_message evidence callers)" && verified'
+
+section "Approved stub coverage"
+stub_plan() {
+  ANCHOR_CHECK_PLAN=$(python3 - "$1" "$2" <<'PYTHON'
+import json, sys
+stub = dict(task="999 T1", revision=sys.argv[1], paths=[sys.argv[2]])
+print(json.dumps({"999 T1":dict(test="test_count", command="python3 tests/test_count.py", also=[], stub=stub)}))
+PYTHON
+  ) || return 1
+  export ANCHOR_CHECK_PLAN
+}
+for layout in standalone companion; do
+  run_case "$layout rejects unapproved stubs before and after completion" pass \
+    'if [ "$layout" = companion ]; then team_setup && repo=../team; else project && repo=.; fi &&
+     planned_feature && (cd "$repo" && echo "raise NotImplementedError" > stub.py && commit_all "Declare count") &&
+     oid=$(git -C "$repo" rev-parse HEAD) && red_line="$red_line | Stub: $oid" &&
+     original=$(git rev-parse HEAD) &&
+     if [ "$repo" = . ]; then red; else team_red; fi &&
+     refused "stub approval" &&
+     if [ "$repo" = . ]; then green; else team_green; fi &&
+     refused "stub approval" && git reset -q --hard "$original" &&
+     red_line="$red_line
+Approval: user" &&
+     if [ "$repo" = . ]; then red && green; else git -C ../team reset -q --hard "$oid" && team_red && team_green; fi &&
+     stub_plan "$(git -C "$repo" rev-parse HEAD)" stub.py && refused "stub approval" &&
+     stub_plan "$oid" other.py && refused "stub approval" &&
+     stub_plan "$oid" stub.py && both_bases verified "REVIEW stub" "$oid"'
+done
+run_case "an approved stub cannot also change tests" "stub approval" \
+  'project && planned_feature && mkdir -p tests && echo test > tests/early.py &&
+   echo "raise NotImplementedError" > stub.py && commit_all "Mix stub and test" &&
+   red_line="$red_line | Stub: $(git rev-parse HEAD)
+Approval: user" && red && green'
 
 section "Required caller results"
 caller_plan() {

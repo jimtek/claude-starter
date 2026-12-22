@@ -1693,6 +1693,25 @@ class CandidateTests(unittest.TestCase):
         self.follow_up(self.base)
         self.assertIn("review evidence changed", self.verify(False).stderr)
 
+    def test_stub_requires_the_approved_change(self):
+        import pr_candidate as verifier
+        import os
+        from unittest.mock import patch
+        (self.repo / "stub.py").write_text("raise NotImplementedError")
+        revision = commit(self.repo)
+        stub = dict(task="001 T1", revision=revision, paths=["stub.py"])
+        entry = dict(test="count", command="test", also=[], stub=stub)
+        data = dict(roots=[str(self.repo)] * 2, tasks={"001 T1": entry})
+        for change in (dict(paths=["other.py"]), dict(paths=[]), dict(revision="HEAD"),
+                       dict(paths=["stub.py", "extra.py"])):
+            entry["stub"] = dict(stub, **change)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "stub"):
+                    verifier.required_checks(self.repo, self.repo)
+        entry["stub"] = stub
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(verifier.required_checks(self.repo, self.repo), data["tasks"])
+
     def test_required_results_match_the_implementation(self):
         import os
         import pr_candidate as verifier

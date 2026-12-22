@@ -3085,6 +3085,25 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             git(repo, "reset", "-q", "--hard", upgrade)
             self.assertEqual(checked(approval), upgrade)
 
+    def test_stub_approval_cannot_move_between_tasks(self):
+        import json, os
+        from unittest.mock import patch
+        from test_pr_candidate import commit
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            (team / "stub.py").write_text("raise NotImplementedError")
+            stub = dict(task="001 T1", revision=commit(team), paths=["stub.py"])
+            entry = dict(test="count", command="test", also=[], stub=stub)
+            data = dict(roots=[str(project), str(team)], tasks={"001 T2": entry})
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    with self.assertRaisesRegex(ValueError, "stub"):
+                        local.review_context(evidence, heads()[0], active.pin)
+                data["tasks"] = {"001 T1": entry}
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    self.assertTrue(local.review_context(evidence, heads()[0], active.pin)[2])
+
     def test_changed_requirements_prevent_reuse(self):
         import json, os
         from unittest.mock import patch

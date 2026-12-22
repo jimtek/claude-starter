@@ -3012,6 +3012,41 @@ run_case "the protected check returns the recorded text to the reviewer" pass \
    recovered && plan_recovery && scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
    grep "^REVIEW recorded text: 999 T1: " "$tmp/check.out" && grep -Fx "Workflow evidence verified" "$tmp/check.out"'
 
+section "Uncommitted progress"
+# shellcheck disable=SC2034
+progress_open='specs/999-fixture: progress is not committed, not verified'
+# protected_input FILE: the protected check refuses the uncommitted change.
+protected_input() {
+  base=$(git -C "$code_repo" rev-parse refs/remotes/origin/main) && git -C "$code_repo" update-ref refs/anchor/base "$base" &&
+    ! scripts/check-starter.sh --protected-evidence "$base" "$code_repo" > "$tmp/check.out" 2>&1 &&
+    grep -Fq "FAIL feature input: $1 differs in the " "$tmp/check.out" &&
+    git -C "$code_repo" update-ref -d refs/anchor/base
+}
+for layout in standalone companion; do
+  run_case "$layout continues a build with uncommitted progress" pass \
+    'started $layout && printf "\n## Task sequences\n\n### T1: Count\n\nProposed behavior\n" >> "$fp" &&
+     commit_all "Plan the sequence" && if [ $layout = standalone ]; then red; else team_red; fi && in_progress &&
+     for change in commit fixes done; do
+       case $change in
+         commit) first_task "- Test commit: 1234567" ;;
+         fixes) echo "- Test fixes: 1234567 corrects a typing error" >> "$ft" ;;
+         done) first_task "- Done: yes" ;;
+       esac && in_progress "$progress_open" && git add "$ft" && in_progress "$progress_open" &&
+       ! grep -q "^COVERED" "$tmp/check.out" && git reset -q --hard || exit 1
+     done &&
+     edit "$fp" "s/^Proposed behavior/Implemented behavior/" && echo "More steps." >> "$fp" &&
+     in_progress "$progress_open" && protected_input "$fp" && git checkout -q "$fp" &&
+     if [ $layout = standalone ]; then green; else team_green; fi && both_bases verified "by 999 T1: "'
+  run_case "$layout refuses other changes beside uncommitted progress" pass \
+    'finished $layout && first_task "- Done: no" && in_progress "$progress_open" && protected_input "$ft" &&
+     first_task "- Criteria: AC1" && refused "feature input: $ft differs in the working copy" && git reset -q --hard &&
+     printf "\n## Task sequences\n" >> "$fp" && commit_all "Add the sequences" &&
+     edit "$fp" "s/^# 999: plan/# 999: other plan/" && echo "More steps." >> "$fp" &&
+     refused "feature input: $fp differs in the working copy" && git reset -q --hard &&
+     first_task "- Criteria: AC1" && git add "$ft" && git show "HEAD:$ft" > "$ft" && first_task "- Done: no" &&
+     refused "feature input: $ft differs in the index" && git reset -q --hard && both_bases verified "by 999 T1: "'
+done
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

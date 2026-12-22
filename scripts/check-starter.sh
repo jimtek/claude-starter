@@ -1715,9 +1715,12 @@ PY
   }
   setup_proof_valid() {
     setup_holder=${terminal%% *}
-    setup_tip=$(record '^SetupTip$' | awk '{print $5}')
+    setup_tip=$(printf '%s\n' "$mine" | awk -v holder="$setup_holder" '
+      $1 == holder && $2 == "SetupTip" {print $5}') || return 1
     claims=$(field "$line" Commits)
-    if [ -z "$setup_tip" ]; then
+    if [ -n "$setup_tip" ]; then
+      [ "$claims" = "$setup_tip" ] || return 1
+    else
       if [ "$code" = . ]; then
         [ -z "$claims" ] || return 1
         setup_tip=$setup_holder
@@ -1865,6 +1868,23 @@ $full"
         fi
         continue
       fi
+      # A setup proof cannot borrow the tip of a different progress record.
+      # An exact replay from the same source names the same change.
+      if ! printf '%s\n' "$mine" | awk '
+        $2 == "SetupTip" { batch[$1] = $5 }
+        $2 == "Proof" && $5 == "setup" {
+          key = (($1 in batch) ? "batch " batch[$1] : "direct") substr($0, length($1)+1)
+          identities[key] = 1
+          setup = 1
+          next
+        }
+        $2 ~ /^(Green|Proof|Recovered)$/ { other = 1 }
+        END { for (key in identities) count++; exit setup && (other || count != 1) }'; then
+        refuse "setup record: $number $id has competing evidence" \
+          "The verified setup and the credited change must come from one record." \
+          "Reconcile the original setup proof and remove conflicting claims." "$next"
+        continue
+      fi
       terminal=$(record '^(Green|Proof|Recovered)$')
       line=${terminal#* }
       # A recovered verification is proof made after a process violation. It
@@ -1990,8 +2010,12 @@ EOF
             fi ;;
         esac
         # Check the commits that the task claims.
-        here=$(field "$line" Commits | tr ',' ' ')
-        [ "$code" != . ] || here="$here ${terminal%% *}"
+        if [ "$kind" = setup ]; then
+          here=$setup_tip
+        else
+          here=$(field "$line" Commits | tr ',' ' ')
+          [ "$code" != . ] || here="$here ${terminal%% *}"
+        fi
         validated=$allowed
         for h in $here; do
           [ -z "$problem" ] || break

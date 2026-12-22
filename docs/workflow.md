@@ -1019,7 +1019,9 @@ line. In a companion, the lines go in companion progress commits only.
     `status` for a successful demonstration and the matching `observation`.
     The initial demonstration must follow the approval. In a companion,
     record the approved command before running it on the team checkout.
-    Claim only the setup change that passed.
+    Claim only the setup change that passed. Keep its proof, command
+    and code revision in the same record. Replay that record exactly
+    after interruption. Do not combine direct and batch claims.
   - documentation: Location, Old, Correction, Verified, Diff, Checks
   - tests-only: Behavior, Test, Command, Revision, Unchanged, Defect, Failure
   - verification-only: Command, Revision, Result

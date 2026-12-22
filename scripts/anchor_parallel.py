@@ -595,6 +595,8 @@ def _test_history(code, worker, proof):
         prior = earlier.get("fixes", [])
         if fixes[:len(prior)] != prior:
             raise ValueError("Keep the approved test corrections in order")
+    if kind == "setup" and commits != [tip]:
+        raise ValueError("Require exactly one verified setup change")
     if kind in ("documentation", "setup", "verification"):
         if test is not None or fixes:
             raise ValueError("This task kind cannot supply test commits")

@@ -778,6 +778,29 @@ def setup_result(project, team, setup):
     return setup
 
 
+def recovery_result(team, key, entry):
+    """Check the private decision and both observations before allowing reuse."""
+    try:
+        proof = entry["recovery"]
+        before, after, decision = proof["before"], proof["after"], proof["decision"]
+        for item, status in ((before, 1), (after, 0)):
+            if (not re.fullmatch(HASH, item["revision"]) or not item["test"].strip()
+                    or not item["command"].strip() or item["test"] != entry["test"]
+                    or item["command"] != entry["command"]
+                    or type(item["status"]) is not int or item["status"] != status
+                    or type(item["count"]) is not int or item["count"] < 1):
+                raise ValueError
+        if (not proof["expected"].strip() or before["failure"] != proof["expected"]
+                or before["revision"] == after["revision"] or decision["task"] != key
+                or decision["revision"] != after["revision"] or decision["accepted"] is not True
+                or not decision["reason"].strip() or not decision["reason"].isprintable()):
+            raise ValueError
+        git(team, "merge-base", "--is-ancestor", before["revision"], after["revision"])
+        git(team, "merge-base", "--is-ancestor", after["revision"], "HEAD")
+    except (KeyError, TypeError, AttributeError, ValueError, subprocess.CalledProcessError):
+        raise ValueError("restore the matching recovery runs and affirmative developer decision") from None
+
+
 def required_checks(project, team):
     raw = os.environ.get("ANCHOR_REQUIRED_CHECKS")
     if not raw:
@@ -792,6 +815,8 @@ def required_checks(project, team):
     for key, entry in data["tasks"].items():
         if not isinstance(entry, dict):
             raise ValueError("restore the required check selection")
+        if "recovery" in entry:
+            recovery_result(team, key, entry)
         if "setup" in entry:
             setup_result(project, team, entry["setup"])
         if "primary" in entry or "merges" in entry:

@@ -1047,6 +1047,18 @@ exception alone never satisfies the test-first rule.
   run. Publication waits for a successful review. Every report labels the
   task as recovered verification, never as test-first.
 
+Use `Failure: fail` or the positive number of failing tests. Record
+`Decision: accepted, <reason>` only after explicit developer acceptance.
+A pending or declined decision grants no credit. For protected checks
+the host supplies `recovery` in the private selection for the task.
+Set `expected` to the expected failure and supply `before` and `after`
+with the same selected `test` and `command`, their full `revision` and
+positive `count`. The normalized `status` is 1 for the expected failure
+and 0 for the pass. Record the observed `failure` on the earlier run.
+The `decision` holds the exact task key, later revision, `accepted` set
+to true and the same reason. Keep these private inputs separate from
+the candidate. The local record alone cannot authenticate a decision.
+
 ### Refusals
 Every refusal gives what failed, why it matters, the correction and the next
 safe action. A refusal never blocks spec drafting, planning, test creation or

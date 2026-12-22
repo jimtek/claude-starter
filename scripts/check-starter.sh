@@ -1682,6 +1682,37 @@ PY
       "Restore the prior approval and its registered code revision. Keep test preparation separate." \
       "Check the approved scope before resuming /anchor build $id."
   }
+  recovery_valid() {
+    python3 -I - "$number $id" "$earlier" "$later" "$independent" "$(field "$line" Test)" \
+      "$(field "$line" Command)" "$(field "$line" Failure)" "$(field "$line" Decision)" <<'PY'
+import json, os, re, sys
+key, earlier, later, protected, test, command, failure, decision = sys.argv[1:]
+match = re.fullmatch(r"accepted, (.+)", decision)
+if (not match or not match[1].strip() or not match[1].isprintable()
+        or re.search(r"\b(declined|rejected|pending|not accepted)\b", match[1], re.I)
+        or not re.fullmatch(r"fail|1 failure|[1-9][0-9]* failures", failure)):
+    sys.exit(1)
+try:
+    entry = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key)
+    if protected == "yes" or entry is not None:
+        proof = entry["recovery"]
+        if (entry["test"] != test or entry["command"] != command
+                or not proof["expected"].strip() or proof["before"]["failure"] != proof["expected"]):
+            sys.exit(1)
+        for item, revision, status in ((proof["before"], earlier, 1), (proof["after"], later, 0)):
+            if (item["test"] != test or item["command"] != command or item["revision"] != revision
+                    or type(item["status"]) is not int or item["status"] != status
+                    or type(item["count"]) is not int or item["count"] < 1):
+                sys.exit(1)
+        accepted = proof["decision"]
+        if (accepted["accepted"] is not True or accepted["reason"] != match[1]
+                or accepted["task"] != key or accepted["revision"] != later
+                or (failure != "fail" and int(failure.split()[0]) != proof["before"]["count"])):
+            sys.exit(1)
+except (KeyError, ValueError, TypeError, AttributeError):
+    sys.exit(1)
+PY
+  }
   setup_proof_valid() {
     setup_holder=${terminal%% *}
     setup_tip=$(record '^SetupTip$' | awk '{print $5}')
@@ -1860,6 +1891,9 @@ $full"
           ! git -C "$code" merge-base --is-ancestor "$earlier" "$later"; then
           refuse "recovered verification: $number $id has an earlier revision that is not a strict ancestor of the later revision" "$why" \
             "Show the failure on a revision before the implementation, in a disposable checkout." "$next"
+        elif ! recovery_valid; then
+          refuse "recovered verification: $number $id lacks matching failure or acceptance" "$why" \
+            "Confirm the expected failure, the later pass and the developer's acceptance with a reason." "$next"
         else
           if ! prior_scope "$later" "${terminal%% *}"; then scope_refusal; continue; fi
           echo "NOTICE $number $id: recovered verification, not test-first: independent review required"

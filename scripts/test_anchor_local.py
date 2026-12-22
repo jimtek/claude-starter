@@ -3173,6 +3173,31 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                     context()
                 self.assertTrue(current)
 
+    def test_stale_verification_cannot_be_reused(self):
+        import json, os
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            if team == project:
+                continue
+            workflow, prior = heads()
+            (team / "code").write_text("changed")
+            tip = commit(team)
+            proof = dict(task="001 T1", workflow=workflow, command="check", revision=prior,
+                         code=tip, status=0, count=1)
+            plan = dict(roots=[str(project),str(team)], tasks={"001 T1":dict(verification=proof)})
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                    with self.assertRaisesRegex(ValueError, "verification"):
+                        local.review_context(evidence, workflow, active.pin)
+                proof["revision"] = tip
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                    self.assertTrue(local.review_context(evidence, workflow, active.pin)[2])
+            return
+        self.fail("missing companion")
+
     def test_changed_setup_approval_invalidates_reuse(self):
         import os, json
         from test_pr_candidate import commit

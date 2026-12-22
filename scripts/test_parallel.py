@@ -2996,6 +2996,28 @@ class VerificationRecoveryTests(WorkflowFixture):
         self.assertEqual(tasks.count("- Done: yes"), len(ids))
         self.assertEqual(set(saved["state"]["owners"]), {"T3", "T8"} - set(ids))
 
+    def test_verification_retry_rechecks_inputs(self):
+        from unittest.mock import patch
+        import anchor_parallel as a
+        record = self.prepare(True, "manual")
+        candidate = self.candidate(record, ["T3"], "verified")
+        pending = self.advance(record, candidate)
+        progress = a.reconcile(self.store, pending, self.team, continuing=True)["record"]
+        project_head = git(self.repo, "rev-parse", "HEAD")
+        old = candidate["revision"]
+        other = git(self.team, "commit-tree", "HEAD^{tree}", "-p", old, "-m", "New input")
+        save = a._progress_commit
+        def changed(*args):
+            git(self.team, "update-ref", "HEAD", other, old)
+            return save(*args)
+        with patch.object(a, "_progress_commit", side_effect=changed), self.assertRaisesRegex(ValueError, "team"):
+            a.save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(self.restart(), progress)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), project_head)
+        git(self.team, "update-ref", "HEAD", old, other)
+        saved = a.save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(a.save_progress(self.store, self.restart(), self.repo, self.team), saved)
+
     def test_unchanged_tip_before_and_after_intent_does_not_prove_completion(self):
         from unittest.mock import patch
         record = self.prepare(False, "auto")

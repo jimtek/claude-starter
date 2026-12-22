@@ -1555,12 +1555,14 @@ claimed_change() {
   else
     project && code_repo=.
   fi || return 1
+  completion=
+  if [ "$layout" = companion ]; then completion=" | Completion: $(git -C "$code_repo" rev-parse HEAD)"; fi
   planned_feature && cp -R specs/999-fixture specs/998-selected &&
     edit CLAUDE.md "s|^- Spec: .*|- Spec: specs/998-selected|" &&
     edit specs/998-selected/tasks.md "s/^- Done: no/- Done: yes/" &&
     commit_all "$approved
 
-Proof 998 T1: verification-only | Command: check | Revision: $(git -C "$code_repo" rev-parse HEAD) | Result: pass" || return 1
+Proof 998 T1: verification-only | Command: check | Revision: $(git -C "$code_repo" rev-parse HEAD) | Result: pass$completion" || return 1
   if [ "$layout" = companion ]; then
     team_red && team_green && app=count.py
   else
@@ -2439,6 +2441,32 @@ for fault in missing late other; do
      refused "$ep setup" && ! grep -q "^COVERED" "$tmp/check.out" &&
      setup_pair "$approval" "$base" "$base" "$tip" valid && verified'
 done
+
+section "Verification-only completion"
+for event in revert merge ordinary; do
+  run_case "verification expires after a standalone $event" pass \
+    'project && kind_feature AC1 && old=$(ver_proof) &&
+     if [ "$event" != revert ]; then git checkout -qb side; fi &&
+     change src/other.py &&
+     case "$event" in
+       revert) git revert --no-edit HEAD ;;
+       merge) git checkout -q work && git merge -q --no-ff -s ours -m "Keep first parent" side ;;
+       ordinary) git checkout -q work && git merge -q --no-ff -m "Merge" side ;;
+     esac && base_here && proof "$old" && refused "$ep verification-only has changed code" &&
+     git reset -q --hard HEAD~1 && proof "$(ver_proof)" && verified'
+done
+run_case "an ancestor alone cannot prove companion completion" pass \
+  'team_setup && kind_feature AC1 && prior=$(git -C ../team rev-parse HEAD) &&
+   (cd ../team && change app && base_here) && current=$(git -C ../team rev-parse HEAD) &&
+   proof "verification-only | Command: check | Revision: $prior | Result: pass" &&
+   refused "$ep verification-only" && reproof "verification-only | Command: check | Revision: $current | Result: pass" &&
+   verified'
+run_case "a reverted instruction still invalidates the run" pass \
+  'project && kind_feature AC1 && old=$(ver_proof) && echo "rule" >> CLAUDE.md && commit_all "Rule" &&
+   git revert --no-edit HEAD && base_here && proof "$old" &&
+   refused "$ep verification-only has changed code" &&
+   git reset -q --hard HEAD~1 && edit CLAUDE.md "s/^- Task: .*/- Task: T1/" &&
+   commit_all "Select" && proof "$(ver_proof)" && verified'
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

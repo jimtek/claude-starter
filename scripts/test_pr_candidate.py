@@ -1825,6 +1825,27 @@ class CandidateTests(unittest.TestCase):
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
             self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
 
+    def test_verify_completion_uses_registered_heads(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        team, base, workflow = self.companion_base()
+        (team / "app").write_text("later")
+        tip = commit(team)
+        valid = dict(task="001 T1", command="check", workflow=workflow, code=base,
+                     revision=base, count=1, status=0)
+        entry = {}
+        data = dict(roots=[str(self.repo),str(team)], tasks={"001 T1":entry})
+        for invalid in (dict(code=tip), dict(workflow=tip), dict(task="001 T2"), dict(status=1),
+                        dict(command=""), dict(revision="HEAD"), dict(count=0)):
+            entry["verification"] = dict(valid, **invalid)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "verification"):
+                    v.required_checks(self.repo, team)
+        entry["verification"] = valid
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, team), data["tasks"])
+
     def test_setup_approval_precedes_both_runs(self):
         import os
         import pr_candidate as v

@@ -1463,8 +1463,8 @@ run_case "setup without its proof" pass \
    refused "$ep setup names criteria" &&
    first_task "- Criteria: " && git add -A && git commit -q --amend --no-edit && verified'
 run_case "documentation with its proof" pass \
-  'project && kind_feature AC1 && echo guide > docs/guide.md && proof "$doc_proof" && verified &&
-   ! grep -q "^REVIEW" "$tmp/check.out"'
+  'project && kind_feature AC1 && echo guide > docs/guide.md && proof "$doc_proof" &&
+   verified "REVIEW recorded text: 999 T1: read Old, Correction, Verified, Diff." && [ "$(grep -c "^REVIEW" "$tmp/check.out")" -eq 1 ]'
 run_case "documentation without its proof" pass \
   'project && kind_feature AC1 && echo guide > docs/guide.md && proof "$doc_proof" Diff &&
    refused "$ep documentation is missing: Diff" && reproof "$doc_proof" && verified'

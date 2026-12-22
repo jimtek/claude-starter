@@ -3310,6 +3310,35 @@ run_case "a setup correction cannot claim a change from before the approval" "ex
   'project && mkdir -p scripts && echo check > scripts/check-format.sh && commit_all "Early" && early=$(git rev-parse HEAD) &&
    kind_feature "" && proof "$setup_proof | Commits: $early" && refused "$ep setup"'
 
+section "Recorded text by kind"
+# text_notice FIELDS: one notice names T1 with exactly these fields.
+text_notice() {
+  both_bases verified "REVIEW recorded text: 999 T1: read $1. The check did not judge them." &&
+    [ "$(grep -c "^REVIEW recorded text" "$tmp/check.out")" -eq 1 ] &&
+    ! grep "^REVIEW" "$tmp/check.out" | grep -i "verified evidence\|is verified"
+}
+for layout in standalone companion; do
+  run_case "$layout names the text of a test-first task" pass 'finished $layout && text_notice "Expected, Observed"'
+  run_case "$layout names the text of a recovery" pass \
+    'started $layout && if [ $layout = standalone ]; then combined && recovered; else team_combined; fi &&
+     text_notice "Failure, Decision"'
+  for kind in setup documentation tests-only refactoring; do
+    # shellcheck disable=SC2034
+    case $kind in
+      setup) fields="Before, After" ;;
+      documentation) fields="Old, Correction, Verified, Diff" ;;
+      tests-only) fields="Behavior, Defect, Failure" ;;
+      refactoring) fields=Covered ;;
+    esac
+    run_case "$layout names the text of a $kind task" pass 'layout_project && exception $kind && text_notice "$fields"'
+  done
+  run_case "$layout gives no text notice for a verification" pass \
+    'layout_project && exception verification-only && both_bases verified && ! grep -q "^REVIEW recorded text" "$tmp/check.out"'
+done
+run_case "two finished tasks keep their own fields" pass \
+  'finished standalone && plan_second AC1 && layout=standalone && second AC1 &&
+   both_bases verified "REVIEW recorded text: 999 T1: read Expected, Observed; 999 T2: read Expected, Observed. The check"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

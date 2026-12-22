@@ -1379,10 +1379,10 @@ else
   fi
   # A change takes effect after its approved code boundary. Keep those
   # boundaries with the patterns so later edits cannot relabel earlier work.
-  if [ "$code" = . ] || [ "$independent" = yes ] || [ -n "${ANCHOR_PATH_HISTORY-}${ANCHOR_TEST_APPROVAL-}" ]; then
-    if ! versions=$(python3 -I - "$code" "$start" "$workflow_head" <<'PY'
+  path_versions() {
+    python3 -I - "$code" "$start" "$workflow_head" "$base" "$@" <<'PY'
 import json, os, re, subprocess, sys
-repo, start, head = sys.argv[1:]
+repo, start, head, base, *historical = sys.argv[1:]
 def git(*args, root="."):
     return subprocess.check_output(["git", "-C", root, *args], text=True, stderr=subprocess.DEVNULL).strip()
 def require(ok):
@@ -1408,6 +1408,18 @@ def matches(raw, approved):
 def ancestor(first, last, root="."):
     git("merge-base","--is-ancestor",first,last,root=root)
 try:
+    if historical:
+        # Once the default branch contains the change, read the trusted
+        # parent itself. Its paths can differ from today's default tip.
+        change, = historical
+        require(repo == "." and start == base)
+        ancestor(change, base)
+        commit, parent = git("rev-list", "--parents", "-n", "1", change, "--").split()
+        require(commit == change)
+        paths = declared(parent)
+        require(all(p.isprintable() and "," not in p for p in paths))
+        print(",".join(paths))
+        sys.exit(0)
     raw = os.environ.get("ANCHOR_PATH_HISTORY","")
     if not raw:
         decision = os.environ.get("ANCHOR_TEST_APPROVAL","")
@@ -1442,18 +1454,36 @@ try:
     if repo != "." or len(versions)>1:
         ancestor(versions[-1]["workflow"],head)
         ancestor(versions[-1]["code"],"HEAD",repo)
+    # A moving default branch can put the current base after a feature
+    # commit, even after a merge. Accept the same mapping only where the
+    # shared history already contains its declaration and permissions.
+    applicable = list(reversed(versions))
+    if repo == "." and start == base:
+        for row in git("rev-list", "--boundary", start+".."+head, "--").splitlines():
+            if row.startswith("-") and row[1:] != start:
+                fork = row[1:]
+                if declared(fork) == initial["paths"]:
+                    applicable.append(dict(workflow=fork, code=fork, paths=initial["paths"]))
     changes = git("log", "--full-history", "--format=%H", first+".."+head, "--",
                   "CLAUDE.md", ".claude/settings.json")
     for rev in set(changes.splitlines()+[head]):
-        current = next((item for item in reversed(versions)
-                        if git("merge-base",item["workflow"],rev)==item["workflow"]),versions[0])
-        require(matches(declared(rev),current["paths"]))
-    for item in reversed(versions):
+        current = next((item for item in applicable
+                        if git("merge-base",item["workflow"],rev)==item["workflow"]), None)
+        if current is None:
+            # An unchanged feature tip can itself be behind the base.
+            require(repo == "." and start == base and rev == head)
+            ancestor(head, base)
+            declared(head)
+        else:
+            require(matches(declared(rev), current["paths"]))
+    for item in applicable:
         print(item["code"], ",".join(item["paths"]))
 except (ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.CalledProcessError):
     sys.exit(1)
 PY
-    ); then
+  }
+  if [ "$code" = . ] || [ "$independent" = yes ] || [ -n "${ANCHOR_PATH_HISTORY-}${ANCHOR_TEST_APPROVAL-}" ]; then
+    if ! versions=$(path_versions); then
       refuse "test path approval: missing or inconsistent test protections" \
         "A candidate cannot decide which changes count as tests." \
         "Restore the approved paths and matching permission rules or confirm the changed mapping." \
@@ -1463,17 +1493,36 @@ PY
   else
     versions=
   fi
+  # Keep refusals on the checker output even when a caller captures
+  # the list of non-test files or test corrections in a subshell.
+  exec 3>&1
+  path_history_failure() {
+    refuse "test path approval: $1 for $2" \
+      "A later mapping cannot classify an earlier change." \
+      "Restore complete history and the test paths approved before this change." \
+      "Run /anchor setup to recover the approval, then repeat the checks." >&3
+    exit 1
+  }
   is_test_path() {
     active_globs=$test_globs
     if [ -n "$versions" ]; then
+      patterns=
       while read -r boundary entry_patterns; do
-        patterns=$entry_patterns
-        if [ "$boundary" != "$2" ] && git -C "$code" merge-base --is-ancestor "$boundary" "$2"; then
+        [ "$boundary" != "$2" ] || continue
+        if git -C "$code" merge-base --is-ancestor "$boundary" "$2"; then
+          patterns=$entry_patterns
           break
+        else
+          [ "$?" -eq 1 ] || path_history_failure "cannot read ancestry" "$2"
         fi
       done <<EOF
 $versions
 EOF
+      if [ -z "$patterns" ]; then
+        if [ "$code" != . ] || ! patterns=$(path_versions "$2"); then
+          path_history_failure "no earlier approval" "$2"
+        fi
+      fi
       active_globs=$(printf '%s\n' "$patterns" | tr ',' '\n')
     fi
     while IFS= read -r glob; do
@@ -2011,6 +2060,7 @@ EOF
   done <<EOF
 $eligible
 EOF
+  exec 3>&-
   if [ "$older_tasks" -gt 0 ]; then
     echo "NOTICE older tasks: $older_tasks task(s) were done before this check. Their test-first evidence was not checked."
   fi

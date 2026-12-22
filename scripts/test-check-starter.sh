@@ -2691,7 +2691,7 @@ for layout in standalone companion; do
      both_bases verified "COVERED $first by 999 T1: " "COVERED $(short "$code_repo") by 999 T2: "'
   for part in text example; do
     run_case "$layout needs new work for a changed criterion $part" pass \
-      'finished $layout && kept=$(grep -A5 "^## T1:" "$ft") &&
+      'finished $layout && kept=$(grep -A3 "^## T1:" "$ft") &&
        if [ $part = text ]; then edit "$fs" "s/then the result is 1/then the result is one/"
        else edit "$fs" "s/\"a\" gives 1/\"b\" gives 1/"; fi && commit_all "$approved" &&
        both_bases refused "changed criterion: specs/999-fixture AC1" && ! grep -q "criterion: .*AC2" "$tmp/check.out" &&
@@ -2699,7 +2699,7 @@ for layout in standalone companion; do
        git -C "$code_repo" update-ref refs/anchor/base refs/remotes/origin/main &&
        refused "changed criterion: specs/999-fixture AC1" && git -C "$code_repo" update-ref -d refs/anchor/base &&
        second AC1 && both_bases verified "COVERED $first by 999 T1: " "COVERED $(short "$code_repo") by 999 T2: " &&
-       [ "$(grep -A5 "^## T1:" "$ft")" = "$kept" ]'
+       [ "$(grep -A3 "^## T1:" "$ft")" = "$kept" ]'
   done
   run_case "$layout ignores white space in a criterion" pass \
     'finished $layout && edit "$fs" "s/Given one word, when/Given  one word,  when/" &&
@@ -2714,6 +2714,19 @@ for layout in standalone companion; do
      echo "Approved now." >> "$fs" && git add -A &&
      git commit -q --amend -m "$(git log -1 --format=%B)" -m "Approval: user" && both_bases refused "scope order:"'
 done
+# host_scope APPROVAL: the private plan names this approval for the finished task.
+host_scope() {
+  caller_plan "$(git -C ../team rev-parse HEAD)" primary &&
+    ANCHOR_CHECK_PLAN=$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); d['999 T1']['scope']=dict(workflow=sys.argv[2], code=sys.argv[3], implementation=sys.argv[4]); print(json.dumps(d))" \
+      "$ANCHOR_CHECK_PLAN" "$1" "$(git -C ../team rev-parse HEAD~2)" "$(git -C ../team rev-parse HEAD)")
+}
+run_case "a later approval keeps the approval that the host recorded" pass \
+  'started companion && launch=$(git rev-parse HEAD) && team_red &&
+   echo "- AC3: Given two words, when counted, then the result is 2." >> "$fs" && plan_second AC3 &&
+   later=$(git rev-parse HEAD) && team_green && edit "$ft" "/^## T2:/,\$ s/^- Done: yes/- Done: no/" &&
+   git add -A && git commit -q --amend --no-edit &&
+   for named in "$launch" "$later"; do host_scope "$named" && verified || exit 1; done &&
+   host_scope "$(git rev-parse "$launch^")" && refused "scope order:" && ANCHOR_CHECK_PLAN='
 run_case "a new criterion cannot arrive with the finished task that claims it" "changed criterion: specs/999-fixture AC3" \
   'project && planned_feature && red && echo "- AC3: Late" >> "$fs" && first_task "- Criteria: AC1, AC2, AC3" && green &&
    git commit -q --amend -m "$approved

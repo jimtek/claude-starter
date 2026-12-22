@@ -4909,7 +4909,7 @@ class MergeProgressTests(WorkflowFixture):
         with (folder / "spec.md").open("a") as spec:
             spec.write("- AC9: Another behavior\n")
         with (folder / "tasks.md").open("a") as tasks:
-            tasks.write("## T9: Later\n- Criteria: AC9\n- Done: no\n")
+            tasks.write("## T19: Later\n- Criteria: AC9\n- Done: no\n")
         git(self.repo, "commit", "-qam", "Approve another behavior\n\nApproval: user")
         def check(project, code, revision, tasks):
             return dict(project_commit=git(project, "rev-parse", "HEAD"),

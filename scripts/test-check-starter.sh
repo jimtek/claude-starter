@@ -1390,11 +1390,16 @@ run_case "recovered revisions out of order" pass \
 section "Exception proof"
 # shellcheck disable=SC2034
 ep='exception proof: 999 T1' \
-  setup_proof='setup | Check: scripts/check-format.sh | Before: accepts bad code | After: rejects bad code' \
+  setup_proof='setup | Check: scripts/check-format.sh | Before: accepts bad code | After: rejects bad code | Result: pass' \
   doc_proof='documentation | Location: docs/guide.md | Old: missing | Correction: add the guide | Verified: read in context | Diff: no behavior change | Checks: none available'
 # kind_feature CRITERIA: T1 has CRITERIA. An open T2 lists AC1 and AC2.
 kind_feature() {
-  feature approved approved approved "$1" "AC1, AC2" && approval "$fs" user &&
+  feature approved approved approved "$1" "AC1, AC2" &&
+    if [ -z "$1" ]; then
+      awk '{print} /^- Criteria: $/ {print "- Tests: scripts/check-format.sh"}' "$ft" > "$ft.tmp" &&
+        mv "$ft.tmp" "$ft"
+    fi &&
+    approval "$fs" user &&
     approval "$fp" user && approval "$ft" user && commit_all "$approved"
 }
 # first_task LINE: replaces the first line that starts like LINE.
@@ -2328,6 +2333,21 @@ PYTHON
      ) && refused "$tf has no matching passing command" &&
      ANCHOR_CHECK_PLAN=$valid && verified'
 done
+
+section "Setup result proof"
+for after in "failed with details" "skipped for now" "unknown" "pass and fail"; do
+  run_case "setup refuses $after" pass \
+    'project && kind_feature "" && echo check > scripts/check-format.sh &&
+     proof "setup | Check: scripts/check-format.sh | Before: accepts bad code | After: $after" &&
+     refused "$ep setup" && ! grep -q "^COVERED" "$tmp/check.out" &&
+     reproof "$(echo "$setup_proof" | sed "s/rejects bad code/$after/")" &&
+     refused "$ep setup" && reproof "$setup_proof" && verified'
+done
+run_case "setup cannot substitute the command after approval" pass \
+  'project && kind_feature "" && echo check > scripts/check-format.sh &&
+   proof "setup | Check: other | Before: accepts bad code | After: rejects bad code" &&
+   refused "$ep setup" && reproof "$(echo "$setup_proof" | sed "s/check-format/other/")" &&
+   refused "$ep setup" && reproof "$setup_proof" && verified'
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

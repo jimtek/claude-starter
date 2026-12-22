@@ -1801,6 +1801,27 @@ class CandidateTests(unittest.TestCase):
         with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
             self.assertEqual(verifier.required_checks(self.repo, self.repo), data["tasks"])
 
+    def test_setup_check_matches_approval(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        (self.repo / "formatter").write_text("check")
+        tip = commit(self.repo)
+        before = dict(revision=self.base, command="format", count=1, status=0, observation="accepts bad code")
+        after = dict(before, revision=tip, observation="rejects bad code")
+        valid = dict(approval=self.base, command="format", before=before, after=after)
+        entry = {}
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        for invalid in (dict(before=None), dict(command="other"), dict(approval=tip),
+                        dict(after=dict(after, status=1)), dict(after=dict(after, revision=self.base))):
+            entry["setup"] = dict(valid, **invalid)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "setup"):
+                    v.required_checks(self.repo, self.repo)
+        entry["setup"] = valid
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
+
     def test_primary_result_matches_the_named_test(self):
         import os
         import pr_candidate as v

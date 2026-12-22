@@ -4803,6 +4803,33 @@ class RedEvidenceTests(IntegrationFixture):
                     sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
                     checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
 
+    def test_failed_setup_cannot_advance(self):
+        import anchor_parallel as a
+        import os
+        from unittest.mock import patch
+        tasks = self.repo / self.feature / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("## T3: Work", "## T3: Work\n- Tests: format"))
+        git(self.repo, "commit", "-qam", "Approve format\n\nApproval: user")
+        approval = git(self.repo, "rev-parse", "HEAD")
+        self.binding.update(project_commit=approval, code_commit=approval)
+        record, root = self.worker(False)
+        tip = self.commit(root, "format", "check", "Setup")
+        fields = dict(Check="format", Before="accepts bad input", After="failed with details", Result="pass")
+        proof = self.result(root, "T3", None, "setup", evidence=fields)
+        with self.assertRaisesRegex(ValueError, "setup"):
+            a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(self.restart(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), approval)
+        fields["After"] = "rejects bad input"
+        proof["checks"][0]["command"] = "format"
+        prior = dict(command="format", revision=approval, status=0, count=1, observation=fields["Before"])
+        final = dict(prior, revision=tip, observation=fields["After"])
+        setup = dict(approval=approval, command="format", before=prior, after=final)
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T3":dict(setup=setup)})
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            ready = a.collect(self.store, self.restart(), "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
     def test_failed_exception_cannot_advance(self):
         import anchor_parallel as a
         record, root = self.worker(True)

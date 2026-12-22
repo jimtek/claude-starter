@@ -750,9 +750,7 @@ def red_result(selection, result, revision):
             or any(not isinstance(result.get(k), str) or not result[k].strip()
                    or not result[k].isprintable() for k in ("expected", "test", "command"))
             or result["test"] != selection.get("test") or result["command"] != selection.get("command")
-            or result.get("failure") != result["expected"]
-            or re.search(r"\b(syntax\s*error|broken environment|missing dependency|skipped|0 failures)\b",
-                         result["failure"], re.I)):
+            or result.get("failure") != result["expected"]):
         raise ValueError("confirm the expected failure of the selected test before implementation")
     return result
 

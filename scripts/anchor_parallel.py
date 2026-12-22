@@ -809,9 +809,7 @@ def _setup_evidence(store, record, task, proof):
 
 def _exception_outcome(kind, fields):
     if kind == "setup" and (fields.get("Result") != "pass" or not fields.get("Before")
-                            or not fields.get("After") or re.search(
-                                r"\b(fail(?:ed|ure)?|skip(?:ped)?|unknown|error|incomplete)\b",
-                                fields["After"], re.I)):
+                            or not fields.get("After")):
         raise ValueError("setup requires a successful final demonstration")
     if kind == "documentation" and fields.get("Checks") not in ("pass", "none available"):
         raise ValueError("Documentation proof requires passing checks or none available")

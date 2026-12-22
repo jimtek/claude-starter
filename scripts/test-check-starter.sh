@@ -2060,7 +2060,7 @@ for layout in standalone companion; do
      done &&
      caller_plan "$tip" valid && verified && caller_plan "$tip" primary && verified'
 done
-run_case "an equivalent suite still needs caller results" pass \
+run_case "an equivalent suite still needs caller results" "$tf has no matching passing command" \
   'project && planned_feature && red &&
    green_line="Green 999 T1: Test: test_count | Command: suite | Result: pass" && green &&
    tip=$(git rev-parse HEAD) && caller_plan "$tip" suite && full=$ANCHOR_CHECK_PLAN &&

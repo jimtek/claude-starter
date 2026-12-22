@@ -1971,7 +1971,8 @@ class CandidateFixture(ReadyFixture):
         for task in tasks:
             self.assertTrue((Path(code) / (task + ".txt")).exists())
         return dict(project_commit=revision, checks=[
-            dict(command="check callers", revision=revision, count=2, status=0)])
+            dict(command="check callers", revision=revision, count=2, status=0),
+            dict(command="run tests", revision=revision, count=1, status=0)])
 
 
 class CombinedRevisionTests(CandidateFixture):
@@ -2531,7 +2532,8 @@ class CompanionAdvanceTests(RunningFixture):
             for task in tasks:
                 self.assertEqual((code / (task + ".txt")).read_text(), task)
             return dict(project_commit=git(project, "rev-parse", "HEAD"), checks=[
-                dict(command="check files", count=len(tasks), status=0, revision=revision)])
+                dict(command="check files", count=len(tasks), status=0, revision=revision),
+                dict(command="run tests", revision=revision, count=1, status=0)])
 
         self.record = self.store.read()
         self.candidate = combine(self.record, self.repo, self.team, self.root / folder,
@@ -3243,7 +3245,8 @@ class CleanupFlagTests(RunningFixture):
             for task in selected:
                 self.assertEqual((code / (task + ".txt")).read_text(), task)
             return dict(project_commit=git(project, "rev-parse", "HEAD"), checks=[
-                dict(command="check files", revision=revision, count=len(selected), status=0)])
+                dict(command="check files", revision=revision, count=len(selected), status=0),
+                dict(command="run tests", revision=revision, count=1, status=0)])
 
         ids = ["T8"] if mode == "manual" else choose(
             record, automatic=True, approved=set(tasks))["selected"]

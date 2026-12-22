@@ -2921,7 +2921,8 @@ class VerificationRecoveryTests(WorkflowFixture):
             self.assertEqual(git(code, "rev-parse", "HEAD"), revision)
             self.assertEqual(list(selected), ids)
             return dict(project_commit=git(project, "rev-parse", "HEAD"),
-                        checks=[dict(command="verify inputs", count=1, status=0, revision=revision)])
+                        checks=[dict(command="verify inputs", count=1, status=0, revision=revision),
+                                dict(command="run tests", count=1, status=0, revision=revision)])
 
         return combine(record, self.repo, self.team, self.root / name, ids, check,
                        approved=set(ids), requires={}, integrated=())
@@ -4324,7 +4325,8 @@ class CheckoutRefusalTests(CheckoutStateFixture):
             self.assertEqual((code / "T8.txt").read_text(), "T8")
             checks.append((selected, revision))
             return dict(project_commit=git(project, "rev-parse", "HEAD"),
-                        checks=[dict(command="read T8.txt", revision=revision, count=1, status=0)])
+                        checks=[dict(command="read T8.txt", revision=revision, count=1, status=0),
+                                dict(command="run tests", revision=revision, count=1, status=0)])
 
         def combine(record):
             return a.combine(record, self.repo, self.team, self.root / "retry", ["T8"], check,

@@ -6696,5 +6696,464 @@ class WindowIntegrationTests(IntegrationFixture):
         self.claim("T8")
 
 
+class WindowStatusTests(IntegrationFixture):
+    """Name the state of each window task, and the next step of each command in that state."""
+
+    MAIN, WINDOWS = WindowIntegrationTests.MAIN, WindowIntegrationTests.WINDOWS
+    mark, close, claim = WindowIntegrationTests.mark, WindowIntegrationTests.close, WindowIntegrationTests.claim
+    COMMANDS = ("resume", "stop", "takeover", "integrate")
+    # One row for each state. The cells have the numbers 1 to 44, from left to right.
+    STEPS = {
+        "On hold, session not open": ("open", "stop", "refuse", "refuse"),
+        "On hold, task not sent or a problem": ("send", "stop", "transfer", "refuse"),
+        "Working": ("nothing", "stop later", "transfer later", "refuse"),
+        "Permission prompt": ("nothing", "stop later", "transfer later", "refuse"),
+        "Waiting for your approval": ("nothing", "stop", "transfer", "refuse"),
+        "Not reachable": ("reopen", "stop", "transfer", "refuse"),
+        "Stopped": ("continue", "nothing", "refuse", "refuse"),
+        "Taken over": ("return", "stop", "nothing", "refuse"),
+        "Ready": ("nothing", "stop", "transfer", "integrate"),
+        "Integrated": ("nothing", "nothing", "refuse", "report"),
+        "Another window integrates": ("nothing", "stop", "refuse", "refuse"),
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.sessions, self.projects = self.root / "sessions", self.root / "projects"
+        for folder in (self.sessions, self.projects):
+            folder.mkdir()
+        for session in (self.MAIN, *self.WINDOWS.values()):
+            self.open(session)
+        self.said(self.MAIN, ("human", "ok"))
+
+    def open(self, session, status="idle", waiting=None):
+        import os
+        entry = dict(sessionId=session, pid=os.getpid(), cwd=str(self.root), status=status)
+        if waiting:
+            entry["waitingFor"] = waiting
+        (self.sessions / (session + ".json")).write_text(json.dumps(entry))
+
+    def said(self, session, *messages, mode="acceptEdits"):
+        path = self.projects / "-work-app" / (session + ".jsonl")
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a") as stream:
+            for origin, text in messages:
+                role = "assistant" if origin == "claude" else "user"
+                entry = dict(type=role, message=dict(role=role, content=[dict(type="text", text=text)]))
+                if role == "user":
+                    entry.update(origin=dict(kind=origin), permissionMode=mode)
+                stream.write(json.dumps(entry) + "\n")
+
+    def owner(self, task):
+        return "window:" + self.WINDOWS[task] + ":1"
+
+    def reserved(self, companion=False):
+        """T3 runs. The window of T8 has a pending launch."""
+        from anchor_parallel import confirm_launch
+        self.layout(companion)
+        self.binding["live_roots"] = [str(self.repo), str(self.team)]
+        record = self.reserve(("T3", "T8"), request="window:first")
+        record = confirm_launch(self.store, self.stage(record, "T3"), "T3", self.owner("T3"))
+        return self.stage(record, "T8")
+
+    def running(self, companion=False):
+        return self.running_from(self.reserved(companion))
+
+    def running_from(self, record):
+        """Both windows are open and answered the status question. They have no work yet."""
+        from anchor_parallel import confirm_launch
+        for session in self.WINDOWS.values():
+            self.said(session, ("peer", "Status question"), ("claude", "READY"))
+        return confirm_launch(self.store, record, "T8", self.owner("T8"))
+
+    def send(self, task="T8"):
+        self.said(self.WINDOWS[task], ("peer", f"Build {task}. Approval mark: {self.mark(task)}."), ("claude", "I start."))
+
+    def finish(self, *tasks):
+        from anchor_parallel import collect
+        for task in tasks:
+            record = self.store.read()
+            proof = self.proof(record, task, task + ".txt")
+            record = collect(self.store, record, task, record["state"]["owners"][task], proof, approved=True)
+        return record
+
+    def integrate(self):
+        from anchor_parallel import advance
+        record = self.store.read()
+        candidate = self.candidate(record, ["T3", "T8"], "combined")
+        advance(self.store, record, self.team, candidate, default="main", approved=True)
+        return self.save_landed(candidate)
+
+    def status(self, task="T8", session=None):
+        from anchor_parallel import window_status
+        return window_status(self.store, self.sessions, self.projects, session or self.MAIN)["tasks"][task]
+
+    def word(self, task="T8"):
+        return self.status(task)["word"]
+
+    def restore(self, record):
+        """Return to an earlier record of this test, so that the next case starts there."""
+        self.store.path.write_text(json.dumps(record, sort_keys=True))
+        self.assertEqual(self.store.read(), record)
+
+    def test_status_words(self):
+        from anchor_parallel import answer, ask, stop, transfer
+        window = self.WINDOWS["T8"]
+        record = self.reserved()
+        self.assertEqual(self.word(), "On hold")
+        self.assertIn("not open", self.status()["reason"])
+
+        record = self.running_from(record)
+        self.assertEqual(self.word(), "On hold")
+        self.assertIn("not sent", self.status()["reason"])
+        self.said(window, ("peer", "Status question"), mode="auto")
+        self.assertEqual(self.word(), "On hold")
+        for mode in ("auto", "acceptEdits"):
+            self.assertIn(mode, self.status()["reason"])
+
+        self.send()
+        self.open(window, "busy")
+        self.assertEqual(self.word(), "Working")
+        self.open(window, "waiting", "permission prompt")
+        self.assertEqual(self.word(), "Permission prompt")
+        # A finished turn with no result in the record.
+        self.open(window)
+        self.assertEqual(self.word(), "Waiting for your approval")
+        record = ask(self.store, record, ["T8"], "Is this test right?", self.mark("T8"))
+        self.assertEqual((self.word(), self.status()["reason"]), ("Waiting for your approval", "Is this test right?"))
+        self.close(window)
+        self.assertEqual(self.word(), "Not reachable")
+        self.open(window)
+        waiting = record
+
+        stop(self.store, record, "T8", inactive={"T8"})
+        self.assertEqual(self.word(), "Stopped")
+        self.restore(waiting)
+        transfer(self.store, waiting, "T8", "developer", inactive=True)
+        self.assertEqual(self.word(), "Taken over")
+        self.restore(waiting)
+        for choice in ("decline", "revise"):
+            with self.subTest(choice=choice):
+                answer(self.store, waiting, {"T8": (self.mark("T8"), choice)})
+                self.assertEqual(self.word(), "On hold")
+                self.assertTrue(self.status()["reason"])
+                self.restore(waiting)
+        answer(self.store, waiting, {"T8": (self.mark("T8"), "approve")})
+        self.finish("T3", "T8")
+        self.assertEqual(self.word(), "Ready")
+        self.integrate()
+        self.assertEqual(self.word(), "Integrated")
+
+    def test_status_of_a_changed_or_unreadable_task(self):
+        record = self.running()
+        self.send()
+        path = self.sessions / (self.WINDOWS["T8"] + ".json")
+        path.write_text("{")
+        self.assertEqual(self.word(), "On hold")
+        self.assertIn("cannot", self.status()["reason"])
+        self.open(self.WINDOWS["T8"])
+        self.finish("T8")
+        self.assertEqual(self.word(), "Ready")
+        # The result does not pass the check any more.
+        (Path(record["state"]["workers"]["T8"]["checkout"]["code"]) / "T8.txt").write_text("changed")
+        self.assertEqual(self.word(), "On hold")
+        self.assertIn("edits", self.status()["reason"])
+
+    def test_status_word_order(self):
+        from anchor_parallel import ask, stop, transfer
+        window = self.WINDOWS["T8"]
+        record = self.running()
+
+        def windows(expected):
+            for status, waiting in (("idle", None), ("busy", None), ("waiting", "permission prompt")):
+                self.open(window, status, waiting)
+                with self.subTest(expected=expected, window=status):
+                    self.assertEqual(self.word(), expected)
+
+        def closed(expected):
+            self.close(window)
+            with self.subTest(expected=expected, window="closed"):
+                self.assertEqual(self.word(), expected)
+            self.open(window)
+
+        # The task was not sent.
+        windows("On hold")
+        closed("Not reachable")
+        stop(self.store, record, "T8", inactive={"T8"})
+        windows("Stopped")
+        self.restore(record)
+
+        self.send()
+        closed("Not reachable")
+        record = ask(self.store, record, ["T8"], "Right?", self.mark("T8"))
+        self.open(window, "busy")
+        self.assertEqual(self.word(), "Waiting for your approval")
+        self.open(window, "waiting", "permission prompt")
+        self.assertEqual(self.word(), "Permission prompt")
+        closed("Not reachable")
+        for inactive in ({"T8"}, set()):
+            stop(self.store, record, "T8", inactive=inactive)
+            windows("Stopped")
+            closed("Stopped")
+            self.restore(record)
+
+        taken = transfer(self.store, record, "T8", "developer", inactive=True)
+        windows("Taken over")
+        closed("Taken over")
+        stop(self.store, taken, "T8", inactive={"T8"})
+        windows("Taken over")
+        self.restore(record)
+        # A takeover that waits for the worker is not done yet.
+        transfer(self.store, record, "T8", "developer", inactive=False)
+        self.assertEqual(self.word(), "On hold")
+        self.restore(record)
+
+        from anchor_parallel import answer
+        answer(self.store, record, {"T8": (self.mark("T8"), "approve")})
+        record = self.finish("T3", "T8")
+        windows("Ready")
+        closed("Ready")
+        stop(self.store, record, "T8", inactive={"T8"})
+        closed("Stopped")
+        self.restore(record)
+        self.integrate()
+        windows("Integrated")
+        closed("Integrated")
+
+    def check_nothing_changes(self, companion):
+        from anchor_parallel import window_status, worker_batch
+        record = self.running(companion)
+        self.send()
+        checkout = record["state"]["workers"]["T8"]["checkout"]
+        (Path(checkout["code"]) / "edit.txt").write_text("keep")
+
+        def files():
+            """Each file of the record, the session files, both repositories and all worktrees."""
+            return {path: path.read_bytes() for path in sorted(self.root.rglob("*")) if path.is_file()}
+
+        before = files()
+        self.assertTrue(any(path.name == "index" for path in before))
+        store, task = worker_batch(self.home, checkout["project"])
+        view = window_status(store, self.sessions, self.projects, self.WINDOWS["T8"])
+        self.assertEqual((task, view["tasks"]["T8"]["word"]), ("T8", "Waiting for your approval"))
+        self.assertEqual(view["tasks"]["T3"]["word"], "On hold")
+        self.assertIsNone(view["integrating"])
+        self.assertEqual({key: value["session"] for key, value in view["tasks"].items()}, self.WINDOWS)
+        self.assertEqual(files(), before)
+
+    def test_status_word_changes_nothing(self):
+        self.check_nothing_changes(False)
+
+    def test_status_word_changes_nothing_in_a_companion(self):
+        self.check_nothing_changes(True)
+
+    def test_window_commands_in_each_state(self):
+        from anchor_parallel import (advance, answer, ask, choose, confirm_launch, next_window_owner,
+                                     recover_launch, resume, stop, transfer, window_step)
+        window, tested = self.WINDOWS["T8"], []
+
+        def cells(state):
+            """Check the row of this state. Without a result to integrate, the helper refuses too."""
+            tested.append(state)
+            self.assertEqual(self.status()["state"], state)
+            for command, step in zip(self.COMMANDS, self.STEPS[state]):
+                with self.subTest(state=state, command=command):
+                    self.assertEqual(window_step(state, command), step)
+            record = self.store.read()
+            if self.STEPS[state][3] == "refuse" and state != "Another window integrates":
+                self.assertEqual(choose(record, automatic=True, approved={"T3", "T8"})["selected"], [])
+                with self.assertRaises(ValueError):
+                    choose(record, ["T8"], approved={"T3", "T8"})
+            return record
+
+        def stage(record):
+            return record["state"]["workers"]["T8"]["stage"]
+
+        def stopped(record, before):
+            """Stop the task, continue it, and find the earlier state in the same session."""
+            held = stop(self.store, record, "T8", inactive={"T8"})
+            self.assertEqual((stage(held), self.word()), ("stopped", "Stopped"))
+            self.assertTrue(Path(held["state"]["workers"]["T8"]["checkout"]["code"]).is_dir())
+            back = resume(self.store, held, self.binding, {"T8": next_window_owner(held, "T8")}, "T8", verified=True)
+            self.assertEqual((stage(back), self.status()["session"]), (before, window))
+            self.restore(record)
+
+        def taken(record, after):
+            """Take the task over, and return it to the same session."""
+            mine = transfer(self.store, record, "T8", "developer", inactive=True)
+            self.assertEqual(self.word(), "Taken over")
+            back = transfer(self.store, mine, "T8", next_window_owner(mine, "T8"), inactive=True)
+            self.assertEqual((stage(back), self.status()["session"]), (after, window))
+            self.restore(record)
+
+        def later(record):
+            """The worker still writes. The command waits until it is inactive."""
+            half = stop(self.store, record, "T8", inactive=set())
+            self.assertEqual((stage(half), self.word()), ("stopping", "Stopped"))
+            with self.assertRaisesRegex(ValueError, "inactivity"):
+                resume(self.store, half, self.binding, {"T8": next_window_owner(half, "T8")}, "T8", verified=True)
+            self.assertEqual(stage(stop(self.store, half, "T8", inactive={"T8"})), "stopped")
+            self.restore(record)
+            half = transfer(self.store, record, "T8", "developer", inactive=False)
+            self.assertEqual(half["state"]["owners"]["T8"], self.owner("T8"))
+            self.assertNotEqual(self.word(), "Taken over")
+            transfer(self.store, half, "T8", "developer", inactive=True)
+            self.assertEqual(self.word(), "Taken over")
+            self.restore(record)
+
+        self.reserved()
+        record = cells("On hold, session not open")
+        held = stop(self.store, record, "T8", inactive=set())
+        free = recover_launch(self.store, held, "window:first", held["state"]["pending"], outcome="absent")
+        self.assertIsNone(free["state"]["pending"])
+        self.assertIn("T8", free["state"]["deferred"])
+        self.restore(record)
+        held = confirm_launch(self.store, record, "T8", None)
+        self.assertEqual(self.status()["state"], "On hold, session not open")
+        record = self.running_from(held)
+        self.assertEqual((stage(record), record["state"]["pending"], record["state"]["hold"]), ("running", None, None))
+
+        cells("On hold, task not sent or a problem")
+        stopped(record, "running")
+        taken(record, "running")
+
+        self.send()
+        self.open(window, "busy")
+        later(cells("Working"))
+        self.open(window, "waiting", "permission prompt")
+        later(cells("Permission prompt"))
+
+        self.open(window)
+        record = ask(self.store, record, ["T8"], "Right?", self.mark("T8"))
+        cells("Waiting for your approval")
+        stopped(record, "waiting")
+        taken(record, "waiting")
+        self.close(window)
+        cells("Not reachable")
+        stopped(record, "waiting")
+        taken(record, "waiting")
+        self.open(window)
+
+        held = stop(self.store, record, "T8", inactive={"T8"})
+        cells("Stopped")
+        with self.assertRaises(ValueError):
+            transfer(self.store, held, "T8", "developer", inactive=True)
+        self.restore(record)
+
+        mine = transfer(self.store, record, "T8", "developer", inactive=True)
+        cells("Taken over")
+        self.assertEqual(mine["state"]["workers"]["T8"]["question"], "Right?")
+        held = stop(self.store, mine, "T8", inactive={"T8"})
+        back = resume(self.store, held, self.binding, {"T8": next_window_owner(held, "T8")}, "T8", verified=True)
+        if back["state"]["owners"]["T8"] == "developer":
+            back = transfer(self.store, back, "T8", next_window_owner(back, "T8"), inactive=True)
+        self.assertEqual((stage(back), self.status()["session"]), ("waiting", window))
+        self.restore(record)
+
+        answer(self.store, record, {"T8": (self.mark("T8"), "approve")})
+        record = self.finish("T3", "T8")
+        cells("Ready")
+        self.assertEqual(choose(record, automatic=True, approved={"T3", "T8"})["selected"], ["T3", "T8"])
+        stopped(record, "ready")
+        taken(record, "running")
+        held = stop(self.store, record, "T8", inactive={"T8"})
+        self.assertEqual(choose(held, automatic=True, approved={"T3", "T8"})["blockers"], {"T8": "stopped"})
+        self.restore(record)
+
+        self.claim("T3")
+        busy = cells("Another window integrates")
+        before = git(self.team, "rev-parse", "HEAD")
+        candidate = self.candidate(busy, ["T3", "T8"], "stopped")
+        held = stop(self.store, busy, "T8", inactive={"T8"})
+        with self.assertRaises(ValueError):
+            advance(self.store, held, self.team, candidate, default="main", approved=True)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), before)
+        self.restore(busy)
+        self.assertEqual(self.status(session=self.WINDOWS["T3"])["state"], "Ready")
+        self.close(self.WINDOWS["T3"])
+        self.assertEqual(self.status()["state"], "Ready")
+        self.open(self.WINDOWS["T3"])
+        self.restore(record)
+
+        done = self.integrate()
+        cells("Integrated")
+        with self.assertRaises(ValueError):
+            transfer(self.store, done, "T8", "developer", inactive=True)
+        self.assertEqual(choose(done, ["T8"], approved={"T8"})["selected"], [])
+        self.assertCountEqual(tested, self.STEPS)
+        for state, command in (("Lost", "stop"), ("Ready", "start")):
+            with self.subTest(state=state, command=command), self.assertRaises(ValueError):
+                window_step(state, command)
+
+    def test_window_owner_after_stop(self):
+        from anchor_parallel import next_window_owner, resume, stop, transfer
+        record, numbers = self.running(), [1]
+        for attempt in range(2):
+            held = stop(self.store, record, "T8", inactive={"T8"})
+            owner = next_window_owner(held, "T8")
+            record = resume(self.store, held, self.binding, {"T8": owner}, "T8", verified=True)
+            self.assertEqual(record["state"]["owners"]["T8"], owner)
+            kind, session, number = owner.split(":")
+            self.assertEqual((kind, session), ("window", self.WINDOWS["T8"]))
+            numbers.append(int(number))
+        record = transfer(self.store, record, "T8", "developer", inactive=True)
+        owner = next_window_owner(record, "T8")
+        self.assertEqual(owner.split(":")[1], self.WINDOWS["T8"])
+        numbers.append(int(owner.split(":")[2]))
+        self.assertEqual(numbers, sorted(set(numbers)))
+
+    def test_owner_of_a_record_without_a_session(self):
+        """A batch from before this change has the session in the owner only."""
+        from anchor_parallel import next_window_owner
+        record = self.running()
+        workers = record["state"]["workers"]
+        old = dict(workers["T8"])
+        old.pop("session", None)
+        state = dict(record["state"], workers=dict(workers, T8=old))
+        record = self.store.save(record, record["binding"], state)
+        self.assertIn(self.WINDOWS["T8"], next_window_owner(record, "T8"))
+        state = dict(state, owners=dict(state["owners"], T8="developer"))
+        record = self.store.save(record, record["binding"], state)
+        with self.assertRaisesRegex(ValueError, "T8"):
+            next_window_owner(record, "T8")
+
+    def test_window_worker_inactive(self):
+        from anchor_parallel import worker_inactive
+        window = self.WINDOWS["T8"]
+
+        def inactive(mark="stop-1a2b"):
+            return worker_inactive(self.sessions, self.projects, window, mark)
+
+        self.said(window, ("peer", "Build it"), ("claude", "I start."))
+        self.assertIs(inactive(), False)
+        self.said(window, ("peer", "Stop now. stop-1a2b"))
+        self.assertIs(inactive(), False)
+        self.said(window, ("claude", "I stopped."))
+        self.assertIs(inactive(), True)
+        self.assertIs(inactive("stop-9f9f"), False)
+        for status, waiting in (("busy", None), ("waiting", "permission prompt"), ("another", None)):
+            self.open(window, status, waiting)
+            with self.subTest(status=status):
+                self.assertIs(inactive(), False)
+        (self.sessions / (window + ".json")).write_text("{")
+        self.assertIs(inactive(), False)
+        self.close(window)
+        self.assertIs(inactive("stop-9f9f"), True)
+
+    def test_lost_task_message(self):
+        from anchor_parallel import task_mark
+        window = self.WINDOWS["T8"]
+        self.assertIsNone(task_mark(self.projects, window, "T8"))
+        self.said(window, ("peer", "Status question. mode-1a2b"), ("claude", "READY"),
+                  ("human", "What is approve-T8-0000?"), ("peer", "The mark of T3 is approve-T3-1a2b"),
+                  ("peer", "The mark of T80 is approve-T80-1a2b"))
+        self.assertEqual(task_mark(self.projects, window, "T8"), "")
+        self.send()
+        self.assertEqual(task_mark(self.projects, window, "T8"), self.mark("T8"))
+        with (self.projects / "-work-app" / (window + ".jsonl")).open("a") as stream:
+            stream.write("{\n")
+        self.assertIsNone(task_mark(self.projects, window, "T8"))
+
+
 if __name__ == "__main__":
     unittest.main()

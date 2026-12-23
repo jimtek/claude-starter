@@ -32,7 +32,8 @@ flag. Execute only the matching steps.
   For either integration path follow Combine verified results, Advance
   and recover, Save integrated progress and Finish in that order.
   In a window batch follow Integrate from any window instead. It uses the
-  same sections.
+  same sections. For status, stop, resume and takeover in a window batch follow
+  Show the status and Stop, continue or take over.
 
 ## Discover available work
 
@@ -264,6 +265,81 @@ If a decision affects other tasks, name all of them in the same ask call. Answer
 only for this task. If one of them has no worker in the record yet, stop and tell
 the user. If the record shows a question of another window for this task, check the
 task against that decision, then save the answer for this task and continue.
+
+On a message with a mark that starts with `stop-`, stop after the current step.
+Write nothing more, keep all edits and say in this window that you stopped. Work
+again only after a message says that the task continues. Then read the owner from
+the record again, because it changed.
+
+### Show the status
+
+This works in each window of the batch. It only reads. Start nothing, send no
+message and change nothing.
+
+1. Call window_status with the store, the `sessions` and `projects` folders and
+   `CLAUDE_CODE_SESSION_ID`. A worker window gets the store from worker_batch.
+2. Show one table row for each task: the task, its word, the reason and a link to
+   its window. Use the returned word unchanged. If `integrating` names a window,
+   say which one.
+3. The link is a Markdown link with a path relative to this project folder. It
+   goes to the `.code-workspace` file next to the `tree` folder of the checkout.
+   Write a space as `%20`. Never show a `vscode://` link. Say once that "Open
+   Workspace" in that file shows the window, or opens it again.
+4. Name the next command for each task that needs one.
+
+### Stop, continue or take over
+
+Do this only in the coordinator, or in a new conversation in the original project.
+In a worker window name the original project and change nothing. A new conversation
+finds the batch with Recovery. It starts, stops or continues nothing before the
+user gives a command.
+
+Call window_status, and then window_step with the `state` of the task and the
+command. Without a task ID do this for each task that is not integrated. Do only
+the returned step. Never start a second session for a task.
+
+Before `send`, `reopen`, `continue` or `return` get the mode of this conversation,
+because a typed command has none. Name the step and ask the user to type only `ok`.
+End the answer with a new mark, `resume-` and four random hex digits, and end the
+turn. Then use typed_replies and confirmed_mode, as in Confirm the start. On a
+refusal change nothing. For `return` the `ok` also confirms that the user stopped.
+
+- `nothing`: change nothing. Name the word and its reason. For a permission prompt
+  or a question, name the window where the user must answer.
+- `refuse`: change nothing. Name the word, the reason and the command that fits.
+- `report`: show the existing result.
+- `stop` and `stop later`: call stop with inactive=set(). Send the session a
+  message with a new mark, `stop-` and four random hex digits. After its turn call
+  worker_inactive with that mark. Only if it returns True, call stop again with
+  the task in inactive. Otherwise say that the stop is pending and why. For a
+  permission prompt the user must answer it first. For a launch without a worker
+  use recover_launch as Stop and resume says. The next window can then open.
+- `transfer` and `transfer later`: send the same stop message. Call transfer with
+  the owner `developer` and the result of worker_inactive. If it is False, the
+  takeover is pending. Ask the user to confirm that the worker stopped, and check
+  again. Keep the window open and send it no work until the user runs resume.
+- `open`: call open_window again for the same session. If this conversation does
+  not know the session, use the one record in `projects` with the worker's project
+  folder as `cwd`. With none, continue at step 3 of Open the windows. With more
+  than one, hold the task. Then confirm the same launch.
+- `send`: solve the reason that status names. Then do Send the work. Send the task
+  only if task_mark returns an empty text. On None hold the task.
+- `reopen`: call open_window with the same session. Then do the mode check of Send
+  the work. If the task waits for an answer, send nothing: the user answers there.
+  If task_mark returns a mark, send only that the task continues.
+- `continue`: if the stage is not `stopped`, finish the stop first. Do `reopen`
+  without its message. Call resume with the owner from next_window_owner. Then say
+  in a message that the task continues with the same approval mark. For a task
+  without a worker continue its launch, as Stop and resume says.
+- `return`: after the `ok` do `reopen` without its
+  message. If the task is also stopped, call resume with next_window_owner first.
+  If the owner is still `developer`, call transfer with next_window_owner and
+  inactive=True. Then send a message that the task continues. It names the edits
+  that the user made, and says to repeat the affected approvals and checks.
+
+After a lost reply, read the record, the session and Git again before you send
+anything. A closed or lost window never means that edits are lost: they stay in
+the worktree.
 
 ### Integrate from any window
 

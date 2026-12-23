@@ -526,6 +526,9 @@ def confirm_launch(store, record, task, worker, *, attempt=None):
         return record if hold else _save(store, record, hold=launch_hold)
     workers = dict(state.get("workers", {}))
     workers[task] = dict(checkout=pending["checkout"], stage="running")
+    if worker.startswith("window:"):
+        # A takeover replaces the owner. The task must return to the same session.
+        workers[task]["session"] = worker.split(":")[1]
     if _paused(state, task):
         workers[task].update(stage="stopping", before_stop="running")
     if hold == launch_hold:
@@ -2367,23 +2370,125 @@ def typed_approvals(record, projects, session):
 
 
 def task_mark(projects, session, task):
-    raise NotImplementedError("not implemented")
+    """Return the approval mark of the task message that this session received.
+
+    Return "" if the message did not arrive, and None if the session record cannot be read.
+    """
+    messages = _session_messages(projects, session)
+    if messages is None:
+        return None
+    marks = [mark for role, origin, text, _ in messages if role == "user" and origin == "peer"
+             for mark in re.findall(rf"\bapprove-{task}-[0-9a-f]{{4}}\b", text, re.IGNORECASE)]
+    return marks[-1] if marks else ""
 
 
 def worker_inactive(sessions, projects, session, mark):
-    raise NotImplementedError("not implemented")
+    """A worker is inactive if its session is closed, or idle after its answer to the stop message with this mark."""
+    current = window_session(sessions, session)
+    if current["state"] != "live":
+        return current["state"] == "closed"
+    messages = _session_messages(projects, session) or []
+    asked = [i for i, (role, _, text, _) in enumerate(messages) if role == "user" and mark in text]
+    return bool(asked) and current["status"] == "idle" and any(
+        role == "assistant" for role, *_ in messages[asked[-1] + 1:])
+
+
+def _worker_window(state, task):
+    """Return the session of a window worker, also after the user took the task over."""
+    owner = state["owners"].get(task) or ""
+    return (state.get("workers", {}).get(task, {}).get("session")
+            or (owner.split(":")[1] if owner.startswith("window:") else None))
 
 
 def next_window_owner(record, task):
-    raise NotImplementedError("not implemented")
+    """Return a new worker ID for the same session. The number of the record always increases."""
+    session = _worker_window(record["state"], task)
+    if not session:
+        raise ValueError(f"The saved batch does not name the session of {task}. Find its window first")
+    return f"window:{session}:{record['generation'] + 1}"
+
+
+def _window_word(state, task, sessions, projects, expected):
+    """Choose the first word that fits, in the order that the user sees in the guide."""
+    worker = state.get("workers", {}).get(task)
+    if not worker:
+        return ("Stopped", "Run resume") if _paused(state, task) else ("On hold", "Its window is not open yet")
+    stage, session = worker["stage"], _worker_window(state, task)
+    if stage == "integrated":
+        return "Integrated", None
+    issue = _evidence_issue(worker) if stage == "ready" else None
+    if stage == "ready" and not issue:
+        return "Ready", None
+    if state["owners"].get(task) == "developer":
+        return "Taken over", None
+    if _paused(state, task):
+        return "Stopped", None if stage == "stopped" else "Confirm that the worker stopped"
+    current = window_session(sessions, session)
+    if current["state"] == "closed":
+        return "Not reachable", issue
+    if current["state"] != "live":
+        return "On hold", "The state of its session cannot be read"
+    if issue or worker.get("blocker") or stage in ("blocked", "reassess"):
+        return "On hold", issue or worker.get("blocker") or "Your decision changes this task. Recheck it"
+    if not (worker.get("scope") or worker.get("answers") or worker.get("previous_proof")):
+        mark = task_mark(projects, session, task)
+        if mark is None:
+            return "On hold", "The record of its session cannot be read"
+        if not mark:
+            try:
+                check_worker_mode(expected, window_mode(projects, session))
+            except ValueError as error:
+                return "On hold", str(error)
+            return "On hold", "The task was not sent"
+    if current["status"] == "waiting":
+        return "Permission prompt", current["waiting"]
+    if stage == "waiting" or current["status"] == "idle":
+        return "Waiting for your approval", worker.get("question")
+    return "Working", None
 
 
 def window_status(store, sessions, projects, session):
-    raise NotImplementedError("not implemented")
+    """Describe each task of a window batch for the window with this session. Change nothing."""
+    record = store.read()
+    if record is None:
+        return dict(tasks={}, integrating=None)
+    state = record["state"]
+    claim = state.get("integrating")
+    if claim and claim["session"] != session and window_session(sessions, claim["session"])["state"] == "closed":
+        claim = None
+    expected, tasks = window_mode(projects, session), {}
+    for task in state["selected"]:
+        word, reason = _window_word(state, task, sessions, projects, expected)
+        row = word
+        if claim and claim["session"] != session and word != "Integrated":
+            row = "Another window integrates"
+        elif word == "On hold":
+            row += ", task not sent or a problem" if task in state.get("workers", {}) else ", session not open"
+        tasks[task] = dict(word=word, reason=reason, state=row, session=_worker_window(state, task))
+    return dict(tasks=tasks, integrating=claim and claim["window"])
+
+
+# The next step of resume, stop, takeover and integrate in each state.
+WINDOW_STEPS = {
+    "On hold, session not open": ("open", "stop", "refuse", "refuse"),
+    "On hold, task not sent or a problem": ("send", "stop", "transfer", "refuse"),
+    "Working": ("nothing", "stop later", "transfer later", "refuse"),
+    "Permission prompt": ("nothing", "stop later", "transfer later", "refuse"),
+    "Waiting for your approval": ("nothing", "stop", "transfer", "refuse"),
+    "Not reachable": ("reopen", "stop", "transfer", "refuse"),
+    "Stopped": ("continue", "nothing", "refuse", "refuse"),
+    "Taken over": ("return", "stop", "nothing", "refuse"),
+    "Ready": ("nothing", "stop", "transfer", "integrate"),
+    "Integrated": ("nothing", "nothing", "refuse", "report"),
+    "Another window integrates": ("nothing", "stop", "refuse", "refuse"),
+}
 
 
 def window_step(state, command):
-    raise NotImplementedError("not implemented")
+    commands = ("resume", "stop", "takeover", "integrate")
+    if state not in WINDOW_STEPS or command not in commands:
+        raise ValueError(f"Unknown state or command: {state}, {command}")
+    return WINDOW_STEPS[state][commands.index(command)]
 
 
 def uses_windows(operation, record, *, platform, entrypoint):

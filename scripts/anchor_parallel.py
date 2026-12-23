@@ -2001,6 +2001,14 @@ def complete(store, record, project, team, analysis):
                 retained=retained, eligible=eligible, commands=commands)
 
 
+def window_mode(projects, session, mark=None):
+    raise NotImplementedError("window_mode")
+
+
+def typed_replies(projects, session, mark):
+    raise NotImplementedError("typed_replies")
+
+
 def parse_request(request):
     """Validate the entire action before calling a host or touching Git."""
     words = request.split()

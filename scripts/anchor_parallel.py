@@ -2286,6 +2286,14 @@ def remove_window_files(checkout, folder, *, live):
     return True
 
 
+def save_again(store, change):
+    raise NotImplementedError("not implemented")
+
+
+def worker_batch(home, folder):
+    raise NotImplementedError("not implemented")
+
+
 def uses_windows(operation, record, *, platform, entrypoint):
     """A start depends on the host. For an open batch its saved request decides."""
     if operation == "start":

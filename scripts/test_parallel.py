@@ -5534,6 +5534,49 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.replies(), [])
 
 
+    def test_typed_text_without_panel_parts(self):
+        from anchor_parallel import confirmed_mode
+        def part(text):
+            return dict(type="text", text=text)
+        question, image = self.answer("Start these tasks? q-1"), dict(type="image", source={})
+        extras = {
+            "open file": "<ide_opened_file>The user opened the file /work/ok.md in the IDE.</ide_opened_file>",
+            "selection": "<ide_selection>The user selected the lines 1 to 2:\nok\n</ide_selection>",
+            "selection with an end tag": "<ide_selection>a </ide_selection> ok\n</ide_selection>",
+            "selection with the mark": "<ide_selection>q-1 ok</ide_selection>",
+            "list of problems": "<ide_diagnostics>[]</ide_diagnostics>",
+        }
+        for name, extra in extras.items():
+            for typed in ("ok", "no", "ok, but only T2", "Approve the T2 test, commit it"):
+                for parts in ([part(extra), part(typed)], [part(typed), part(extra)],
+                              [part(extra), image, part(typed)]):
+                    with self.subTest(name, typed=typed, first=parts[0]["type"]):
+                        self.write(question, self.message(parts))
+                        self.assertEqual(self.replies(), [(typed, "acceptEdits")])
+                        busy = self.queued("")
+                        busy["attachment"]["prompt"] = parts
+                        self.write(question, busy)
+                        self.assertEqual(self.replies(), [(typed, "unknown")])
+                with self.subTest(name, typed=typed, reader="confirmed_mode"):
+                    self.write(question, self.message([part(extra), part(typed)], "default"))
+                    if typed == "ok":
+                        self.assertEqual(confirmed_mode(self.replies()), "default")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Nothing started"):
+                            confirmed_mode(self.replies())
+            with self.subTest(name, typed="nothing"):
+                self.write(question, self.message([part(extra)]))
+                self.assertEqual(self.replies(), [("", "acceptEdits")])
+        # The mode of a status question is not the mode of a message that only selects its mark.
+        with self.subTest("mode of a mark in a selection"):
+            self.write(self.message("Which mode? q-1", "default", origin="peer"),
+                       self.message([part(extras["selection with the mark"]), part("See this")], "acceptEdits"))
+            self.assertEqual(self.mode("q-1"), "default")
+        # Text that the user typed around a tag stays.
+        self.write(question, self.message([part("ok <ide_selection>a</ide_selection>")]))
+        self.assertEqual(self.replies(), [("ok <ide_selection>a</ide_selection>", "acceptEdits")])
+
+
 class WindowFileTests(BatchFixture):
     """Write the workspace file and path rules of one worker, and remove only unchanged files."""
 
@@ -5655,6 +5698,99 @@ class WindowFileTests(BatchFixture):
                         self.assertEqual(self.files(), before)
         self.rules()
         self.write()
+
+    def pairs(self):
+        return {self.repo: self.worker, self.team: self.code}.items()
+
+    def spellings(self, root):
+        """Name one folder in each form that the disk accepts. Linux has no second letter case."""
+        def other_case(path):
+            return path.with_name(path.name.swapcase())
+        alias, link = self.root / "alias", self.root / ("link to " + root.name)
+        for path, target in ((alias, self.root), (link, root)):
+            if not path.is_symlink():
+                path.symlink_to(target, target_is_directory=True)
+        forms = {"exact": root, "link": link, "link to the parent": alias / root.name,
+                 "other case": other_case(root), "parent in other case": other_case(self.root) / root.name,
+                 "link in other case": other_case(link),
+                 "second system path": Path("/System/Volumes/Data" + str(root))}
+        return {name: path for name, path in forms.items() if path.exists() and path.samefile(root)}
+
+    def saved_rule(self, rule):
+        """Put one rule into both settings files. Return what the worker gets for each, or the refusal."""
+        self.rules(shared=dict(ask=[rule]), local=dict(deny=[rule]))
+        before = self.files()
+        try:
+            self.write()
+        except ValueError as error:
+            self.assertIn(rule, str(error))
+            self.assertEqual(self.files(), before)
+            return "refused"
+        saved = json.loads((self.worker / self.LOCAL).read_text())["permissions"]
+        for path in self.files().keys() - before.keys():
+            path.unlink()
+        return saved["ask"] + saved["deny"]
+
+    def test_worker_rules_by_folder_identity(self):
+        for root, copy in self.pairs():
+            (root / "tests").mkdir()
+            deep = self.root / ("tests of " + root.name)
+            deep.symlink_to(root / "tests", target_is_directory=True)
+            (root / "shared").symlink_to(self.root, target_is_directory=True)
+            cases = {f"Edit(/{deep}/**)": f"Edit(/{copy}/tests/**)",
+                     f"Edit(/{root}/shared/x/**)": f"Edit(/{copy}/shared/x/**)"}
+            for path in (*self.spellings(root).values(), f"{root}/../{root.name}"):
+                for end in ("", "/tests/**", "/**/.env", "/not/there/*.py"):
+                    cases[f"Edit(/{path}{end})"] = f"Edit(/{copy}{end})"
+            for path in self.spellings(root).values():
+                if path.parent == self.root:
+                    cases[f"Read(~/{path.name}/keys/**)"] = f"Read(/{copy}/keys/**)"
+            for rule, moved in cases.items():
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), [moved, moved])
+
+    def test_rules_that_miss_the_worker(self):
+        from anchor_parallel import _worker_rule
+        for root, copy in self.pairs():
+            rules = [f"Edit(/{self.root.parent}/**/{self.root.name}/{root.name}/tests/**)",
+                     f"Edit(/{self.root.parent}/*/{root.name}/tests/**)"]
+            for path in self.spellings(root).values():
+                rules += [f"Bash(git -C {path} push *)", f'Bash(git -C "{path}" push)', f"Bash(rm {path}/build/*)",
+                          "Bash(git -C {} push)".format(str(path).replace(" ", "\\ ")),
+                          f"Bash(git --git-dir={path}/.git *)", f"Bash(cd {path}&&git push)",
+                          f"Edit({path}/tests/**)", f"Read(!/{path}/.env.example)"]
+                if path.parent == self.root:
+                    rules += [f"Bash(git -C {home}/{path.name} push *)" for home in ("~", "$HOME", "${HOME}")]
+                if path.name.casefold() == root.name.casefold():
+                    start = path.parent / path.name[:3]
+                    rules += [f"Edit(/{path}*/tests/**)", f"Edit(/{start}*/tests/**)",
+                              f"Edit(/{path.parent}/*/tests/**)",
+                              f"Bash(git -C {path}* push)", f"Bash(git -C {start}* push)"]
+            for rule in rules:
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), "refused")
+            # The code repository can have another parent folder than the project and its workers.
+            for rule in (f"Read(/{self.root})", f"Read(/{self.root}/**/.env)", f"Bash(ls {self.root}/*)"):
+                with self.subTest(rule=rule, worker="elsewhere"), self.assertRaisesRegex(ValueError, re.escape(rule)):
+                    _worker_rule(rule, [(root, Path("/elsewhere") / root.name)])
+            # The worker's folder can have the same name. Then the pattern still covers it.
+            rule = f"Read(/{self.root}/**/{root.name}/keys/**)"
+            self.assertEqual(self.saved_rule(rule), [rule, rule] if copy.name == root.name else "refused")
+
+    def test_rules_for_other_files_stay(self):
+        for root, _ in self.pairs():
+            self.spellings(root)
+            similar = str(root) + "-old"
+            for rule in ("Edit(tests/**)", "Edit(/scripts/run-checks.sh)", "Bash(git push *)",
+                         "WebFetch(domain:example.com)", f"Edit(/{similar}/tests/**)",
+                         f"Edit(/{root.parent}/{root.name.swapcase()}-old/x)", f"Bash(ls {similar} *)",
+                         f"Read(/{self.root}/**/.env)", f"Read(/{self.root})", f"Read(/{self.root}/alias/**/.env)",
+                         f"Read(/{self.root.parent}/{self.root.name.swapcase()}/**/.env)",
+                         f"Read(/{self.root}/*-other/x)",
+                         "Read(~/.ssh/**)", f"Bash(ls {self.root}/*)", f"Bash(cat {self.root}/*/.env)",
+                         f"Bash(git -C ../{root.name} push *)", "Read(//**/.env)", "Bash(cat /etc/hosts)"):
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), [rule, rule])
 
     def test_unclear_settings_and_names(self):
         self.rules()

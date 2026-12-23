@@ -5921,6 +5921,36 @@ class WindowStartTests(unittest.TestCase):
                 (self.sessions / "worker.json").unlink()
         self.assertEqual(self.open(), ("closed", [new, link, front, link]))
 
+    def test_open_window_while_the_session_file_is_incomplete(self):
+        """A new session file has no status at first. Give it time, but send no link meanwhile."""
+        from anchor_parallel import open_window
+        new, link, front = ["code", "-n", str(self.workspace)], ["open", self.LINK], ["code", str(self.workspace)]
+        steps, path = [new, link, front, link], self.sessions / "worker.json"
+        def incomplete(form):
+            self.save("worker", status=None)
+            if form == "unreadable":
+                path.write_text('{"sessionId": "4ea7')
+        for after, form, complete in itertools.product(range(5), ("without status", "unreadable"), (True, False)):
+            with self.subTest(after=after, form=form, complete=complete):
+                commands, checks = [], []
+                path.unlink(missing_ok=True)
+                if after == 0:
+                    incomplete(form)
+                def run(command, **options):
+                    commands.append([str(part) for part in command])
+                    if len(commands) == after:
+                        incomplete(form)
+                    return subprocess.CompletedProcess(command, 0)
+                def sleep(seconds):
+                    if path.exists():
+                        checks.append(seconds)
+                        if complete and len(checks) == 2:
+                            self.save("worker")
+                result = open_window(self.sessions, self.workspace, self.SESSION, self.folder, run=run, sleep=sleep)
+                self.assertEqual(result, "live" if complete else "unknown")
+                self.assertEqual(commands, steps[:after] if after or not complete else [front])
+                self.assertLessEqual(sum(checks), 10)
+
     def test_open_window_of_a_live_session(self):
         self.save("worker")
         self.assertEqual(self.open(), ("live", [["code", str(self.workspace)]]))

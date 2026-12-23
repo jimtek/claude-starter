@@ -2033,7 +2033,9 @@ def _session_messages(projects, session):
             if content is None or entry.get("isSidechain"):
                 continue
             if not isinstance(content, str):
-                content = "\n".join(part["text"] for part in content if part.get("type") == "text")
+                # The panel adds the open file or the selection as its own part. The user did not type it.
+                content = "\n".join(part["text"] for part in content if part.get("type") == "text"
+                                    and not re.fullmatch(r"\s*<(ide_\w+)>.*</\1>\s*", part["text"], re.DOTALL))
             origin = (source.get("origin") or {}).get("kind")
             messages.append((role, origin, content, entry.get("permissionMode")))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -2058,6 +2060,46 @@ def typed_replies(projects, session, mark):
             if role == "user" and origin == "human"] if asked else []
 
 
+def _below(path, folder):
+    """Return the parts of a path below a folder. Match the folder itself, whatever its spelling or link."""
+    for parent in (path, *path.parents):
+        try:
+            if os.path.samefile(parent, folder):
+                return path.relative_to(parent).parts
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _covers(pattern, parts):
+    """Match path parts with the parts of a permission rule."""
+    if not pattern:
+        return not parts
+    if pattern[0] == "**":
+        return any(_covers(pattern[1:], parts[i:]) for i in range(len(parts) + 1))
+    return bool(parts) and fnmatchcase(parts[0], pattern[0]) and _covers(pattern[1:], parts[1:])
+
+
+def _misses_copy(text, root, copy):
+    """Report a text rule that names the root, or that matches it and not the copy."""
+    text = re.sub(r"(?<![\w/.-])(~|\$HOME|\$\{HOME\})(?=/)", lambda _: str(Path.home()), text).replace("\\ ", " ")
+    for start in re.finditer(r"(?<![\w.~-])/", text):
+        for end in re.finditer(r"(?<=\*)|(?![\w.-])", text[start.start() + 1:]):
+            name = text[start.start():start.start() + 1 + end.start()]
+            fixed, star, _ = name.partition("*")
+            folder = fixed.rpartition("/")[0] + "/" if star else fixed
+            if _below(Path(folder), root) is not None:
+                return True
+            below = _below(root, Path(folder))
+            if star and below is not None:
+                pattern = ".*".join(map(re.escape, name[len(folder):].split("*")))
+                same = _below(copy, Path(folder))
+                if (re.fullmatch(pattern, "/".join(below), re.IGNORECASE)
+                        and (same is None or not re.fullmatch(pattern, "/".join(same)))):
+                    return True
+    return False
+
+
 def _worker_rule(rule, roots):
     """Move one permission rule to the worker's copy. Return None if it does not depend on a root.
 
@@ -2067,29 +2109,24 @@ def _worker_rule(rule, roots):
     refused = ValueError(f"Cannot convert this rule for a worker, so its files would lose protection: {rule}")
     match = re.fullmatch(r"(\w+)\((//|~/)(.*)\)", rule)
     if not match:
-        names = [str(root) for root, _ in roots]
-        names += ["~/" + str(root.relative_to(Path.home())) for root, _ in roots if within(root, Path.home())]
-        if any(re.search(re.escape(name) + r"(?![\w.-])", rule) for name in names):
+        if any(_misses_copy(rule, root, copy) for root, copy in roots):
             raise refused
         return None
-    parts = (Path.home() if match[2] == "~/" else Path("/")).joinpath(match[3]).parts
+    parts = Path(os.path.normpath((Path.home() if match[2] == "~/" else Path("/")).joinpath(match[3]))).parts
     fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?[]", part)), len(parts))
-    parts = Path(os.path.realpath(Path(*parts[:fixed]))).parts + parts[fixed:]
+    written, rest = Path(*parts[:fixed]), parts[fixed:]
     for root, copy in roots:
-        wild = False
-        for i, name in enumerate(root.parts):
-            if i == len(parts) or parts[i] == "**":
-                # The rule covers all that is below this folder.
-                if not within(copy, Path(*root.parts[:i])):
-                    raise refused
-                break
-            if not fnmatchcase(name, parts[i]):
-                break
-            wild = wild or parts[i] != name
-        else:
-            if wild:
+        for path in (written, Path(os.path.realpath(written))):
+            below = _below(path, root)
+            if below is not None:
+                return f"{match[1]}(/{copy.joinpath(*below, *rest)})"
+        names, same = _below(root, written), _below(copy, written)
+        if names is None:
+            continue
+        for pattern in (*(rest[:i] for i in range(1, len(rest) + 1)), (*rest, "**")):
+            if (_covers([part.casefold() for part in pattern], [name.casefold() for name in names])
+                    and (same is None or not _covers(pattern, same))):
                 raise refused
-            return f"{match[1]}(/{copy.joinpath(*parts[len(root.parts):])})"
     return None
 
 

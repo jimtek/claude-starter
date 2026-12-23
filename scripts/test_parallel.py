@@ -5534,5 +5534,257 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.replies(), [])
 
 
+class WindowFileTests(BatchFixture):
+    """Write the workspace file and path rules of one worker, and remove only unchanged files."""
+
+    LOCAL = ".claude/settings.local.json"
+    companion = False
+
+    def setUp(self):
+        from unittest.mock import patch
+        from anchor_parallel import Recovery, prepare_checkout
+        super().setUp()
+        home = patch.dict("os.environ", HOME=str(self.root))
+        home.start()
+        self.addCleanup(home.stop)
+        self.team = self.repo
+        if self.companion:
+            self.team = self.root / "team"
+            git(self.root, "init", "-q", "-b", "feat/sample", str(self.team))
+            (self.team / "app.txt").write_text("code")
+            git(self.team, "add", ".")
+            git(self.team, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Code")
+            (self.repo / "docs").mkdir()
+            (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text("{}")
+        (self.repo / ".gitignore").write_text(self.LOCAL + "\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Settings")
+        self.binding.update(project_commit=git(self.repo, "rev-parse", "HEAD"),
+                            code_commit=git(self.team, "rev-parse", "HEAD"))
+        self.store = Recovery(self.home, self.repo, self.team)
+        self.record = self.reserve()
+        self.batch = self.root / "work files"
+        self.batch.mkdir()
+        self.folder = self.batch / "t3-filter-rows"
+        self.info = prepare_checkout(self.store, self.record, "T3", self.repo, self.team, self.folder)
+        self.worker, self.code = Path(self.info["project"]), Path(self.info["code"])
+
+    def rules(self, shared=None, local=None):
+        """Save the rules of the original project. The worker has the shared file from Git."""
+        (self.repo / ".claude/settings.json").write_text(json.dumps(dict(permissions=shared or {})))
+        (self.repo / self.LOCAL).write_text(json.dumps(dict(permissions=local or {})))
+
+    def write(self, name="filter-rows", feature="specs/001-export"):
+        from anchor_parallel import write_window_files
+        return write_window_files(self.store, self.info, self.folder, "T3", name, feature)
+
+    def remove(self, live=False):
+        from anchor_parallel import remove_window_files
+        return remove_window_files(self.info, self.folder, live=live)
+
+    def retire(self):
+        """Use the existing removal with the values that complete supplies."""
+        from anchor_parallel import _retire_checkout
+        pairs = [(self.team, self.code, self.info["base"], self.info["branch"], 1)]
+        if self.team != self.repo:
+            pairs.append((self.repo, self.worker, self.info["project_commit"], "", 0))
+        return [_retire_checkout(root, path, tip, branch, registration=(
+                    self.record["roots"][index], self.info["registrations"][str(path)]))
+                for root, path, tip, branch, index in pairs]
+
+    def files(self):
+        return {path: path.read_bytes() for path in self.root.rglob("*")
+                if path.is_file() and ".git" not in path.relative_to(self.root).parts}
+
+    def test_workspace_file_layouts(self):
+        from anchor_parallel import stage_launch
+        self.rules()
+        result = self.write()
+        workspace = Path(result["workspace"])
+        self.assertEqual(workspace, self.folder / "t3-filter-rows.code-workspace")
+        self.assertEqual(result["title"], "export / t3 filter-rows")
+        saved = json.loads(workspace.read_text())
+        self.assertEqual(saved["settings"], {"window.title": "export / t3 filter-rows"})
+        self.assertEqual([(self.folder / item["path"]).resolve() for item in saved["folders"]],
+                         [self.worker, self.code] if self.companion else [self.code])
+        self.assertFalse(any(Path(item["path"]).is_absolute() for item in saved["folders"]))
+        for root in {self.worker, self.code}:
+            self.assertEqual(git(root, "status", "--porcelain"), "")
+        staged = stage_launch(self.store, self.record, "T3", self.info, True)
+        self.assertEqual(staged["state"]["pending"]["task"], "T3")
+
+    def test_worker_path_rules(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        root, name = self.team, self.team.name
+        ask = [f"Edit(/{root}/tests/**)", f"Edit(~/{name}/spec/*.py)", f"Edit(/{alias}/{name}/checks/**)",
+               f"Edit(/{self.repo}/docs/**)"]
+        deny = [f"Read(/{root}/secrets/**)", f"Read(/{root})"]
+        other = ["Edit(tests/**)", "Edit(/scripts/run-checks.sh)", "Bash(git push *)",
+                 f"Edit(/{root}-old/tests/**)", f"Read(/{self.root}/**/.env)", f"Read(/{self.root}/*-other/x)"]
+        self.rules(shared=dict(ask=ask + other, deny=deny, allow=[f"Edit(/{root}/free/**)"]),
+                   local=dict(ask=["Edit(local/**)", ask[0]], deny=[f"Edit(/{root}-old/x)", f"Read(/{root}/keys/**)"],
+                              allow=["Bash(rm *)", f"Edit(/{root}/**)"]))
+        # The worker has the committed shared file. One rule is not committed yet.
+        shared = json.loads((self.repo / ".claude/settings.json").read_text())
+        shared["permissions"]["ask"].remove("Edit(/scripts/run-checks.sh)")
+        (self.worker / ".claude/settings.json").write_text(json.dumps(shared))
+        self.write()
+        saved = json.loads((self.worker / self.LOCAL).read_text())
+        self.assertEqual(saved, dict(permissions=dict(
+            ask=[f"Edit(/{self.code}/tests/**)", f"Edit(/{self.code}/spec/*.py)", f"Edit(/{self.code}/checks/**)",
+                 f"Edit(/{self.worker}/docs/**)", "Edit(/scripts/run-checks.sh)", "Edit(local/**)"],
+            deny=[f"Read(/{self.code}/secrets/**)", f"Read(/{self.code})",
+                  f"Edit(/{root}-old/x)", f"Read(/{self.code}/keys/**)"])))
+
+    def test_rules_that_cannot_be_converted(self):
+        root = self.team
+        for rule in (f"Edit({root}/tests/**)", f"Bash(git -C {root} push*)", f"Edit(/{root}*/tests/**)",
+                     f"Edit(/{self.root}/*/tests/**)", f"Edit(/{self.root}/{root.name[:2]}*/tests/**)",
+                     f"Read(!/{root}/.env.example)"):
+            for source in ("shared", "local"):
+                for kind in ("ask", "deny"):
+                    with self.subTest(rule=rule, source=source, kind=kind):
+                        self.rules(**{source: {kind: ["Edit(tests/**)", rule]}})
+                        before = self.files()
+                        with self.assertRaises(ValueError) as error:
+                            self.write()
+                        self.assertIn(rule, str(error.exception))
+                        self.assertEqual(self.files(), before)
+        self.rules()
+        self.write()
+
+    def test_unclear_settings_and_names(self):
+        self.rules()
+        before = self.files()
+        for name, feature in (("../rows", "specs/001-export"), ("", "specs/001-export"),
+                              ("filter-rows", "001-export")):
+            with self.subTest(name=name, feature=feature), self.assertRaises(ValueError):
+                self.write(name, feature)
+        self.assertEqual(self.files(), before)
+        for text in ("{", "[]", '{"permissions": []}', '{"permissions": {"ask": "Edit(x)"}}',
+                     '{"permissions": {"deny": [1]}}'):
+            for source in (".claude/settings.json", self.LOCAL):
+                with self.subTest(text=text, source=source):
+                    self.rules()
+                    (self.repo / source).write_text(text)
+                    before = self.files()
+                    with self.assertRaisesRegex(ValueError, re.escape(Path(source).name)):
+                        self.write()
+                    self.assertEqual(self.files(), before)
+        self.rules()
+        (self.repo / self.LOCAL).unlink()
+        self.write()
+
+    def test_existing_or_tracked_settings_file(self):
+        self.rules()
+        existing = self.worker / self.LOCAL
+        existing.write_text("keep")
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, "settings.local.json"):
+            self.write()
+        self.assertEqual(self.files(), before)
+        existing.unlink()
+        ignore = self.worker / ".gitignore"
+        text = ignore.read_text()
+        ignore.write_text("\n")
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, "ignore"):
+            self.write()
+        self.assertEqual(self.files(), before)
+        ignore.write_text(text)
+        self.write()
+
+    def test_failed_write_leaves_no_window_file(self):
+        from unittest.mock import patch
+        self.rules()
+        before = self.files()
+        original = Path.write_text
+        def fail(path, *args, **options):
+            if path.suffix == ".code-workspace":
+                raise OSError("disk full")
+            return original(path, *args, **options)
+        with patch.object(Path, "write_text", fail), self.assertRaises(OSError):
+            self.write()
+        self.assertEqual(self.files(), before)
+        self.write()
+
+    def test_remove_window_files(self):
+        self.rules(local=dict(ask=["Edit(local/**)"]))
+        self.write()
+        self.assertTrue(self.remove())
+        self.assertFalse((self.worker / self.LOCAL).exists())
+        self.assertTrue((self.folder / "t3-filter-rows.code-workspace").exists())
+        self.assertTrue(self.remove())
+        other = self.batch / "t8-other"
+        other.mkdir()
+        self.assertEqual(set(self.retire()), {True})
+        self.assertTrue(self.remove())
+        self.assertFalse(self.folder.exists())
+        self.assertTrue(other.exists())
+        self.assertTrue(self.remove())
+
+    def test_remove_the_batch_folder_with_its_last_task(self):
+        self.rules()
+        self.write()
+        self.remove()
+        self.retire()
+        self.assertTrue(self.remove())
+        self.assertFalse(self.batch.exists())
+        self.assertTrue(self.repo.exists() and self.team.exists())
+
+    def test_keep_changed_window_files(self):
+        self.rules()
+        self.write()
+        workspace = self.folder / "t3-filter-rows.code-workspace"
+        settings = self.worker / self.LOCAL
+        def refused(live=False):
+            before = self.files()
+            self.assertFalse(self.remove(live))
+            self.assertEqual(self.files(), before)
+        for live in (True, None, "unknown"):
+            with self.subTest(live=live):
+                refused(live)
+        for path in (settings, workspace):
+            with self.subTest(changed=path.name):
+                text = path.read_text()
+                path.write_text(text + " ")
+                refused()
+                path.write_text(text)
+        for root in {self.worker, self.code}:
+            for name in ("new.txt", "cache.tmp"):
+                with self.subTest(root=root.name, extra=name):
+                    exclude = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info/exclude"
+                    exclude.write_text("*.tmp\n")
+                    (root / name).write_text("keep")
+                    refused()
+                    (root / name).unlink()
+        # The settings file alone stops the existing removal of its worktree.
+        self.assertFalse(self.retire()[-1])
+        self.assertTrue(self.worker.is_dir())
+
+    def test_keep_changed_workspace_file_after_the_worktrees(self):
+        self.rules()
+        self.write()
+        workspace = self.folder / "t3-filter-rows.code-workspace"
+        self.assertTrue(self.remove())
+        self.retire()
+        text = workspace.read_text()
+        workspace.write_text(text + " ")
+        self.assertFalse(self.remove())
+        self.assertEqual(workspace.read_text(), text + " ")
+        workspace.write_text(text)
+        (self.folder / "note.txt").write_text("keep")
+        self.assertFalse(self.remove())
+        self.assertEqual((self.folder / "note.txt").read_text(), "keep")
+        self.assertTrue(self.batch.is_dir())
+
+
+class PairedWindowFileTests(WindowFileTests):
+    companion = True
+
+
 if __name__ == "__main__":
     unittest.main()

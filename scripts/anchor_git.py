@@ -443,11 +443,15 @@ def main(args):
         elif disposable:
             require((args[:-1] == ["fetch", "-q", "--no-tags", "origin"] and re.fullmatch(HASH, args[-1]))
                     or (args[:-1] == ["checkout", "-q", "--detach"] and re.fullmatch(HASH, args[-1]))
+                    or (args[:-1] == ["update-ref", "refs/anchor/base"] and re.fullmatch(HASH, args[-1]))
                     or args == ["remote", "remove", "origin"] or args == ["config", "core.hooksPath", ".githooks"])
-        elif op == "fetch":
-            require(len(args) == 4 and args[1] == "--quiet" and args[3] == request["default"]
-                    and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", args[2]))
-            url = read(repo, "remote", "get-url", args[2])
+        elif op in ("fetch", "ls-remote"):
+            prefix = (["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"]
+                      if op == "fetch" else ["ls-remote", "--exit-code", "--refs"])
+            require(args[:-2] == prefix and args[-1] == "refs/heads/" + request["default"]
+                    and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", args[-2]))
+            read(repo, "check-ref-format", args[-1])
+            url = read(repo, "remote", "get-url", args[-2])
             require(url.startswith("https://"))
             args = [*transport(url, session, request), *args]
         elif args == ["anchor-destination"]:

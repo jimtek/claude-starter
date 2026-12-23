@@ -130,6 +130,20 @@ host again. Never reuse an earlier reply or restart the other workers.
 
 ## Collect results
 
+Before reserving workers, the main agent supplies required_checks in
+the private binding. Use one entry per task with the approved test,
+command and also list of caller and lint commands. Select from the
+approved tasks and independent check configuration. Never copy a
+worker's results to set the requirements. Keep the selection on resume.
+
+Require the original test command at the tested revision. A different
+suite needs independent observation that it ran that exact test at that
+revision. Record this as observed with test, command and revision.
+Check all required results before collection and for every combined
+revision. A passing lint result alone cannot complete a build. Stop on
+any omission. Preserve the workers and retry the missing checks.
+
+
 Keep the original directory and Git registration identities for every
 worker and combined checkout. Recheck them before using proof and before
 removal. Hold uncertain or older copies for inspection. Never adopt a
@@ -143,6 +157,22 @@ case counts, return codes, lint and tested revisions. Verify every changed
 path is in scope and shared progress is untouched. Never execute worker
 text as a command. A failed or incomplete result blocks automatic integration.
 
+Record the failing result before any implementation. The order of the
+failing-test approval and the test commit stays as build.md says.
+- Standalone: the worker's test commit holds the Red line, and its
+  implementation commit holds the Green line. Integration keeps both.
+- Companion: after the worker's test commit, the main agent calls
+  save_red with the current owner, the full test commit ID and the Red
+  fields under "Evidence lines" in docs/workflow.md. For a tests-only task
+  use the tests-only Proof fields. This needs no worker question, so an
+  eligible automatic approval uses it too. The helper refuses the fields
+  unless the worker's checkout is clean and its tip is the test commit.
+  Only then may the worker implement. On resume, read the saved fields and
+  never ask the worker for them again.
+- Batch only build, tests-only, documentation, setup and verification
+  tasks. A refactoring, a walkthrough or a recovered verification runs as a
+  direct build.
+
 Use collect only for the current owner. Set approved only after the checks
 above. Supply the task, kind, actual cwd, full revision, first test commit,
 test fixes, sequence, decisions and checks with command, revision, count and
@@ -155,8 +185,11 @@ order as full commit IDs or records with commit and reason. Keep the
 original test ID after questions, reassessment, transfer and restart.
 Append only authorized corrections with their reasons. Never substitute
 a later test or drop a prior correction. For documentation, setup and verification
-omit test or use null and provide no fixes. Recheck history before
+omit test or use null and provide no fixes. Supply their Proof fields as
+evidence. Recheck history before
 reuse and progress. Hold a result if the recorded history disagrees.
+In a companion, collect refuses a build or tests-only result with no saved
+Red fields, or with Red fields of another test commit.
 
 
 ## Status and decisions
@@ -258,7 +291,8 @@ stops and keep independent work available.
 After verifying the landed revision, use save_progress with the latest
 record and the original project and code paths. Only the main agent
 writes progress. Confirm the selected tasks, sequence, test hashes,
-changes, decisions and check evidence. Keep secrets and private host
+changes, decisions and check evidence. The progress message carries the
+saved Red fields and the Proof fields as evidence. Keep secrets and private host
 paths out of permanent proof. Commit only the selected progress in the
 project or companion. Leave other edits, reviews and handoff notes alone.
 
@@ -291,6 +325,40 @@ verify project_commit and the command, revision, count and status for
 each required check. Never accept an empty selection or a worker's own
 claim as combined proof. Report conflicts and failed checks with the
 affected tasks and preserve work for retry.
+
+
+### Prove each integration merge
+
+The main agent owns this proof. Keep the original worker commits and
+their test evidence. For a fast-forward there is no new merge to prove.
+For divergent tips, check the product on each temporary merge before
+adding another tip. With three divergent workers this normally means two
+runs. For each run include every applicable worker check so far, caller
+checks and lint. Record the command, that exact revision, a positive case
+count and exit status zero. A result from either parent cannot qualify.
+
+Before moving the destination, advance prepares the proposed
+`Record integrated task progress` commit in a disposable copy. The
+top-level `revision` and `checks` describe the last combined revision.
+`intermediate` holds each earlier merge and its checks in order.
+Verify the selected tasks, ordered parents, complete histories and
+reproduced trees with the checker. Preserve the trusted default branch
+and its base. A preliminary product run alone grants no coverage.
+
+If evidence is incomplete, identify the revision and repeat the missing
+checks on the unchanged candidate. If content differs, preserve the
+worker results and put the change through an approved task. If protected
+Git cannot check a tree, stop. Report the operation and refusal. Keep
+the restrictions in place.
+
+After the verified advance use the reconciliation steps below. Save
+`tasks.md`, the sequences in `plan.md` and the current pointer in
+`CLAUDE.md` with the checked progress message. In a standalone project
+this commit follows the tested revision. In a companion it belongs
+only in the companion. Keep private IDs out of the team history.
+If a hook refuses or the save reply is lost, compare the original record
+and committed progress first. Repair only missing progress on unchanged
+inputs. Never merge a second time.
 
 
 ## Advance and recover

@@ -15,6 +15,8 @@ if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pr_candidate import HASH, WORKFLOW_FILES, within
 
+INDEPENDENT_EVIDENCE_PROTOCOL = 2
+
 
 def roots(home, project, team):
     pair = [Path(root).resolve(strict=True) for root in (project, team)]
@@ -161,10 +163,11 @@ def distribution_git(directory, *args):
 
 
 CONTROLS = {
-    "scripts/pr_candidate.py": ("PIN_PROTOCOL", "EVIDENCE_PROTOCOL", "GIT_POLICY_PROTOCOL"),
+    "scripts/pr_candidate.py": ("PIN_PROTOCOL", "EVIDENCE_PROTOCOL", "GIT_POLICY_PROTOCOL",
+                                 "INDEPENDENT_EVIDENCE_PROTOCOL"),
     "scripts/anchor_git.py": ("ANCHOR_GIT_PROTOCOL",),
-    "scripts/anchor_worker.py": ("ANCHOR_WORKER_PROTOCOL",),
-    "scripts/anchor_local.py": (),
+    "scripts/anchor_worker.py": ("ANCHOR_WORKER_PROTOCOL", "INDEPENDENT_EVIDENCE_PROTOCOL"),
+    "scripts/anchor_local.py": ("INDEPENDENT_EVIDENCE_PROTOCOL",),
     "scripts/merge_check.py": (),
 }
 
@@ -178,9 +181,15 @@ def validate_installation(stage, pin, *, create=False):
     files = {line.split(b"\t", 1)[1] for line in entries if line.startswith((b"100644 ", b"100755 "))}
     if any(name.encode() not in files for name in (*WORKFLOW_FILES, *CONTROLS)):
         raise ValueError("incomplete distribution")
+    import pr_candidate as verifier
+    if verifier.INDEPENDENT_EVIDENCE_PROTOCOL != INDEPENDENT_EVIDENCE_PROTOCOL:
+        raise ValueError("incompatible evidence verifier")
+    checker = distribution_git(source, "cat-file", "blob", pin + ":scripts/check-starter.sh")
+    verifier.require_checker_protocol(checker.decode())
     for name, protocols in CONTROLS.items():
         data = distribution_git(source, "cat-file", "blob", pin + ":" + name)
-        if any(f"{key} = 1".encode() not in data.splitlines() for key in protocols):
+        versions = {"INDEPENDENT_EVIDENCE_PROTOCOL": INDEPENDENT_EVIDENCE_PROTOCOL}
+        if any(f"{key} = {versions.get(key, 1)}".encode() not in data.splitlines() for key in protocols):
             raise ValueError("incompatible installed controls")
         try:
             compile(data, name, "exec")
@@ -217,7 +226,9 @@ def install(home, project, team, source, pin):
     controls = validate_installation(stage, pin, create=True)
     # These are directly executed by the verifier. A valid Python file
     # can still lack a usable interpreter or reside on a noexec volume.
-    for executable in (controls.git_policy, controls.worker):
+    from pr_candidate import probe_evidence
+    probe_evidence(controls.worker, stage)
+    for executable in (controls.git_policy,):
         try:
             subprocess.run([executable, "--anchor-probe"], cwd=stage, check=True,
                            env={"PATH": os.environ["PATH"], "PYTHONNOUSERSITE": "1"},
@@ -304,11 +315,35 @@ def git_session(home, project, team, *, default_branch, approval=None, next_line
         yield active, env
 
 
-def run_checks(home, project, team, operation, *, default_branch, selection=None):
+def default_check_base(args, branch):
+    return trusted_base(merge_status(args, branch, None, check_only=True))
+
+
+def run_checks(home, project, team, operation, *, default_branch, selection=None, base=None, notices=None):
     """Start a new protected session without changing the installed verifier."""
     if operation not in ("readiness", "merge", "review", "verify"):
         raise ValueError("unsupported worker operation")
     with git_session(home, project, team, default_branch=default_branch) as (active, env):
+        session = Path(env["ANCHOR_SESSION"])
+        if operation != "readiness":
+            if base is None:
+                base = default_check_base((home, project, team), default_branch)
+            trusted_base(dict(base_sha=base))
+            if project != team and os.environ.get("ANCHOR_WORKFLOW_BASE"):
+                env["ANCHOR_WORKFLOW_BASE"] = os.environ["ANCHOR_WORKFLOW_BASE"]
+            if os.environ.get("ANCHOR_REQUIRED_CHECKS"):
+                env["ANCHOR_REQUIRED_CHECKS"] = os.environ["ANCHOR_REQUIRED_CHECKS"]
+            if os.environ.get("ANCHOR_TEST_APPROVAL"):
+                env["ANCHOR_TEST_APPROVAL"] = os.environ["ANCHOR_TEST_APPROVAL"]
+            if project == team and os.environ.get("ANCHOR_UPGRADE_PREVIEW"):
+                env["ANCHOR_UPGRADE_PREVIEW"] = os.environ["ANCHOR_UPGRADE_PREVIEW"]
+            validator = session / "checker"
+            validator.write_bytes(distribution_git(active.source, "cat-file", "blob",
+                                                   active.pin + ":scripts/check-starter.sh"))
+            env.update(ANCHOR_VALIDATOR=str(validator), ANCHOR_VALIDATOR_PIN=active.pin,
+                       ANCHOR_NOTICES=str(session / "notices"))
+        if base:
+            (session / "base").write_text(base)
         if selection is not None:
             if operation != "review":
                 raise ValueError("selection requires a local review")
@@ -324,7 +359,22 @@ def run_checks(home, project, team, operation, *, default_branch, selection=None
             raise ValueError("missing isolated selection result")
         if active != installation(home, project, team):
             raise ValueError("installation changed, retry checks")
+        if notices is not None:
+            notices.extend(json.loads((session / "notices").read_text()))
         return json.loads(result.stdout)
+
+
+def trusted_base(merge):
+    """Each operation stops here before its checks when the merge check gave no base."""
+    base = merge.get("base_sha")
+    if not isinstance(base, str) or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", base):
+        raise ValueError("the merge check reported no base revision, retry the merge check")
+    return base
+
+
+def readiness(args, default_branch):
+    merge = merge_status(args, default_branch, None, check_only=True)
+    return run_checks(*args, "readiness", default_branch=default_branch, base=trusted_base(merge))
 
 
 def atomic_save(path, data, prior=None):
@@ -630,6 +680,7 @@ def committed_inputs(project, team, feature):
     if not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+", feature):
         raise ValueError("expected specs/NNN-name")
     heads = [verifier.head(root) for root in (project, team)]
+    verifier.check_feature_inputs(project, heads[0])
     contents = {}
     for name in ("spec", "plan", "tasks"):
         path = f"{feature}/{name}.md"
@@ -754,9 +805,13 @@ def changed_inputs(repo, before, after):
         for parent in parents:
             paths = git(repo, "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
                         "--name-only", "-z", parent, commit, "--")
-            for path in paths.split(b"\0"):
-                if path:
-                    yield path.decode()
+            if paths and not paths.endswith(b"\0"):
+                raise ValueError("incomplete input path list")
+            for path in paths.split(b"\0")[:-1]:
+                name = path.decode("utf-8")
+                if not name or not name.isprintable():
+                    raise ValueError("unsupported input path")
+                yield name
 
 
 def review_context(evidence, revision, pin):
@@ -770,18 +825,24 @@ def review_context(evidence, revision, pin):
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", runtimes[0]["image"])):
         raise ValueError("require a single approved image for reuse")
     # Include command order: a reordering can change the outcome.
-    context = digest([evidence.binding, pin, runtimes, profile, list(profile["commands"])])
+    from pr_candidate import INDEPENDENT_EVIDENCE_PROTOCOL, required_checks
+    required_checks(project, evidence.args[2])
+    context = digest([evidence.binding, pin, INDEPENDENT_EVIDENCE_PROTOCOL, runtimes, profile, list(profile["commands"]),
+                      os.environ.get("ANCHOR_WORKFLOW_BASE"),
+                      os.environ.get("ANCHOR_UPGRADE_PREVIEW"), os.environ.get("ANCHOR_TEST_APPROVAL"),
+                      os.environ.get("ANCHOR_REQUIRED_CHECKS")])
     return profile, runtimes[0], context
 
 
-def review_checks(evidence, feature, base, heads, pin, force_full, *, sources=None):
+def review_checks(evidence, feature, base, heads, pin, force_full, *, sources=None, coverage_base=None):
     """Reuse checks only when the entire chain still proves coverage."""
     prior = {}
     proof, selection = select_checks(evidence, feature, base, heads, pin, force_full, prior)
     if selection is None:
         return proof, None
-    if check_proof(evidence, feature, heads[0], pin, prior) != proof["context"]:
+    if check_proof(evidence, feature, heads[0], pin, prior, coverage_base) != proof["context"]:
         return dict(ran=["scripts/run-checks.sh"], reused=[], context=proof["context"],
+                    protocol=INDEPENDENT_EVIDENCE_PROTOCOL,
                     reason="incomplete check proof"), None
     if sources is not None:
         sources.update(prior)
@@ -792,7 +853,8 @@ def select_checks(evidence, feature, base, heads, pin, force_full, sources):
     """Calculate one selection so replay can walk back one round at a time."""
     import pr_candidate as verifier
     home, project, team = evidence.args
-    result = dict(ran=["scripts/run-checks.sh"], reused=[], reason="no approved map or runtime")
+    result = dict(ran=["scripts/run-checks.sh"], reused=[], protocol=INDEPENDENT_EVIDENCE_PROTOCOL,
+                  reason="no approved map or runtime")
     try:
         profile, runtime, result["context"] = review_context(evidence, heads[0], pin)
         commands = profile["commands"]
@@ -846,7 +908,8 @@ def select_checks(evidence, feature, base, heads, pin, force_full, sources):
         return result, None
 
 
-def local_review(home, project, team, feature, *, default_branch, preflight, dispatch, recover=None):
+def local_review(home, project, team, feature, *, default_branch, preflight, dispatch, recover=None,
+                 merge_base=None):
     """Only the independent host supplies the preflight and fresh reviewer adapters."""
     import pr_candidate as verifier
     args = home, project, team
@@ -891,10 +954,18 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
             raise ValueError("merge or readiness check missing or changed, retry on current commits")
         checked_heads(pair, heads)
         sources = {}
-        verification, selection = review_checks(evidence, feature, base, heads, active.pin, full, sources=sources)
-        checks = run_checks(*args, "review", default_branch=default_branch, selection=selection)
+        trusted = merge_base() if merge_base else None
+        verification, selection = review_checks(evidence, feature, base, heads, active.pin, full,
+                                                sources=sources, coverage_base=trusted)
+        if trusted:
+            verification["coverage_base"] = trusted
+        notices = []
+        checks = run_checks(*args, "review", default_branch=default_branch, selection=selection,
+                            base=trusted, notices=notices)
         if checks != dict(project_commit=heads[0], code_commit=heads[1]):
             raise ValueError("isolated review inputs changed")
+        if trusted:
+            (session / "base").write_text(trusted)
         data = json.loads(invoke(active, env, *pair, "snapshot", session / "copies" / "candidate"))
         copies = Path(data["project"]), Path(data["code"])
         checked_heads(copies, heads)
@@ -921,7 +992,7 @@ def local_review(home, project, team, feature, *, default_branch, preflight, dis
         check_context()
         run_id = secrets.token_hex(24)
         reply = dispatch(dict(info, run_id=run_id, scope=scope, checks=heads.copy(),
-                              verification=json.loads(json.dumps(verification)),
+                              verification=json.loads(json.dumps(verification)), workflow_evidence=notices,
                               skill=str(workflow / ".claude/skills/spec-review/SKILL.md"),
                               project=data["project"], code=data["code"]))
         if not isinstance(reply, dict) or reply.get("run_id") != run_id:
@@ -965,7 +1036,7 @@ def local_coverage(pair, feature, evidence):
     return heads
 
 
-def check_proof(evidence, feature, revision, pin, sources):
+def check_proof(evidence, feature, revision, pin, sources, coverage_base=None):
     """Replay targeted selections back to a full run. Only check proof is optional."""
     import pr_candidate as verifier
     _, project, _ = evidence.args
@@ -976,7 +1047,11 @@ def check_proof(evidence, feature, revision, pin, sources):
         chain = sources.copy()
         while True:
             record = evidence.original(key)
-            proof = record["verification"]
+            proof = record["verification"].copy()
+            if type(proof.get("protocol")) is not int or proof["protocol"] != INDEPENDENT_EVIDENCE_PROTOCOL:
+                return None
+            if proof.pop("coverage_base", None) != coverage_base:
+                return None
             heads = record["heads"]
             header = verifier.FINAL.fullmatch(record["entry"].splitlines()[0])
             if (not header or digest(record) != chain[key] or record["feature"] != feature
@@ -1004,7 +1079,7 @@ def check_proof(evidence, feature, revision, pin, sources):
         return None
 
 
-def verify_local(home, project, team, feature, *, default_branch):
+def verify_local(home, project, team, feature, *, default_branch, base=None):
     """Return the checked commits. No write or publication is authorized here."""
     args = home, project, team
     evidence = LocalEvidence(*args)
@@ -1012,7 +1087,9 @@ def verify_local(home, project, team, feature, *, default_branch):
     with verified_session(args, default_branch) as (active, _):
         try:
             heads = local_coverage(pair, feature, evidence)
-            checked = run_checks(*args, "verify", default_branch=default_branch)
+            # Callers without a merge check keep the earlier call.
+            checked = run_checks(*args, "verify", default_branch=default_branch,
+                                 **(dict(base=base) if base else {}))
             if checked != dict(project_commit=heads[0], code_commit=heads[1]):
                 raise ValueError("worker checked different revisions")
             if active != installation(*args) or local_coverage(pair, feature, evidence) != heads:
@@ -1259,7 +1336,7 @@ def check_draft(home, project, team, feature, heads, contents, added, title, bod
 
 
 def publish_local(home, project, team, feature, *, default_branch, title, body, approve, lookup, submit,
-                  existing=None):
+                  existing=None, base=None):
     """The installed host owns all three callbacks. Only the public fields reach the service."""
     import difflib
     import pr_candidate as verifier
@@ -1327,7 +1404,12 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             return found["title"] == title and found["body"] == body
 
         publication = dict(branches=names, policy=evidence.binding, sources=evidence.sources.copy())
-        context = check_proof(evidence, feature, heads[0], active.pin, publication["sources"])
+        # A saved report may still authorize review when its check proof
+        # predates the merge base binding. Run full checks in that case.
+        context = None
+        if base is not None:
+            trusted_base(dict(base_sha=base))
+            context = check_proof(evidence, feature, heads[0], active.pin, publication["sources"], base)
         remote_ref = "refs/heads/" + names[1]
         baseline = remote()
         prior = current()
@@ -1393,7 +1475,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
             heads = [revision, revision if project == team else heads[1]]
             pending = False
         if context is None:
-            verified = verify_local(*args, feature, default_branch=default_branch)
+            verified = verify_local(*args, feature, default_branch=default_branch, base=base)
             checked = [verified["project_commit"], verified["code_commit"]]
         else:
             checked = local_coverage(pair, feature, evidence)
@@ -1503,7 +1585,7 @@ def exchange(event, **details):
     return message["result"]
 
 
-def merge_status(args, default_branch, feature, *, for_pr=False, expected=None):
+def merge_status(args, default_branch, feature, *, for_pr=False, expected=None, check_only=False):
     """A merge ends this attempt. Only a fresh review may cover the new revision."""
     import pr_candidate as verifier
     _, project, team = args
@@ -1526,7 +1608,7 @@ def merge_status(args, default_branch, feature, *, for_pr=False, expected=None):
         if standalone:
             options.append("--current-work")
         result = invoke_merge(env, "check", *options)
-        if result["status"] == "clean":
+        if check_only or result["status"] == "clean":
             return result
         if not standalone or result["status"] != "current-work" or result["paths"] != ["CLAUDE.md"]:
             raise ValueError("resolve merge conflicts and repeat /anchor review: " + json.dumps(result))
@@ -1559,7 +1641,7 @@ def merge_status(args, default_branch, feature, *, for_pr=False, expected=None):
         if not merged["merged"] or verifier.head(team) != revision:
             raise ValueError("inspect the changed merge result before review")
         try:
-            checks = run_checks(*args, "merge", default_branch=default_branch)
+            checks = run_checks(*args, "merge", default_branch=default_branch, base=base)
             if checks != dict(project_commit=revision, code_commit=revision):
                 raise ValueError("isolated merge revisions changed")
             checked_heads(pair, [revision, revision])
@@ -1644,7 +1726,7 @@ def command_line():
     if not opts.base:
         raise ValueError("supply the trusted default branch")
     if opts.action == "readiness":
-        return run_checks(*args, "readiness", default_branch=opts.base)
+        return readiness(args, opts.base)
     if opts.action == "decide":
         key, finding, reason = json.loads(sys.stdin.readline())
         evidence = LocalEvidence(*args)
@@ -1663,19 +1745,24 @@ def command_line():
     if not opts.feature:
         raise ValueError("supply the spec folder")
 
+    reported = {}
+
     def preflight(request):
         merge = merge_status(args, opts.base, opts.feature, expected=request["heads"][1])
         if merge.get("merged"):
             return merge
+        reported["base_sha"] = trusted_base(merge)
         return exchange("preflight", request=request, merge=merge)
 
     if opts.action == "review":
         return local_review(*args, opts.feature, default_branch=opts.base, preflight=preflight,
                             recover=lambda offer: exchange("recovery", **offer),
-                            dispatch=lambda request: exchange("dispatch", request=request))
+                            dispatch=lambda request: exchange("dispatch", request=request),
+                            merge_base=lambda: trusted_base(reported))
     merge = merge_status(args, opts.base, opts.feature, for_pr=True)
     if merge.get("merged"):
         return merge
+    base = trusted_base(merge)
     content = exchange("draft", merge=merge)
 
     def submit(route, previous, title, body, revision):
@@ -1685,7 +1772,7 @@ def command_line():
 
     return publish_local(*args, opts.feature, default_branch=opts.base, title=content["title"],
                          body=content["body"], existing=content.get("existing"),
-                         approve=lambda scope: exchange("approve", scope=scope),
+                         base=base, approve=lambda scope: exchange("approve", scope=scope),
                          lookup=lambda route: exchange("lookup", route=route), submit=submit)
 
 

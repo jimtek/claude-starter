@@ -73,6 +73,10 @@ Read `docs/interviews.md` and follow it. The parts are:
 4. Set "Test paths:" in CLAUDE.md to the paths of the tests and test config,
    separated by commas, and propose matching `Edit(...)` ask rules. Change
    `.claude/settings.json` only after I agree to each change.
+   Bind my approved relative patterns to the registered roots and setup
+   commit as described in docs/permissions.md. Use the approved base for
+   standalone checks. Require my decision before any later change. Never
+   use new paths to reclassify earlier code.
 5. Add the stack's dependency, build, cache and tool output folders to
    `.gitignore`, and make the linter skip them too: some linters read folders
    Git ignores. Set up the test runner. If it fails when there are no tests,
@@ -109,9 +113,11 @@ Read `docs/interviews.md` and follow it. The parts are:
    Keep `.github/pull_request_template.md`.
    Unless I said no in part 4 or the project won't be on GitHub, write
    `.github/workflows/checks.yml`: on each pull request, with
-   `permissions: contents: read`, check out the code, install the stack's version
+   `permissions: contents: read`, check out the code with its full history
+   (`fetch-depth: 0` for `actions/checkout`), install the stack's version
    and locked dependencies, and run `scripts/run-checks.sh`. Don't repeat its
    commands in the workflow, so that GitHub and this computer run the same checks.
+   The workflow evidence check reads Git history, so a shallow clone fails it.
    Use Linux unless the project needs another system. Tell me a failed check
    only blocks merging if branch protection requires it, which private repos on
    GitHub's free plan don't have.

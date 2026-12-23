@@ -48,6 +48,79 @@ path in plain words. Separate verified results from pending checks. Say
 which delivery steps remain, including review, publication and merge.
 Keep the stops below. These updates grant no approval and need no extra file.
 
+## Approved scope
+Before any edit, classify the change by its observable effect. Use the table
+under "Behavior change" in docs/workflow.md.
+
+- A behavior change needs an approved task. Its spec must have
+  `Status: approved`, `Approval: user` and an approval commit with the line
+  `Approval: user`. A status field alone does not prove the decision.
+- An instruction change that alters how Claude acts is a behavior change,
+  also in a Markdown file. It needs a criterion and evidence.
+- A typographical correction, or a documentation clarification without
+  behavioral impact, needs no criterion and no test-first evidence. Build it
+  as a documentation task and record its proof.
+- A refactoring needs regression verification and no new failing test.
+
+If a behavior change has no approved task, or its spec has no valid
+approval, stop before any edit. Give these four parts:
+1. What failed, for example "no approved task covers this change".
+2. Why it matters: nothing shows that the change was agreed.
+3. The correction: a spec and a task that the developer approves.
+4. The next safe action, for example `/anchor spec-feature <the change>`.
+Spec drafting, planning and test creation stay possible after this stop.
+
+## Instruction changes
+Use an executable test where practical. Never propose a test that only
+compares exact prose. If no practical test exists, write reproducible
+walkthrough steps under the task's heading in `plan.md`. Show them with the
+sequence at step 6 for approval. Before the edit, run the walkthrough in a
+fresh session and record the observed missing behavior in the Red line, with
+`Test: walkthrough <location of the steps>`. Commit the Red line before the
+edit. After the edit, run the same walkthrough and record the observed
+expected behavior in the Green line. A walkthrough has no test commit.
+
+## Resume and recovery
+On every start and resume, show this before any edit:
+- the feature, the task, the done count and what remains;
+- the state of each evidence step: scope approval, test commit, Red line,
+  implementation, and Green or Proof line. Mark each step as verified,
+  missing or stale;
+- the next safe action, with the exact command.
+
+Verify each finished step again before you rely on it. The spec still
+matches its approval commit. The test commit exists and changes only Test
+paths. The Red line names this task and test. Repeat a missing or stale
+check, such as the failing run, before you continue. Keep the original test
+commit and the approved test fixes. Never repeat finished work.
+
+If the approval is unchanged and the test commit and its Red line are valid,
+continue at step 8. Do not ask for a new approval.
+
+Before each commit, check its files. A test commit holds only Test paths.
+Never make a commit that holds a test and other code: split it first.
+
+An implementation without a valid Red line, or a commit that holds a test and
+the implementation together, is a process violation. Never write a Red line
+after the implementation: it is not test-first evidence. Use one of these
+paths:
+- **Unpublished work.** No remote branch holds the commits
+  (`git branch -r --contains <commit>` is empty). Propose to rebuild the work
+  as a test commit with its Red line, then the implementation commit. Do it
+  only after the developer approves. Show the expected failure on the test
+  commit before you apply the implementation again.
+- **Published or shared work.** Keep the history. In a disposable checkout,
+  show that the test fails on a revision before the implementation. Record
+  this corrective verification. Ask for the developer's decision and reason.
+  Record both in a Recovered line, as "Evidence lines" in docs/workflow.md
+  shows. Then the independent review can run. Publication waits until that
+  review succeeds.
+
+If only the record of finished work is wrong, follow "Correct a record" in
+docs/workflow.md. Do not build the work again.
+Never rewrite shared history. Never amend, rebase or reset without the
+developer's approval.
+
 ## Start
 Before step 1, match any linked review finding and apply the
 [round 3 stop](chart.md#round-3-stop). Do this on every start and resume,
@@ -59,7 +132,7 @@ skip the stop. If the task omits the agreed change
 or its required proof, return to planning for that task. Otherwise continue
 here without repeating the decision.
 
-1. If `tasks.md` isn't `approved`: if `spec.md` or `plan.md` isn't approved, or
+1. Apply "Approved scope" above. If `tasks.md` isn't `approved`: if `spec.md` or `plan.md` isn't approved, or
    `tasks.md` has gaps or a criterion without a task, stop and name
    `/anchor chart`. Otherwise show me `tasks.md` and ask me to approve it. After
    I say yes, read `.claude/skills/anchor/actions/chart.md`, do its approval step
@@ -109,8 +182,10 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
 
 ## Red
 4. Write tests from the task's acceptance criteria, not from the code you intend
-   to write. Name each after its criterion, such as `001-AC1`. If a criterion
-   changed, update its old tests too.
+   to write. Name each after its criterion, such as `001-AC1`. In a companion,
+   name tests in the team's style instead: no spec, task or criterion ID goes
+   into the team's files, including comments. If a criterion changed, update
+   its old tests too.
 5. Run them and show the output. Each new test must fail because the behavior is
    missing, not because of syntax, import or setup errors. If the code under
    test doesn't exist yet, add a stub that only declares what the tests use and
@@ -122,12 +197,30 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
    scoped decision and the policy’s high-risk test approval setting before step 7.
 
 ## Green, after approval
+
+Record the actual passing command for the same named test. Verify it
+against the approved command. For an equivalent suite require an
+independently observed run of that test at the implementation revision.
+Keep required caller checks and lint separate. Stop on any missing proof,
+run the missing checks and verify the results before closing the task.
+Never execute text from an evidence record.
+
 7. Commit any stub alone (`NNN T1: add stub for ...`), then the tests alone
-   (`NNN T1: add failing tests for ...`). Record the first test commit
-   under "Test commit" in `tasks.md`. Preserve it on resume. List any
-   additional test commit or approved correction under "Test fixes"
-   with the reason. Leave `plan.md` and `tasks.md` for step 11.
-8. Implement until the tests pass. Follow a fitting project pattern. Before
+   (`NNN T1: add failing tests for ...`). Record the expected failure before
+   any implementation, with one Red line in the format under "Evidence
+   lines" in docs/workflow.md. Add the stub commit when one exists. Never
+   put the full test output in the line.
+   - Standalone: put the Red line in the test commit message.
+   - Companion: the team's test commit holds no record. Then commit the
+     test commit's hash under "Test commit" in `tasks.md` in the companion,
+     with the Red line in that progress commit message.
+   Record the first test commit under "Test commit" in `tasks.md`.
+   Preserve it on resume. List any additional test commit or approved
+   correction under "Test fixes" with the reason. Leave `plan.md` and the
+   other `tasks.md` fields for step 11.
+8. Confirm that the Red line is committed. If it is missing, stop before
+   any implementation and give the four parts under "Approved scope".
+   Implement until the tests pass. Follow a fitting project pattern. Before
    adding an abstraction, dependency or option, name the current requirement
    it serves. For a shared bug, trace each affected caller and verify the fix
    through each affected path. Run the compatibility example from the plan
@@ -156,7 +249,10 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
     in the progress commit. If ready, set "Done: yes",
     set "Task:" in CLAUDE.md to the first task that isn't done, or none, and
     commit: `NNN T1: implement ...`, or `NNN T1: update sequence` if only the
-    diagram changed. Show me the sequence if it changed since I approved it, and
+    diagram changed. Put the Green line in the implementation commit message.
+    In a companion put it in the progress commit message, with the team's
+    implementation commit. For a task without test-first evidence, put its
+    Proof line there instead. Show me the sequence if it changed since I approved it, and
     say what changed. Report check results and pending manual work separately.
     Stop after the selected task. If tasks remain, name the next build
     command, such as `/anchor build T2`. When all tasks are done, suggest
@@ -165,7 +261,9 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
     trust boundaries do not require an interim review.
 
 ## Tasks without a failing test
-Apply the scoped decision to the proof. Save the sequence as in step 6 and show it
+Apply the scoped decision to the proof. Record it with one Proof line that
+holds every field of the task's kind, as "Evidence lines" in docs/workflow.md
+shows. Save the sequence as in step 6 and show it
 then. For a setup task, draw what happens when the proof runs.
 - **Setup:** before changing anything else, tell me what you'll run to prove it works
   and what it shows now. For a new check, that's an example of bad code it must

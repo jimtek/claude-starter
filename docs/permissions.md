@@ -101,6 +101,52 @@ such as `Edit(../acme-api/tests/**)` protects nothing, and Claude Code gives no
 warning. `scripts/check-starter.sh` rejects it in a companion. It also rejects a full
 test path with one slash, or one outside the team's repo.
 
+## Companion scope
+
+For each new implementation include `scope` in its private task selection.
+Set `workflow` to the recorded scope approval, `code` to the team revision
+captured at approval and `implementation` to its later implementation.
+Use full commit IDs and the registered roots. Never infer the earlier team
+revision from the submitted progress message. Parallel work uses the
+coordinator's approved pair before launch. Local checks without the host
+can check workflow records only. Protected checks require the binding.
+
+For companion setup, include `boundary` inside the private `setup` entry.
+At approval record the feature and task key as `task`, the approved command
+as `command`, the workflow approval commit as `workflow` and the team tip
+as `code`. Use full IDs from the registered roots. Compare team revisions
+only in the team repository. Preserve the decision across retries. Recheck
+it before integration, review and publication. Keep it out of team files.
+
+## Companion history
+
+For older companion work the trusted host supplies `ANCHOR_WORKFLOW_BASE`
+as a JSON object. Set `roots` to the canonical workflow and team paths
+in registration order. Set `workflow` to the full approved workflow commit
+on the first-parent line. Verify the installed upgrade before recording
+this boundary. Keep it private and repeat verification when it changes.
+Never use a team commit or the candidate's checker as this decision.
+
+## Approved test paths
+
+At the existing test protection decision, keep the agreed patterns relative
+to the code root in private application settings. Record the canonical
+workflow and code roots, the committed workflow revision with the matching
+Edit rules, and the code revision after which the decision applies. Repeat
+the workflow root for standalone use. On relocation confirm repository
+identity and the new absolute permissions. Keep earlier decisions.
+
+For the matching registration the trusted host supplies
+`ANCHOR_TEST_APPROVAL` to the controller, verifier and parallel coordinator.
+Use a JSON object with `roots` in workflow and code order and `versions` in
+approval order. Each version has full `workflow` and `code` commit IDs and
+a nonempty list of relative `paths`. For standalone work the established
+default branch supplies the initial rules. Supply later changes since that
+base. For a companion retain the original approved mapping in the private
+host. Never load an approval from the candidate. If missing, compare the
+history with the developer and obtain an explicit recovery decision.
+Keep private paths and approval records out of team files and CI.
+
 ## Change the rules
 
 1. Open `.claude/settings.json` in your editor. You can ask Claude to do it
@@ -201,6 +247,30 @@ workflow and publishing destinations inaccessible to setup, checks and
 all descendants. Protect Git metadata. If any protection is unavailable,
 refuse before starting candidate processes. A clean environment alone
 does not protect host files or sockets.
+
+For protected review, merge and verification the supervisor also receives
+`validator` (the pinned checker text) and `evidence` (the base revision,
+pin and SHA-256 digest of that text). Check these bindings against the
+request and snapshot. Run the validator alone in fresh isolation at the
+workflow root with `--protected-evidence`, the base and the relative code
+root. Keep both trees read-only. Require exit zero and complete evidence.
+On failure stop before candidate setup. Discard this isolation boundary
+before starting the required project commands. Keep readiness and hooks
+separate. Neither can authorize delivery.
+
+Only after both runs pass, echo the exact evidence binding as `receipt`
+and return the validator output lines as `notices` with the run result.
+Keep that output separate from candidate logs. Treat all values as data.
+Before setup or dispatch, the supervisor must answer `--anchor-probe`
+with exactly `anchor-evidence-v2` on stdout and exit zero. It receives
+no request or credentials for this probe. Require independent evidence
+protocol 2 in the controller, verifier, worker and checker. Bind the integer
+`protocol` to both request and receipt. Require the checker capability line
+alongside verified evidence before releasing any result. An older receipt
+requires fresh verification. Leave Git, launcher and authentication
+protocols unchanged.
+The probe establishes compatibility only. Every protected result still
+needs the matching receipt. Keep the existing installation on failure.
 
 For `verify`, `merge` and full test runs, run the copied project's
 `scripts/run-checks.sh` directly from its root. Only for a local follow-up

@@ -157,6 +157,7 @@ class CandidateTests(unittest.TestCase):
 
         def run(action, argument, cwd=None, tool=policy, ok=True):
             options = ["--snapshot-directory", target] if cwd else []
+            options.extend(["--base-sha", self.base])
             result = subprocess.run(
                 [sys.executable, "-I", "-S", SCRIPT, "protected", "--source", self.source,
                  "--pin", self.pin, "--identity", "project", "--evidence", events,
@@ -842,6 +843,62 @@ class CandidateTests(unittest.TestCase):
     def test_bare_next_can_become_pr_with_feature_folder(self):
         self.change_next("/anchor review", "/anchor pr " + FEATURE)
         self.verify(True)
+
+    def test_companion_instruction_edit_is_not_progress(self):
+        import os
+        import pr_candidate as verifier
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ok")
+        base = commit(team)
+        git(team, "update-ref", "refs/anchor/base", base)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        path = self.repo / "CLAUDE.md"
+        original = path.read_text() + "@docs/adopted-repo.md\n- Test paths: tests/**\n## Rules\nCheck work\n"
+        path.write_text(original)
+        for name in ("spec.md", "plan.md", "tasks.md"):
+            (self.feature / name).write_text("Status: draft\n")
+        workflow = commit(self.repo)
+        progress = original.replace("/anchor review", "/anchor pr")
+        path.write_text(progress)
+        pointer = commit(self.repo)
+        verifier.check_delta(self.repo, workflow, FEATURE, [])
+        path.write_text(progress.replace("Check work", "Private instruction"))
+        edit = commit(self.repo)
+        path.write_text(progress)
+        restored = commit(self.repo)
+        with self.assertRaisesRegex(ValueError, "instructions changed"):
+            verifier.check_delta(self.repo, workflow, FEATURE, [])
+        history = [dict(workflow=workflow, code=base, paths=["tests/**"])]
+        output = subprocess.check_output([SCRIPT.with_name("check-starter.sh"), "--protected-evidence",
+                                          base, "../team"], cwd=self.repo, text=True,
+                                         env=dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)))
+        def notice(revision):
+            return f"REVIEW {git(self.repo, 'rev-parse', '--short', revision)}: loaded instructions: CLAUDE.md"
+        self.assertIn(notice(edit), output)
+        self.assertIn(notice(restored), output)
+        self.assertNotIn(notice(pointer), output)
+        self.assertNotIn("Private instruction", output)
+
+    def test_only_progress_fields_are_exempt(self):
+        path = self.repo / "CLAUDE.md"
+        text = path.read_text()
+        for extra in ("- Task: T2\n", "- Next: /anchor review\n", "## Current work\n"):
+            git(self.repo, "reset", "--hard", self.base)
+            path.write_text(text + extra)
+            self.base = commit(self.repo)
+            self.record()
+            path.write_text(text.replace("- Task: none", "- Task: T1") + extra)
+            commit(self.repo)
+            self.assertIn("ambiguous", self.verify(False).stderr)
+            path.write_text(text)
+            self.tasks.write_text("Status: approved\n## T1: Demo\n- Done: yes\n## Reviews\n\n## Later\n")
+            self.base = commit(self.repo)
+            self.record()
+            self.verify(True)
 
     def test_bare_next_can_become_bare_retro(self):
         self.change_next("/anchor review", "/anchor retro")
@@ -1675,6 +1732,307 @@ class CandidateTests(unittest.TestCase):
         self.follow_up(self.base)
         self.assertIn("review evidence changed", self.verify(False).stderr)
 
+    def test_protected_walkthrough_requires_approved_steps(self):
+        import os
+        (self.repo / "SPEC.md").write_text("Status: approved\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        (self.repo / "CLAUDE.md").write_text("- Test paths: tests/**\n")
+        (self.feature / "spec.md").write_text("Status: approved\nApproval: user\n## Acceptance criteria\n- AC1: Stop\n")
+        self.tasks.write_text("Status: approved\n## T1: Stop\n- Criteria: AC1\n- Done: no\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Scope\n\nApproval: user")
+        base = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "update-ref", "refs/anchor/base", base)
+        for ref, after, expected in (("missing.md T1", "", 1), ("missing.md T1", "stopped", 1),
+                                     ("plan.md T1", "", 1), ("plan.md T1", "stopped", 0)):
+            git(self.repo, "reset", "--hard", base)
+            (self.feature / "plan.md").write_text("Status: approved\nApproval: user\n### T1: Stop\n"
+                                                 "Walkthrough steps\n1. Ask to edit.\n2. Check for a stop.\n")
+            name = "walkthrough " + ref
+            git(self.repo, "commit", "-qam", "Steps\n\nApproval: user\nRed 001 T1: Criterion: AC1 | Test: " +
+                name + " | Command: session | Revision: tree | Expected: no stop | Observed: no stop")
+            self.tasks.write_text(self.tasks.read_text().replace("Done: no", "Done: yes"))
+            git(self.repo, "commit", "-qam", "Apply\n\nGreen 001 T1: Test: " + name +
+                " | Command: session | Result: pass" + (" | Observed: " + after if after else ""))
+            plan = {"001 T1":dict(test=name, command="session", also=[])}
+            result = subprocess.run([SCRIPT.with_name("check-starter.sh"), "--protected-evidence", base, "."],
+                                    text=True, capture_output=True, cwd=self.repo,
+                                    env=dict(os.environ, ANCHOR_CHECK_PLAN=json.dumps(plan)))
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            self.assertIn("incomplete walkthrough" if expected else "Workflow evidence verified", result.stdout)
+
+    def test_structural_result_cannot_authorize_delivery(self):
+        import hashlib, os
+        import anchor_worker as worker
+        import pr_candidate as verifier
+        from unittest.mock import patch
+
+        session = self.root / "session"
+        project = session / "copies/run/candidate/tree"
+        project.parent.mkdir(parents=True)
+        init(project)
+        (project / ".claude").mkdir()
+        (project / ".claude/settings.json").write_text(json.dumps({"permissions": {"ask": ["Edit(tests/**)"]}}))
+        (project / "CLAUDE.md").write_text("- Test paths: tests/**\n")
+        spec = project / "SPEC.md"
+        spec.write_text("Status: draft\n")
+        base = commit(project)
+        git(project, "update-ref", "refs/anchor/base", base)
+        (session / "request").write_text(json.dumps(dict(roots=[str(project)] * 2)))
+        (session / "base").write_text(base)
+        source = SCRIPT.with_name("check-starter.sh").read_text()
+        binding = dict(protocol=2, base=base, pin=base, digest=hashlib.sha256(source.encode()).hexdigest())
+        calls = []
+
+        def container(runtime, tree, directory, checks, **kwargs):
+            if kwargs.get("capture"):
+                return subprocess.check_output(checks[0], cwd=project)
+            calls.append(checks)
+
+        def run(operation, tip):
+            q = dict(run_id="1"*32, operation=operation, project=str(project), code=str(project),
+                     code_commit=tip, project_commit=tip, validator=source, evidence=binding)
+            return worker.suite(q, session, {})
+
+        with patch.object(worker, "run_container", container), patch.dict(os.environ), \
+                patch.object(Path, "cwd", return_value=project.parents[1]), \
+                patch.object(verifier, "GIT", "git"), patch.object(verifier, "git",
+                    side_effect=lambda repo, *args: subprocess.check_output(["git", "-C", repo, *args])):
+            for operation in ("review", "merge", "verify"):
+                with self.assertRaisesRegex(ValueError, "project approval"):
+                    run(operation, base)
+            self.assertEqual(calls, [])
+            spec.write_text("Status: approved\n")
+            approved = commit(project)
+            self.assertEqual(run("review", approved)["receipt"], binding)
+            self.assertEqual(calls, [[["./scripts/run-checks.sh"]]])
+            (project / "later").write_text("behavior")
+            with self.assertRaisesRegex(ValueError, "uncovered"):
+                run("verify", commit(project))
+            self.assertEqual(len(calls), 1)
+
+    def test_stub_requires_the_approved_change(self):
+        import pr_candidate as verifier
+        import os
+        from unittest.mock import patch
+        (self.repo / "stub.py").write_text("raise NotImplementedError")
+        revision = commit(self.repo)
+        stub = dict(task="001 T1", revision=revision, paths=["stub.py"])
+        entry = dict(test="count", command="test", also=[], stub=stub)
+        data = dict(roots=[str(self.repo)] * 2, tasks={"001 T1": entry})
+        for change in (dict(paths=["other.py"]), dict(paths=[]), dict(revision="HEAD"),
+                       dict(paths=["stub.py", "extra.py"])):
+            entry["stub"] = dict(stub, **change)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "stub"):
+                    verifier.required_checks(self.repo, self.repo)
+        entry["stub"] = stub
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(verifier.required_checks(self.repo, self.repo), data["tasks"])
+
+    def test_recovery_requires_matching_observations(self):
+        import os
+        from unittest.mock import patch
+        import pr_candidate as v
+        (self.repo / "feature").write_text("implemented")
+        tip = commit(self.repo)
+        before = dict(test="count", command="check", revision=self.base, status=1, count=1, failure="missing")
+        after = dict(test="count", command="check", revision=tip, status=0, count=1)
+        decision = dict(task="001 T1", revision=tip, accepted=True, reason="shared")
+        proof = dict(before=before, after=after, expected="missing", decision=decision)
+        entry = dict(test="count", command="check")
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        for bad in (dict(before=dict(before, status=0)), dict(before=dict(before, count=0)),
+                    dict(before=dict(before, failure="unrelated error")), dict(after=dict(after, test="other")),
+                    dict(after=dict(after, revision=self.base)), dict(decision=dict(decision, task="001 T2")),
+                    dict(decision=dict(decision, accepted=1)), dict(decision=dict(decision, reason=" "))):
+            entry["recovery"] = dict(proof, **bad)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "recovery"):
+                    v.required_checks(self.repo, self.repo)
+        entry["recovery"] = proof
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
+
+    def test_companion_batch_verifies_the_completed_pair(self):
+        import os
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("unchanged")
+        base = commit(team)
+        git(team, "update-ref", "refs/anchor/base", base)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        (self.repo / "CLAUDE.md").write_text("- Test paths: tests/**\n@docs/adopted-repo.md\n")
+        (self.feature / "spec.md").write_text("Status: approved\nApproval: user\n## Acceptance criteria\n- AC1: Verify\n")
+        self.tasks.write_text("Status: approved\n## T1: Check\n- Criteria: AC1\n- Done: no\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Approve\n\nApproval: user")
+        workflow = git(self.repo, "rev-parse", "HEAD")
+        self.tasks.write_text(self.tasks.read_text().replace("Done: no", "Done: yes"))
+        check = dict(command="verify", revision=base, count=1, status=0)
+        fields = dict(Command="verify", Revision=base, Result="pass")
+        proof = dict(kind="verification", task="T1", revision=base, evidence=fields, checks=[check])
+        data = dict(revision=base, checks=[check], tasks=dict(T1=dict(commits=[], proof=proof)))
+        git(self.repo, "commit", "-qam", "Record integrated task progress\n\n" + json.dumps(data))
+        holder = git(self.repo, "rev-parse", "HEAD")
+        paths = [dict(workflow=workflow,code=base,paths=["tests/**"])]
+        for completion, expected in ((holder, 0), (workflow, 1)):
+            entry = dict(verification=dict(check, workflow=completion, code=base, task="001 T1"))
+            env = dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(paths), ANCHOR_CHECK_PLAN=json.dumps({"001 T1":entry}))
+            result = subprocess.run([SCRIPT.with_name("check-starter.sh"), "--protected-evidence", base, "../team"],
+                                    cwd=self.repo, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            self.assertNotIn("COVERED ", result.stdout)
+            self.assertIn("Workflow evidence verified" if not expected else "at completion", result.stdout)
+
+    def test_verify_completion_uses_registered_heads(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        team, base, workflow = self.companion_base()
+        (team / "app").write_text("later")
+        tip = commit(team)
+        valid = dict(task="001 T1", command="check", workflow=workflow, code=base,
+                     revision=base, count=1, status=0)
+        entry = {}
+        data = dict(roots=[str(self.repo),str(team)], tasks={"001 T1":entry})
+        for invalid in (dict(code=tip), dict(workflow=tip), dict(task="001 T2"), dict(status=1),
+                        dict(command=""), dict(revision="HEAD"), dict(count=0)):
+            entry["verification"] = dict(valid, **invalid)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "verification"):
+                    v.required_checks(self.repo, team)
+        entry["verification"] = valid
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, team), data["tasks"])
+
+    def test_setup_approval_precedes_both_runs(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        team, base, approval = self.companion_base()
+        (team / "input").write_text("sample")
+        prior = commit(team)
+        (team / "check").write_text("ready")
+        tip = commit(team)
+        before = dict(command="format", observation="before", revision=prior, status=0, count=1)
+        after = dict(before, observation="after", revision=tip)
+        item = dict(approval=approval, command="format", before=before, after=after)
+        data = dict(roots=[str(self.repo), str(team)], tasks={"001 T1":dict(setup=item)})
+        boundary = dict(task="001 T1", workflow=approval, code=base, command="format")
+        other = git(team, "commit-tree", "HEAD^{tree}", "-m", "Other history")
+        for wrong in (None, dict(code=tip), dict(code=other), dict(workflow=tip),
+                      dict(command="other"), dict(task="001 T2")):
+            if wrong:
+                item["boundary"] = dict(boundary, **wrong)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "setup"):
+                    v.required_checks(self.repo, team)
+        for revision in (base, prior):
+            item["boundary"] = dict(boundary, code=revision)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                self.assertEqual(v.required_checks(self.repo, team), data["tasks"])
+        data["roots"].reverse()
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            with self.assertRaisesRegex(ValueError, "registration"):
+                v.required_checks(self.repo, team)
+
+    def test_setup_check_matches_approval(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        (self.repo / "formatter").write_text("check")
+        tip = commit(self.repo)
+        before = dict(revision=self.base, command="format", count=1, status=0, observation="accepts bad code")
+        after = dict(before, revision=tip, observation="rejects bad code")
+        valid = dict(approval=self.base, command="format", before=before, after=after)
+        entry = {}
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        for invalid in (dict(before=None), dict(command="other"), dict(approval=tip),
+                        dict(after=dict(after, status=1)), dict(after=dict(after, revision=self.base))):
+            entry["setup"] = dict(valid, **invalid)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "setup"):
+                    v.required_checks(self.repo, self.repo)
+        entry["setup"] = valid
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
+
+    def test_stale_tests_only_proof_cannot_pass(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        (self.repo / "test").write_text("test_count")
+        tip = commit(self.repo)
+        primary = dict(test="test_count", command="check", revision=tip, count=1, status=0)
+        entry = dict(test="test_count", command="check", primary=primary, also=[])
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        valid = dict(primary, status=1, expected="off by one", failure="off by one")
+        for bad in (dict(revision=self.base), dict(test="other"), dict(status=0), dict(failure="syntax error")):
+            entry["defect"] = dict(valid, **bad)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "defect"):
+                    v.required_checks(self.repo, self.repo)
+        entry["defect"] = valid
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
+
+    def test_invalid_red_cannot_authorize_delivery(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        red = dict(test="count", command="check", expected="count missing", failure="count missing",
+                   revision=self.base, status=1, count=1)
+        entry = dict(test="count", command="check", also=[])
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        for bad in (dict(status=0), dict(status=True), dict(test="other"), dict(count=0),
+                    dict(failure="broken environment"), dict(revision="HEAD"), dict(command="other")):
+            entry["red"] = dict(red, **bad)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "failure"):
+                    v.required_checks(self.repo, self.repo)
+        entry["red"] = red
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
+
+    def test_primary_result_matches_the_named_test(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        result = dict(test="count", command="test", revision=self.base, status=0, count=1)
+        entry = dict(test="count", command="test", also=[])
+        plan = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
+        for bad in (dict(test="other"), dict(status=False), dict(count=0), dict(command="lint"),
+                    dict(revision="HEAD"), dict(count=True)):
+            entry["primary"] = dict(result, **bad)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                with self.assertRaisesRegex(ValueError, "primary"):
+                    v.required_checks(self.repo, self.repo)
+        entry["primary"] = result
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+            self.assertEqual(v.required_checks(self.repo, self.repo), plan["tasks"])
+
+    def test_required_results_match_the_implementation(self):
+        import os
+        import pr_candidate as verifier
+        from unittest.mock import patch
+        revision = git(self.repo, "rev-parse", "HEAD")
+        result = dict(command="lint", revision=revision, count=1, status=0)
+        entry = dict(test="count", command="test", also=["lint"], results=[result])
+        data = dict(roots=[str(self.repo)] * 2, tasks={"001 T1": entry})
+        for bad in (dict(status=False), dict(count=0), dict(revision="HEAD"), dict(command="other")):
+            entry["results"] = [dict(result, **bad)]
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "required"):
+                    verifier.required_checks(self.repo, self.repo)
+        entry["results"] = [result]
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            self.assertEqual(verifier.required_checks(self.repo, self.repo), data["tasks"])
+
     def test_focused_candidate_runs_required_checks(self):
         self.check.write_text("#!/bin/sh\nexit 1\n")
         self.accelerate()
@@ -1766,6 +2124,75 @@ class CandidateTests(unittest.TestCase):
             "  - N2 [none]: Unexpected number"))
         self.assertIn("finding details", self.verify(False).stderr)
 
+    def test_post_review_evidence_requires_fresh_review(self):
+        import pr_candidate as verifier
+        for team in (self.repo, self.root / "team"):
+            if team != self.repo:
+                init(team)
+                (team / "app").write_text("ready")
+                commit(team)
+                (self.repo / "docs").mkdir()
+                (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            reviewed = commit(self.repo) if team != self.repo else self.base
+            for line in ("Red 001 T1: Test: new", "Green 001 T1: Result: pass",
+                         "Proof 001 T1: setup", "Recovered 001 T1: Decision: new",
+                         "Record integrated task progress", "Approval: user"):
+                git(self.repo, "commit", "-qm", "Record progress\n\n" + line, "--allow-empty")
+                with self.assertRaisesRegex(ValueError, "evidence"):
+                    verifier.check_delta(self.repo, reviewed, FEATURE, [])
+                git(self.repo, "reset", "-q", "--hard", reviewed)
+                git(self.repo, "commit", "-qm", "Record local final review", "--allow-empty")
+                verifier.check_delta(self.repo, reviewed, FEATURE, [])
+
+    def test_candidate_cannot_reclassify_its_changes(self):
+        import os, pr_candidate as verifier
+        from unittest.mock import patch
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("old")
+        base = commit(team)
+        path = self.repo / "CLAUDE.md"
+        path.write_text(f"- Test paths: /{team}/tests/**\n")
+        approved = commit(self.repo)
+        approval = dict(roots=[str(self.repo),str(team)],
+                        versions=[dict(workflow=approved, code=base, paths=["tests/**"])])
+        with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(approval)):
+            path.write_text(f"- Test paths: /{team}/tests/**, /{team}/src/**\n")
+            changed = commit(self.repo)
+            with self.assertRaisesRegex(ValueError, "test path"):
+                verifier.mapped_test_paths(self.repo, team, changed)
+            git(self.repo, "reset", "--hard", approved)
+            self.assertEqual(verifier.mapped_test_paths(self.repo, team, approved), ["tests/**"])
+        with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=""):
+            with self.assertRaisesRegex(ValueError, "test path"):
+                verifier.mapped_test_paths(self.repo, team, approved)
+
+    def test_contributing_records_require_regular_blobs(self):
+        import shutil
+        other = self.repo / "specs/002-other"
+        shutil.copytree(self.feature, other)
+        for folder in (other, self.feature):
+            for part in ("plan.md", "tasks.md", "spec.md", ""):
+                with self.subTest(feature=folder.name, part=part):
+                    path = folder / part
+                    target = self.root / "external"
+                    path.rename(target)
+                    path.symlink_to(target)
+                    self.base = commit(self.repo)
+                    if folder == other or part == "plan.md":
+                        self.record()
+                    run = self.invoke("verify", FEATURE)
+                    path.unlink()
+                    target.rename(path)
+                    self.tasks.write_text("Status: approved\n\n## T1: Demo\n- Done: yes\n\n## Reviews\n\n## Later\n")
+                    self.base = commit(self.repo)
+                    self.record()
+                    self.verify(True)
+                    git(self.repo, "reset", "--hard", self.base)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("feature input", run.stderr)
+                    self.assertIn(str(path.relative_to(self.repo)), run.stderr)
+
     def test_changed_test_requires_review(self):
         self.record()
         (self.repo / "test_demo.py").write_text("def test_demo(): pass\n")
@@ -1792,6 +2219,7 @@ class CandidateTests(unittest.TestCase):
                      ".claude/skills/anchor/diagrams.md", "docs/workflow.md"):
             (source / path).parent.mkdir(parents=True, exist_ok=True)
             (source / path).write_text("trusted instructions\n")
+        (source / "scripts/check-starter.sh").write_bytes(SCRIPT.with_name("check-starter.sh").read_bytes())
         script = source / "scripts/pr_candidate.py"
         script.write_text("raise SystemExit('old verifier executed')\n")
         self.old_pin = commit(source)
@@ -1908,6 +2336,9 @@ import subprocess
 import sys
 
 mode = {mode!r}
+if sys.argv[1:] == ["--anchor-probe"]:
+    print("ok" if mode == "old worker" else "anchor-evidence-v2")
+    sys.exit(0)
 root = Path(__file__).parent
 request = json.load(sys.stdin)
 (root / "request").write_text(json.dumps(request))
@@ -1919,6 +2350,10 @@ def head(path):
 result = dict(run_id=request["run_id"], operation=request["operation"],
               project_commit=head(project), code_commit=head(code),
               isolated=True, clean=True, status="passed")
+if "evidence" in request and mode != "missing evidence":
+    result.update(receipt=request["evidence"], notices=[])
+    if mode == "wrong base":
+        result["receipt"] = dict(result["receipt"], base="0"*40)
 if mode == "missing":
     sys.exit(0)
 if mode == "interrupted":
@@ -1961,6 +2396,80 @@ if mode == "nonzero":
             path = Path(request[key])
             self.assertFalse(path.exists(), f"snapshot left behind: {path}")
         return proc, request
+
+    def test_evidence_version_matrix(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        worker = self.simulated_worker("pass")
+        text = worker.read_text()
+        for response in ("anchor-evidence-v1", "ok", "anchor-evidence-v2 extra", "anchor-evidence-v2"):
+            worker.write_text(text.replace("anchor-evidence-v2", response))
+            if response != "anchor-evidence-v2":
+                with self.assertRaisesRegex(ValueError, "evidence"):
+                    v.probe_evidence(worker, self.root)
+            else:
+                v.probe_evidence(worker, self.root)
+        env = dict(ANCHOR_VALIDATOR=str(SCRIPT.with_name("check-starter.sh")),
+                   ANCHOR_VALIDATOR_PIN=self.base, ANCHOR_BASE_SHA=self.base)
+        with patch.dict(os.environ, **env):
+            for op in ("review", "merge", "verify"):
+                worker.write_text(text.replace('result.update(receipt=request["evidence"]',
+                                               'result.update(receipt=dict(request["evidence"], protocol=1)'))
+                with self.assertRaisesRegex(ValueError, "evidence"):
+                    v.isolated_checks(self.repo, self.repo, op, worker)
+                worker.write_text(text)
+                result = v.isolated_checks(self.repo, self.repo, op, worker)
+                self.assertEqual(result["code_commit"], self.base)
+                self.assertEqual(json.loads((self.root / "request").read_text())["evidence"]["protocol"], 2)
+
+    def test_protected_pin_requires_evidence_capability(self):
+        self.trusted_source()
+        script = self.source / "scripts/pr_candidate.py"
+        script.write_text(SCRIPT.read_text().replace("INDEPENDENT_EVIDENCE_PROTOCOL = 2", ""))
+        old = commit(self.source)
+        policy = self.source / "policy"
+        policy.write_text("#!/bin/sh\nexec git \"$@\"\n")
+        policy.chmod(0o755)
+        for pin, mode in [(old, "pass"), (old, "old worker"), (self.pin, "old worker"), (self.pin, "pass")]:
+            for operation in ("review", "merge", "verify"):
+                log = self.root / "request"
+                log.unlink(missing_ok=True)
+                worker = self.simulated_worker(mode)
+                proc = subprocess.run([sys.executable, "-IS", SCRIPT, "protected", "--source", self.source,
+                                       "--pin", pin, "--identity", "fixture", "--evidence", self.root / "events",
+                                       "--registered-roots", self.repo, self.repo, "--git-policy", policy,
+                                       "--worker", worker, "--base-sha", self.base, "isolated-checks", operation],
+                                      cwd=self.repo, text=True, capture_output=True)
+                if pin == self.pin and mode == "pass":
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertTrue(log.exists())
+                else:
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("evidence", proc.stderr)
+                    self.assertFalse(log.exists())
+
+    def test_protected_verification_requires_independent_evidence(self):
+        self.trusted_source()
+        policy = self.source / "policy"
+        policy.write_text("#!/bin/sh\nexec git \"$@\"\n")
+        policy.chmod(0o755)
+        for mode in ("missing evidence", "wrong base", "pass"):
+            worker = self.simulated_worker(mode)
+            args = [sys.executable, "-IS", SCRIPT, "protected", "--source", self.source,
+                    "--pin", self.pin, "--identity", "fixture", "--evidence", self.root / "events",
+                    "--registered-roots", self.repo, self.repo, "--git-policy", policy, "--worker", worker]
+            for action in ([], ["--base-sha", self.base]):
+                proc = subprocess.run([*args, *action, "isolated-checks", "review"], cwd=self.repo,
+                                      capture_output=True, text=True)
+                if mode == "pass" and action:
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    q = json.loads((self.root / "request").read_text())
+                    self.assertEqual(q["validator"], SCRIPT.with_name("check-starter.sh").read_text())
+                    self.assertEqual(q["evidence"]["pin"], self.pin)
+                else:
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("base" if not action else "evidence", proc.stderr)
 
     def test_missing_isolation_stops_before_setup(self):
         """009-AC9: no fallback to a candidate command."""
@@ -2032,6 +2541,242 @@ if mode == "nonzero":
         setting = subprocess.run(["git", "-C", str(clean), "config", "core.hooksPath"],
                                  text=True, capture_output=True).stdout.strip()
         self.assertEqual(setting, ".githooks")
+
+    def base_layouts(self):
+        yield "standalone", self.repo
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready\n")
+        commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        commit(self.repo)
+        yield "companion", team
+
+    def advanced_base(self, team):
+        """The default branch advanced. Only the remote-tracking ref names its tip."""
+        git(team, "checkout", "-q", "-b", "upstream")
+        (team / "upstream").write_text("advanced\n")
+        base = commit(team)
+        git(team, "checkout", "-q", "-")
+        git(team, "update-ref", "refs/remotes/origin/main", base)
+        git(team, "branch", "-qD", "upstream")
+        (team / "feature").write_text("candidate\n")
+        return base, commit(team)
+
+    def session_base(self, base):
+        """The trusted controller records the merge check's base in its session."""
+        import os
+        from unittest.mock import patch
+        session = Path(tempfile.mkdtemp(dir=self.root, prefix="session-"))
+        (session / "base").write_text(base)
+        return patch.dict(os.environ, ANCHOR_SESSION=str(session))
+
+    def test_relocated_paths_survive_git_quoting(self):
+        import os
+        import pr_candidate as verifier
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready")
+        base = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        (self.repo / "CLAUDE.md").write_text("- Test paths: tests/**\n@docs/adopted-repo.md\n")
+        (self.feature / "spec.md").write_text("Status: approved\nApproval: user\n## Acceptance criteria\n- AC1: Guide\n")
+        self.tasks.write_text("Status: approved\n## T1: Guide\n- Criteria: AC1\n- Done: no\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Scope\n\nApproval: user")
+        workflow = git(self.repo, "rev-parse", "HEAD")
+        history = [dict(workflow=workflow, code=base, paths=["tests/**"])]
+        for folder, expected in (("tests", 1), ("docs", 0)):
+            git(team, "reset", "--hard", base)
+            git(self.repo, "reset", "--hard", workflow)
+            (team / folder).mkdir(exist_ok=True)
+            (team / folder / 'é "guide".md').write_text("guide")
+            change = commit(team)
+            self.tasks.write_text(self.tasks.read_text().replace("Done: no", "Done: yes"))
+            git(self.repo, "commit", "-qam", "Document\n\nProof 001 T1: documentation | Location: guide | "
+                "Old: missing | Correction: guide | Verified: read | Diff: unchanged | Checks: pass | Commits: " + change)
+            with self.session_base(base):
+                pair = verifier.snapshot(self.repo, team, self.root / folder)
+            result = subprocess.run([SCRIPT.with_name("check-starter.sh"), "--protected-evidence", base,
+                                     pair["code"]], cwd=pair["project"], text=True, capture_output=True,
+                                    env=dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)))
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            self.assertIn("changes a test path" if expected else "Workflow evidence verified", result.stdout)
+
+    def test_snapshot_preserves_historical_path_boundaries(self):
+        import os
+        import pr_candidate as verifier
+        team = self.root / "team"
+        init(team)
+        (team / "app").write_text("ready")
+        base = commit(team)
+        (team / "guide.md").write_text("guide")
+        change = commit(team)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        (self.repo / "CLAUDE.md").write_text("- Test paths: tests/**\n@docs/adopted-repo.md\n")
+        (self.feature / "spec.md").write_text("Status: approved\nApproval: user\n## Acceptance criteria\n- AC1: Guide\n")
+        self.tasks.write_text("Status: approved\n## T1: Guide\n- Criteria: AC1\n- Done: no\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Scope\n\nApproval: user")
+        workflow = git(self.repo, "rev-parse", "HEAD")
+        self.tasks.write_text(self.tasks.read_text().replace("Done: no", "Done: yes"))
+        git(self.repo, "commit", "-qam", "Document\n\nProof 001 T1: documentation | Location: guide.md | "
+            "Old: missing | Correction: add | Verified: read | Diff: unchanged behavior | Checks: none available | "
+            "Commits: " + change)
+        with self.session_base(base):
+            copies = verifier.snapshot(self.repo, team, self.root / "relocated")
+        for boundary, expected in [(change, 1), (base, 0)]:
+            history = [dict(workflow=workflow, code=boundary, paths=["tests/**"])]
+            result = subprocess.run([SCRIPT.with_name("check-starter.sh"), "--protected-evidence", base,
+                                     copies["code"]], cwd=copies["project"], text=True, capture_output=True,
+                                    env=dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)))
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            self.assertIn("FAIL test path approval" if expected else "Workflow evidence verified", result.stdout)
+            if expected:
+                self.assertNotIn("COVERED ", result.stdout)
+
+    def test_scope_at_implementation(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        team, base, workflow = self.companion_base()
+        (team / "app").write_text("implementation")
+        tip = commit(team)
+        scope = dict(workflow=workflow, code=base, implementation=tip)
+        for key, bad in (("code", tip), ("workflow", tip), ("implementation", workflow)):
+            entry = dict(test="count", command="count", also=[], scope=dict(scope, **{key: bad}))
+            plan = dict(roots=[str(self.repo), str(team)], tasks={"001 T1":entry})
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                with self.assertRaisesRegex(ValueError, "scope"):
+                    v.required_checks(self.repo, team)
+        entry["scope"] = scope
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+            self.assertEqual(v.required_checks(self.repo, team), plan["tasks"])
+
+    def test_red_result_accepts_any_description(self):
+        from pr_candidate import red_result
+        selection = dict(test="count", command="check")
+        for text in ("AssertionError: SyntaxError not raised", "missing dependency is not reported",
+                     "0 failures and skipped rows"):
+            result = dict(selection, revision=self.base, status=1, count=1, expected=text, failure=text)
+            self.assertEqual(red_result(selection, result, self.base), result)
+            for bad in (dict(status=0), dict(count=0), dict(failure="other"), dict(expected=" ", failure=" ")):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "expected failure"):
+                    red_result(selection, dict(result, **bad), self.base)
+
+    def test_delivered_task_needs_no_private_selection(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        team, base, workflow = self.companion_base()
+        (team / "app").write_text("shipped")
+        kept = commit(team)
+        lost = git(team, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "Count").strip()
+        primary = dict(test="count", command="count", revision=lost, status=0, count=1)
+        scope = dict(workflow=workflow, code=base, implementation=lost)
+        entry = dict(test="count", command="count", also=[], scope=scope)
+        def read(project, tasks):
+            data = dict(roots=[str(project), str(team if project != self.root / "solo" else project)], tasks=tasks)
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                return v.required_checks(project, Path(data["roots"][1]))
+        with self.assertRaisesRegex(ValueError, "scope"):
+            read(self.repo, {"001 T1": entry})
+        git(self.repo, "commit", "-q", "--allow-empty", "-m",
+            f"Finish\n\nGreen 001 T1: Test: count | Implementation: {lost} | Result: pass")
+        current = dict(test="count", command="count", also=[], scope=dict(scope, implementation=kept))
+        self.assertEqual(read(self.repo, {"001 T1": entry, "001 T2": current}), {"001 T2": current})
+
+        solo = self.root / "solo"
+        init(solo)
+        tasks = solo / "specs/001-example/tasks.md"
+        tasks.parent.mkdir(parents=True)
+        decision = dict(task="001 T1", revision=lost, accepted=True, reason="shared")
+        run = dict(test="count", command="count", revision=lost, status=0, count=1)
+        entry = dict(test="count", command="count", primary=primary, recovery=dict(
+            before=dict(run, status=1, failure="missing"), after=run, expected="missing", decision=decision))
+        for state in ("no", "yes"):
+            tasks.write_text(f"## T1: Count\n- Done: {state}\n")
+            commit(solo)
+            if state == "no":
+                with self.assertRaisesRegex(ValueError, "recovery"):
+                    read(solo, {"001 T1": entry})
+        self.assertEqual(read(solo, {"001 T1": entry}), {})
+
+    def test_cutoff_matches_the_approved_upgrade(self):
+        import os
+        import pr_candidate as v
+        from unittest.mock import patch
+        marker = self.repo / ".anchor/starter.json"
+        marker.parent.mkdir()
+        marker.write_text(json.dumps(dict(source="starter", commit=self.base)))
+        base = commit(self.repo)
+        git(self.repo, "checkout", "-qb", "side")
+        marker.write_text(json.dumps(dict(source="starter", commit=base)))
+        upgrade = commit(self.repo)
+        preview = dict(source="starter", baseline=self.base, target=base, start=base,
+                       tree=git(self.repo, "rev-parse", "HEAD^{tree}"))
+        git(self.repo, "checkout", "-q", "-")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "Merge", "side")
+        with patch.dict(os.environ, ANCHOR_UPGRADE_PREVIEW=json.dumps(preview)):
+            with self.assertRaisesRegex(ValueError, "upgrade"):
+                v.approved_upgrade(self.repo, self.repo, git(self.repo, "rev-parse", "HEAD"), base)
+            self.assertEqual(v.approved_upgrade(self.repo, self.repo, upgrade, base), upgrade)
+
+    def test_snapshot_names_the_trusted_base(self):
+        for layout, team in self.base_layouts():
+            base, feature = self.advanced_base(team)
+            git(team, "update-ref", "refs/anchor/base", feature)  # A candidate ref with the same name.
+            with self.subTest(layout=layout), self.session_base(base):
+                proc = self.invoke("snapshot", str(self.root / ("trial-" + layout)))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                copies = json.loads(proc.stdout)
+                refs = git(copies["code"], "for-each-ref", "--format=%(refname) %(objectname)",
+                           "refs/anchor", "refs/remotes")
+                self.assertEqual(refs, "refs/anchor/base " + base)
+                self.assertEqual(git(copies["code"], "remote"), "")
+                self.assertNotIn(str(self.root), git(copies["code"], "config", "--local", "--list"))
+                if layout == "companion":
+                    self.assertEqual(git(copies["project"], "for-each-ref", "refs/anchor"), "")
+
+    def test_snapshot_base_when_the_default_branch_advanced(self):
+        for layout, team in self.base_layouts():
+            base, feature = self.advanced_base(team)
+            expected = {feature}
+            for state in ("advanced", "merged"):
+                if state == "merged":
+                    git(team, "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", "merge", base)
+                    expected.add(git(team, "rev-parse", "HEAD"))
+                with self.subTest(layout=layout, state=state), self.session_base(base):
+                    proc = self.invoke("snapshot", str(self.root / f"trial-{layout}-{state}"))
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    code = json.loads(proc.stdout)["code"]
+                    self.assertEqual(git(code, "rev-parse", "--verify", "-q", "refs/anchor/base"), base)
+                    examined = git(code, "log", "--format=%H", "refs/anchor/base..HEAD").split()
+                    self.assertEqual(set(examined), expected)
+
+    def test_snapshot_refuses_a_missing_base_object(self):
+        worker = self.simulated_worker("pass")
+        log = self.root / "request"
+        for layout, team in self.base_layouts():
+            base, _ = self.advanced_base(team)
+            for value in ("1" * 40, "main"):
+                with self.subTest(layout=layout, base=value), self.session_base(value):
+                    proc = self.invoke("isolated-checks", "review", "--worker", worker)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("retry", proc.stderr)
+                    self.assertFalse(log.exists(), "a check ran without its base")
+            with self.subTest(layout=layout, base="available"), self.session_base(base):
+                proc = self.invoke("isolated-checks", "review", "--worker", worker)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(log.exists())
+                log.unlink()
 
     def test_dirty_log_excluded_from_snapshot(self):
         head = self.record()

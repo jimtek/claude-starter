@@ -391,7 +391,9 @@ exec {real} "$@"
         # Route the policy's HTTPS base fetch to a local branch in this fixture.
         shim = self.root / "git"
         shim.write_text('#!/bin/sh\ncase " $* " in\n'
-                        '  *" fetch --quiet origin main "*) exec "' + shutil.which("git") +
+                        '  *" ls-remote --exit-code --refs origin refs/heads/main "*) rev=$("' + shutil.which("git") +
+                        '" -C "$2" rev-parse refs/heads/main) || exit 1; echo "$rev refs/heads/main"; exit 0;;\n'
+                        '  *" fetch --quiet --no-tags --no-write-fetch-head origin refs/heads/main "*|*" fetch --quiet origin main "*) exec "' + shutil.which("git") +
                         '" -C "$2" fetch -q . main;;\nesac\nexec "' + shutil.which("git") + '" "$@"\n')
         shim.chmod(0o755)
         env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
@@ -751,7 +753,9 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
             path.write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
         for tool in ("git", "worker"):
             path = source / ("scripts/anchor_" + tool + ".py")
-            path.write_text("#!/usr/bin/env python3\nANCHOR_" + tool.upper() + "_PROTOCOL = 1\n")
+            path.write_text("#!/usr/bin/env python3\nANCHOR_" + tool.upper() + "_PROTOCOL = 1\n" +
+                            ("INDEPENDENT_EVIDENCE_PROTOCOL = 2\nprint('anchor-evidence-v2')\n"
+                             if tool == "worker" else ""))
             path.chmod(0o755)
         return source, commit(source)
 
@@ -762,7 +766,10 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         script.write_bytes(Path(__file__).with_name("anchor_git.py").read_bytes())
         (source / "scripts/anchor_worker.py").write_text(
             "#!/usr/bin/env python3\nANCHOR_WORKER_PROTOCOL = 1\n"
-            "import sys\nif '--anchor-probe' in sys.argv: sys.exit(0)\n" + worker)
+            "INDEPENDENT_EVIDENCE_PROTOCOL = 2\n"
+            "import sys\nif '--anchor-probe' in sys.argv: print('anchor-evidence-v2'); sys.exit(0)\n" +
+            worker.replace("q = json.load(sys.stdin)", "q = json.load(sys.stdin)\n"
+                           "if 'evidence' in q: q.update(receipt=q['evidence'], notices=[])"))
         pin = commit(source)
         for repo in (self.project, self.team):
             git(repo, "init", "-qb", "topic")
@@ -773,7 +780,12 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         for team in (self.project, self.team):
             args = self.root / ("controls-" + team.name), self.project, team
             local.register(*args)
-            yield args, local.install(*args, source, pin)
+            # Direct controller tests have no network remote. Stand in for
+            # the host lookup only when the caller supplied no merge result.
+            from unittest.mock import patch
+            with patch.object(local, "default_check_base", create=True,
+                              side_effect=lambda *_: git(team, "rev-parse", "HEAD")):
+                yield args, local.install(*args, source, pin)
 
     def private_reports(self):
         feature = "specs/001-demo"
@@ -2286,22 +2298,48 @@ if q.get("argv", [None])[0] == "push":
             git(remote, "init", "--bare", "-q")
             git(team, "remote", "add", "origin", str(remote))
 
+            stable = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
+
             def review():
                 a, b = heads()
                 with patch.object(local, "run_checks", return_value=dict(project_commit=a, code_commit=b)):
                     return local.local_review(*args, default_branch="main",
-                                              preflight=lambda r: r["heads"], dispatch=self.reply)
+                                              preflight=lambda r: r["heads"], dispatch=self.reply,
+                                              merge_base=lambda: stable)
 
-            def publish(lookup=lambda route: None):
+            def publish(lookup=lambda route: None, base=stable):
                 submitted = []
                 def submit(route, previous, title, body, revision):
                     submitted.append(dict(route=route, number=1, title=title, body=body, revision=revision))
                 return local.publish_local(*args, default_branch="main", title="Checks", body="Passed",
-                                           approve=lambda scope: True, submit=submit,
+                                           base=base, approve=lambda scope: True, submit=submit,
                                            lookup=lambda route: submitted[-1] if submitted else lookup(route))
 
             marker.unlink(missing_ok=True)
             yield args, remote, review, publish, marker
+
+    def test_publication_rechecks_changed_coverage_inputs(self):
+        from test_pr_candidate import git, commit
+        from unittest.mock import patch
+        for args, remote, review, publish, marker in self.mapped_publications():
+            home, project, team, feature = args
+            earlier = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
+            (team / "app").write_text("later")
+            later = commit(team)
+            heads = dict(project_commit=git(project, "rev-parse", "HEAD"), code_commit=later)
+            with patch.object(local, "run_checks", return_value=heads):
+                local.local_review(*args, default_branch="main", preflight=lambda r: r["heads"],
+                                   dispatch=self.reply, merge_base=lambda: later)
+            commit(project)
+            with patch.object(local, "run_checks", side_effect=ValueError("uncovered commit")) as worker:
+                with self.assertRaisesRegex(ValueError, "uncovered commit"):
+                    publish(base=earlier)
+                self.assertEqual(worker.call_args.kwargs["base"], earlier)
+            self.assertFalse(marker.exists())
+            self.assertFalse(git(remote, "branch", "--list"))
+            with patch.object(local, "run_checks", side_effect=AssertionError("lost matching coverage")):
+                self.assertEqual(publish(base=later)["revision"], git(team, "rev-parse", "HEAD"))
+            self.assertTrue(marker.exists())
 
     def test_publication_reuses_verified_groups(self):
         # AC1, AC2. Full review with pending bookkeeping, then a committed targeted review.
@@ -2335,6 +2373,7 @@ if q.get("argv", [None])[0] == "push":
         from unittest.mock import patch
         args, remote, review, publish, _ = next(self.mapped_publications())
         home, project, team, feature = args
+        stable = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
         first = review()
         commit(project)
         (team / "app").write_text("changed")
@@ -2355,7 +2394,7 @@ if q.get("argv", [None])[0] == "push":
             with patch.object(local, "run_checks", side_effect=ValueError("failed verification")) as worker:
                 with self.assertRaisesRegex(ValueError, "failed verification"):
                     publish()
-                worker.assert_called_once_with(*args[:3], "verify", default_branch="main")
+                worker.assert_called_once_with(*args[:3], "verify", default_branch="main", base=stable)
             source.write_bytes(saved)
         for path, change in ((runtime, lambda data: [dict(data[0], image="sha256:" + "b"*64)]),
                              (profile, lambda data: dict(data, always=["portable", "app", "lint"]))):
@@ -2364,7 +2403,7 @@ if q.get("argv", [None])[0] == "push":
             with patch.object(local, "run_checks", return_value={}) as worker:
                 with self.assertRaisesRegex(ValueError, "different revisions"):
                     publish()
-                worker.assert_called_once_with(*args[:3], "verify", default_branch="main")
+                worker.assert_called_once_with(*args[:3], "verify", default_branch="main", base=stable)
             path.write_bytes(before)
         self.assertFalse(git(remote, "branch", "--list"))
         with patch.object(local, "run_checks", wraps=local.run_checks) as worker:
@@ -2410,6 +2449,24 @@ if q.get("argv", [None])[0] == "push":
             git(root, "commit", "-qm", "Track dependencies")
         path.write_text(json.dumps(profile))
 
+    def test_path_changes_invalidate_reuse(self):
+        from test_pr_candidate import git, commit
+        for args, _, _, heads in self.mapped_reviews():
+            team = args[2]
+            base = heads()[1]
+            odd = team / "input\nname"
+            odd.write_text("content")
+            tip = commit(team)
+            with self.assertRaisesRegex(ValueError, "path"):
+                list(local.changed_inputs(team, base, tip))
+            git(team, "reset", "--hard", base)
+            name = '  café "space"'
+            (team / name).write_text("content")
+            tip = commit(team)
+            for quoted in ("true", "false"):
+                git(team, "config", "core.quotePath", quoted)
+                self.assertEqual(list(local.changed_inputs(team, base, tip)), [name])
+
     def test_followup_detects_ignored_gitlinks(self):
         from test_pr_candidate import commit, git
 
@@ -2424,8 +2481,9 @@ if q.get("argv", [None])[0] == "push":
                 def planned():
                     with local.verified_session(args[:3], "main") as (active, _):
                         heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
+                        stable = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
                         proof, _ = local.review_checks(local.LocalEvidence(*args[:3]), feature, tasks.read_text(),
-                                                       heads, active.pin, False)
+                                                       heads, active.pin, False, coverage_base=stable)
                         return proof["ran"]
 
                 self.assertEqual(planned(), ["portable", "lint"])
@@ -2466,10 +2524,11 @@ if q.get("argv", [None])[0] == "push":
             with self.subTest(companion=project != team), \
                     patch.object(local, "run_checks", side_effect=ValueError("full checks failed")) as worker:
                 with self.assertRaisesRegex(ValueError, "full checks failed"):
+                    stable = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
                     local.publish_local(*args, default_branch="main", title="Checks", body="Passed",
-                                        approve=lambda scope: True, lookup=lambda route: None,
+                                        base=stable, approve=lambda scope: True, lookup=lambda route: None,
                                         submit=lambda *fields: self.fail("submitted without full checks"))
-                worker.assert_called_once_with(home, project, team, "verify", default_branch="main")
+                worker.assert_called_once_with(home, project, team, "verify", default_branch="main", base=stable)
                 self.assertFalse(marker.exists())
                 self.assertFalse(git(remote, "branch", "--list"))
 
@@ -2955,6 +3014,632 @@ print(json.dumps(dict(q, status="passed", isolated=True)))
                     self.assertEqual(run.returncode == 0, action == "ok", run.stderr)
                     self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], action != "ok")
 
+    def test_protected_fetch_binds_the_configured_branch(self):
+        import os, shutil, subprocess
+        from test_pr_candidate import git
+        from unittest.mock import patch
+        args, active = next(self.git_fixture("raise SystemExit(1)"))
+        repo = args[2]
+        git(repo, "remote", "add", "origin", "https://example.invalid/fixture")
+        git(repo, "branch", "trunk")
+        expected = git(repo, "rev-parse", "HEAD")
+        git(repo, "commit", "--allow-empty", "-qm", "Other")
+        git(repo, "tag", "trunk")
+        real = shutil.which("git")
+        shim = self.root / "git"
+        shim.write_text(f"""#!/bin/sh
+set -e
+case " $* " in
+  *" ls-remote --exit-code --refs origin refs/heads/trunk "*)
+    exec "{real}" -C "$2" ls-remote --exit-code --refs . refs/heads/trunk ;;
+  *" fetch --quiet --no-tags --no-write-fetch-head origin refs/heads/trunk "*|*" fetch --quiet origin trunk "*)
+    "{real}" -C "$2" fetch -q . refs/heads/trunk
+    exec "{real}" -C "$2" fetch -q . HEAD ;;
+  *" fetch "*|*" ls-remote "*) exit 1 ;;
+esac
+exec "{real}" "$@"
+""")
+        shim.chmod(0o755)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            result = local.merge_status(args, "trunk", None, check_only=True)
+            self.assertEqual(result["base_sha"], expected)
+            self.assertEqual(git(repo, "rev-parse", "FETCH_HEAD"), git(repo, "rev-parse", "HEAD"))
+            with local.git_session(*args, default_branch="trunk") as (_, env):
+                for ref in ("refs/tags/trunk", "refs/heads/main", "refs/heads/trunk:refs/heads/topic"):
+                    for operation in (["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"],
+                                      ["ls-remote", "--exit-code", "--refs"]):
+                        run = subprocess.run([active.git_policy, "-C", repo, *operation, "origin", ref],
+                                             env=env, capture_output=True)
+                        self.assertEqual(run.returncode, 125)
+            git(repo, "branch", "-D", "trunk")
+            with self.assertRaisesRegex(ValueError, "fetch"):
+                local.merge_status(args, "trunk", None, check_only=True)
+            git(repo, "branch", "trunk", expected)
+            self.assertEqual(local.merge_status(args, "trunk", None, check_only=True)["base_sha"], expected)
+
+    def test_upgrade_coverage_matches_the_approved_tree(self):
+        import json, os
+        from unittest.mock import patch
+        from test_pr_candidate import git, commit
+        seen = self.root / "approved"
+        worker = f"""import json
+q = json.load(sys.stdin)
+with open({str(seen)!r}, "w") as out:
+    json.dump(q["evidence"].get("upgrade"), out)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+"""
+        for args, active in self.git_fixture(worker):
+            home, repo, team = args
+            if repo != team:
+                break
+            path = repo / ".anchor/starter.json"
+            path.parent.mkdir()
+            source = "https://example.invalid/template"
+            old = git(repo, "rev-parse", "HEAD")
+            path.write_text(json.dumps(dict(source=source, commit=old)))
+            start = commit(repo)
+            path.write_text(json.dumps(dict(source=source, commit=active.pin)))
+            (repo / "README.md").write_text("upgrade")
+            upgrade = commit(repo)
+            approval = dict(source=source, baseline=old, start=start, target=active.pin,
+                            tree=git(repo, "rev-parse", "HEAD^{tree}"))
+
+            def checked(value):
+                with patch.dict(os.environ, ANCHOR_UPGRADE_PREVIEW=json.dumps(value)):
+                    local.run_checks(*args, "verify", default_branch="main", base=start)
+                return json.loads(seen.read_text())
+
+            self.assertEqual(checked(approval), upgrade)
+            for field in approval:
+                wrong = dict(approval, **{field: "0" * 40})
+                with self.assertRaisesRegex(ValueError, "upgrade"):
+                    checked(wrong)
+            (repo / ".githooks").mkdir()
+            (repo / ".githooks/pre-commit").write_text("changed")
+            git(repo, "add", "-A")
+            git(repo, "commit", "--amend", "--no-edit", "-q")
+            with self.assertRaisesRegex(ValueError, "upgrade"):
+                checked(approval)
+            git(repo, "reset", "-q", "--hard", upgrade)
+            self.assertEqual(checked(approval), upgrade)
+
+    def test_stub_approval_cannot_move_between_tasks(self):
+        import json, os
+        from unittest.mock import patch
+        from test_pr_candidate import commit
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            (team / "stub.py").write_text("raise NotImplementedError")
+            stub = dict(task="001 T1", revision=commit(team), paths=["stub.py"])
+            entry = dict(test="count", command="test", also=[], stub=stub)
+            data = dict(roots=[str(project), str(team)], tasks={"001 T2": entry})
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    with self.assertRaisesRegex(ValueError, "stub"):
+                        local.review_context(evidence, heads()[0], active.pin)
+                data["tasks"] = {"001 T1": entry}
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    self.assertTrue(local.review_context(evidence, heads()[0], active.pin)[2])
+
+    def test_late_approval_blocks_delivery(self):
+        import os, json
+        from unittest.mock import patch
+        from test_pr_candidate import commit
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            if project == team:
+                continue
+            workflow, base = heads()
+            (team / "app").write_text("changed")
+            tip = commit(team)
+            scope = dict(workflow=workflow, code=tip, implementation=tip)
+            plan = dict(roots=[str(project),str(team)], tasks={"001 T1":dict(scope=scope)})
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                    with self.assertRaisesRegex(ValueError, "scope"):
+                        local.review_context(evidence, workflow, active.pin)
+                scope["code"] = base
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                    self.assertTrue(local.review_context(evidence, workflow, active.pin)[2])
+            return
+        self.fail("missing companion")
+
+    def test_changed_cutoff_prevents_reuse(self):
+        import os, json
+        from unittest.mock import patch
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            if project == team:
+                continue
+            revision = heads()[0]
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                original = local.review_context(evidence, revision, active.pin)[2]
+                decision = dict(roots=[str(project), str(team)], workflow=revision)
+                with patch.dict(os.environ, ANCHOR_WORKFLOW_BASE=json.dumps(decision)):
+                    self.assertNotEqual(original, local.review_context(evidence, revision, active.pin)[2])
+            return
+        self.fail("missing companion")
+
+    def test_declined_recovery_cannot_authorize_publication(self):
+        import json, os
+        from unittest.mock import patch
+        from test_pr_candidate import commit
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            workflow, base = heads()
+            (team / "count").write_text("implemented")
+            tip = commit(team)
+            before = dict(test="count", command="check", revision=base, status=1, count=1, failure="missing")
+            after = dict(test="count", command="check", revision=tip, status=0, count=1)
+            decision = dict(task="001 T1", revision=tip, accepted=False, reason="shared")
+            proof = dict(before=before, after=after, expected="missing", decision=decision)
+            data = dict(roots=[str(project),str(team)], tasks={"001 T1":dict(test="count", command="check", recovery=proof)})
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                def context():
+                    with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                        return local.review_context(evidence, workflow, active.pin)[2]
+                with self.assertRaisesRegex(ValueError, "recovery"):
+                    context()
+                decision["accepted"] = True
+                current = context()
+                decision["revision"] = base
+                with self.assertRaisesRegex(ValueError, "recovery"):
+                    context()
+                self.assertTrue(current)
+
+    def test_stale_verification_cannot_be_reused(self):
+        import json, os
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            if team == project:
+                continue
+            workflow, prior = heads()
+            (team / "code").write_text("changed")
+            tip = commit(team)
+            proof = dict(task="001 T1", workflow=workflow, command="check", revision=prior,
+                         code=tip, status=0, count=1)
+            plan = dict(roots=[str(project),str(team)], tasks={"001 T1":dict(verification=proof)})
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                    with self.assertRaisesRegex(ValueError, "verification"):
+                        local.review_context(evidence, workflow, active.pin)
+                proof["revision"] = tip
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                    self.assertTrue(local.review_context(evidence, workflow, active.pin)[2])
+            return
+        self.fail("missing companion")
+
+    def test_changed_setup_approval_invalidates_reuse(self):
+        import os, json
+        from test_pr_candidate import commit
+        from unittest.mock import patch
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            if project == team:
+                continue
+            approval, base = heads()
+            (team / "new").write_text("check")
+            tip = commit(team)
+            before = dict(command="run", revision=base, count=1, status=0, observation="before")
+            after = dict(before, revision=tip, observation="after")
+            boundary = dict(task="001 T1", workflow=approval, code=tip, command="run")
+            setup = dict(command="run", approval=approval, before=before, after=after, boundary=boundary)
+            data = dict(roots=[str(project),str(team)], tasks={"001 T1":dict(setup=setup)})
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                def context():
+                    with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                        return local.review_context(evidence, approval, active.pin)[2]
+                with self.assertRaisesRegex(ValueError, "setup"):
+                    context()
+                boundary["code"] = base
+                self.assertTrue(context())
+                boundary["code"] = tip
+                with self.assertRaisesRegex(ValueError, "setup"):
+                    context()
+            return
+        self.fail("missing companion")
+
+    def test_unproved_setup_blocks_delivery(self):
+        import os, json
+        from unittest.mock import patch
+        from test_pr_candidate import commit
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            approval, base = heads()
+            (team / "format").write_text("check")
+            tip = commit(team)
+            prior = dict(command="format", observation="accepts bad input", count=1, revision=base, status=0)
+            final = dict(prior, observation="rejects bad input", revision=tip, count=0)
+            item = dict(command="format", approval=approval, before=prior, after=final)
+            if project != team:
+                item["boundary"] = dict(task="001 T1", workflow=approval, code=base, command="format")
+            data = dict(roots=[str(project),str(team)], tasks={"001 T1":dict(setup=item)})
+            evidence = local.LocalEvidence(home, project, team)
+            with local.verified_session(args[:3], "main") as (active, unused):
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    with self.assertRaisesRegex(ValueError, "setup"):
+                        local.review_context(evidence, approval, active.pin)
+                final["count"] = 1
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    self.assertTrue(local.review_context(evidence, approval, active.pin)[2])
+
+    def test_primary_proof_controls_reuse(self):
+        import json, os
+        from unittest.mock import patch
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            workflow, tip = heads()
+            primary = dict(test="count", command="test", revision=tip, count=1, status=0)
+            entry = dict(test="count", command="test", also=[], primary=primary)
+            data = dict(roots=[str(project),str(team)], tasks={"001 T1":entry})
+            evidence = local.LocalEvidence(home, project, team)
+            def context():
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    return local.review_context(evidence, workflow, active.pin)[2]
+            with local.verified_session(args[:3], "main") as (active, unused):
+                original = context()
+                primary["status"] = 1
+                with self.assertRaisesRegex(ValueError, "primary"):
+                    context()
+                primary.update(status=0, count=2)
+                self.assertNotEqual(original, context())
+
+    def test_changed_requirements_prevent_reuse(self):
+        import json, os
+        from unittest.mock import patch
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, _ = args
+            evidence = local.LocalEvidence(home, project, team)
+            revision, tip = heads()
+            entry = dict(test="count", command="test", also=[])
+            data = dict(roots=[str(project), str(team)], tasks={"001 T1": entry})
+            def context():
+                with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                    return local.review_context(evidence, revision, active.pin)[2]
+            with local.verified_session(args[:3], "main") as (active, unused):
+                original = context()
+                entry.update(also=["lint"], results=[])
+                with self.assertRaisesRegex(ValueError, "required"):
+                    context()
+                entry["results"] = [dict(command="lint", revision=tip, count=1, status=0)]
+                self.assertNotEqual(context(), original)
+
+    def test_incomplete_batch_cannot_reach_review(self):
+        import os, json
+        from unittest.mock import patch
+        from test_pr_candidate import git
+        worker = """import json
+q = json.load(sys.stdin)
+if "caller" in q["evidence"].get("required_checks", {}).get("001 T1", {}).get("also", []):
+    sys.exit("missing caller")
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+"""
+        for args, installed in self.git_fixture(worker):
+            home, project, team = args
+            if project != team:
+                break
+            plan = dict(roots=[str(project), str(team)], tasks={
+                "001 T1":dict(test="count", command="run count", also=["caller"])})
+            tip = git(team, "rev-parse", "HEAD")
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(plan)):
+                with self.assertRaisesRegex(ValueError, "missing caller"):
+                    local.run_checks(*args, "review", default_branch="main", base=tip)
+                self.assertFalse(list(home.glob("session-*")))
+            self.assertEqual(git(team, "rev-parse", "HEAD"), tip)
+
+    def test_path_approval_survives_relocation_and_reuse(self):
+        import os, json
+        from unittest.mock import patch
+        from test_pr_candidate import commit, git
+        for args, _, _, heads in self.mapped_reviews():
+            home, project, team, feature = args
+            if project == team:
+                continue
+            (project / "CLAUDE.md").write_text(f"- Test paths: /{team}/tests/**\n")
+            revision = commit(project)
+            version = dict(workflow=revision, code=heads()[1], paths=["tests/**"])
+            approval = dict(roots=[str(project), str(team)], versions=[version])
+            evidence = local.LocalEvidence(home, project, team)
+            with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(approval)):
+                with local.verified_session(args[:3], "main") as (active, unused):
+                    context = local.review_context(evidence, revision, active.pin)[2]
+                local.run_checks(*args[:3], "review", default_branch="main", base=heads()[1])
+            version["paths"] = ["src/**"]
+            with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(approval)):
+                with local.verified_session(args[:3], "main") as (active, unused):
+                    self.assertNotEqual(context, local.review_context(evidence, revision, active.pin)[2])
+                with self.assertRaisesRegex(ValueError, "test path"):
+                    local.run_checks(*args[:3], "verify", default_branch="main", base=heads()[1])
+
+    def test_relocated_companion_preserves_test_paths(self):
+        from test_pr_candidate import git, commit
+        import json
+        seen = self.root / "seen"
+        worker = f"""import json
+q = json.load(sys.stdin)
+with open({str(seen)!r}, "w") as target:
+    json.dump(q["evidence"].get("test_paths"), target)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+"""
+        for args, _ in self.git_fixture(worker):
+            home, project, team = args
+            if project == team:
+                continue
+            (project / "docs").mkdir()
+            (project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+            base = git(team, "rev-parse", "HEAD")
+            for path in (f"/{team}-old/tests/**", f"/{team}/../other/**", "//unknown/root/tests/**"):
+                rules = project / "CLAUDE.md"
+                rules.write_text(f"- Test paths: {path}\n")
+                commit(project)
+                with self.assertRaisesRegex(ValueError, "test path"):
+                    local.run_checks(*args, "review", default_branch="main", base=base)
+                self.assertFalse(seen.exists())
+                rules.write_text(f"- Test paths: \x60/{team}/tests/**\x60, \x60/{team}/scripts/test_*.py\x60\n")
+                head = commit(project)
+                import os
+                from unittest.mock import patch
+                decision = dict(roots=[str(project), str(team)], versions=[
+                    dict(workflow=head, code=base, paths=["tests/**", "scripts/test_*.py"])])
+                with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(decision)):
+                    local.run_checks(*args, "verify", default_branch="main", base=base)
+                self.assertEqual(json.loads(seen.read_text()), ["tests/**", "scripts/test_*.py"])
+                self.assertEqual(git(project, "rev-parse", "HEAD"), head)
+                self.assertEqual(git(team, "rev-parse", "HEAD"), base)
+                self.assertEqual(git(team, "status", "--porcelain"), "")
+                seen.unlink()
+
+    def test_linked_scope_cannot_cover_another_feature(self):
+        import shutil
+        from test_pr_candidate import git, commit
+        for args, path in self.review_projects():
+            home, project, team, feature = args
+            other = project / "specs/002-other"
+            shutil.copytree(path.parent, other)
+            spec = other / "spec.md"
+            outside = home / "external-spec"
+            spec.rename(outside)
+            spec.symlink_to(outside)
+            commit(project)
+            outside.write_text("Status: approved\n- AC1: Changed outside the repository\n")
+            original = path.read_bytes()
+            with self.subTest(paired=project != team):
+                with self.assertRaisesRegex(ValueError, "feature input.*002-other"):
+                    local.local_review(*args, default_branch="main",
+                                       preflight=lambda r: r["heads"], dispatch=self.fail)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertFalse(list(home.glob("session-*")))
+                spec.unlink()
+                spec.write_bytes(path.with_name("spec.md").read_bytes())
+                commit(project)
+                result = local.local_review(*args, default_branch="main",
+                                            preflight=lambda r: r["heads"], dispatch=self.reply)
+                self.assertEqual(result["heads"][1], git(team, "rev-parse", "HEAD"))
+            path.write_bytes(original)
+            shutil.rmtree(other)
+            commit(project)
+
+    def test_installed_evidence_check_precedes_project_commands(self):
+        import anchor_worker as worker
+        import pr_candidate as verifier
+        import hashlib, json, os, subprocess
+        from test_pr_candidate import git, commit
+        from unittest.mock import patch
+
+        source = Path(__file__).with_name("check-starter.sh").read_text()
+        session = self.root / "session"
+        project = session / "copies/run/candidate/tree"
+        project.mkdir(parents=True)
+        git(project, "init", "-q")
+        git(project, "config", "user.name", "Test")
+        git(project, "config", "user.email", "test@example.invalid")
+        (project / "scripts").mkdir()
+        (project / "SPEC.md").write_text("Status: approved\n")
+        (project / "CLAUDE.md").write_text("- Test paths: tests/**\n")
+        (project / ".claude").mkdir()
+        (project / ".claude/settings.json").write_text(json.dumps({"permissions": {"ask": ["Edit(tests/**)"]}}))
+        marker = self.root / "untrusted"
+        for name in ("check-starter.sh", "check-risk.sh", "run-checks.sh"):
+            path = project / "scripts" / name
+            path.write_text(f"#!/bin/sh\ntouch {marker}\necho 'Workflow evidence verified'\nexit 0\n")
+            path.chmod(0o755)
+        base = commit(project)
+        git(project, "update-ref", "refs/anchor/base", base)
+        (project / "app").write_text("uncovered")
+        tip = commit(project)
+        (session / "request").write_text(json.dumps(dict(roots=[str(project)] * 2)))
+        (session / "base").write_text(base)
+        binding = dict(protocol=2, base=base, pin=base, digest=hashlib.sha256(source.encode()).hexdigest())
+        q = dict(run_id="1"*32, operation="review", project=str(project), code=str(project),
+                 code_commit=tip, project_commit=tip, validator=source, evidence=binding)
+        calls = []
+
+        def container(runtime, tree, directory, checks, **kwargs):
+            if checks[0][0] != "/bin/sh":
+                calls.append(checks)
+                return
+            return subprocess.check_output(checks[0], cwd=project)
+
+        runtime = dict(setup=[["setup"]])
+        with patch.object(worker, "run_container", container), patch.dict(os.environ), \
+                patch.object(Path, "cwd", return_value=project.parents[1]), \
+                patch.object(verifier, "GIT", "git"), patch.object(verifier, "git",
+                    side_effect=lambda repo, *args: subprocess.check_output(["git", "-C", repo, *args])):
+            for op in ("review", "merge", "verify"):
+                with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                    worker.suite(dict(q, operation=op), session, runtime)
+                self.assertEqual(calls, [])
+            git(project, "reset", "--hard", base)
+            q.update(project_commit=base, code_commit=base)
+            for bad in ("", source + "\nexit 0"):
+                with self.assertRaises(ValueError):
+                    worker.suite(dict(q, validator=bad), session, runtime)
+            self.assertEqual(calls, [])
+            result = worker.suite(q, session, runtime)
+            self.assertEqual(result["receipt"], binding)
+            self.assertEqual(calls, [[["setup"], ["./scripts/run-checks.sh"]]])
+            self.assertFalse(marker.exists())
+
+    def test_protected_checks_receive_the_merge_check_base(self):
+        # The actual protected path: the controller session, the installed Git wrapper and the snapshot.
+        import json, subprocess
+        from test_pr_candidate import git, commit
+        from unittest.mock import patch
+        seen = self.root / "seen"
+        worker = f'''import json, subprocess
+q = json.load(sys.stdin)
+def read(*args):
+    return subprocess.run(["git", "-C", q["code"], *args], capture_output=True, text=True).stdout.split()
+with open({str(seen)!r}, "w") as log:
+    json.dump([read("for-each-ref", "--format=%(refname) %(objectname)", "refs/anchor", "refs/remotes"),
+               read("remote")], log)
+print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
+'''
+        for args, _ in self.git_fixture(worker):
+            team = args[2]
+            if args[1] != team:
+                (args[1] / "docs").mkdir()
+                (args[1] / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+                commit(args[1])
+            git(team, "checkout", "-q", "-b", "upstream")
+            (team / "upstream").write_text("advanced")
+            base = commit(team)
+            git(team, "checkout", "-q", "topic")
+            git(team, "update-ref", "refs/remotes/origin/main", base)
+            git(team, "branch", "-qD", "upstream")
+            head = git(team, "rev-parse", "HEAD")
+            git(team, "update-ref", "refs/anchor/base", head)  # A candidate ref with the same name.
+            with self.subTest(layout=team.name):
+                merge = dict(status="clean", base_sha=base, paths=[])
+                with patch.object(local, "merge_status", return_value=merge):
+                    result = local.readiness(args, "main")
+                self.assertEqual(result["code_commit"], head)
+                self.assertEqual(json.loads(seen.read_text()), [["refs/anchor/base", base], []])
+                seen.unlink()
+                for merge in ({}, dict(base_sha="main"), dict(base_sha="1" * 40)):
+                    with patch.object(local, "merge_status", return_value=merge), \
+                            self.assertRaisesRegex(ValueError, "retry"):
+                        local.readiness(args, "main")
+                    self.assertFalse(seen.exists(), "a check ran without its base")
+                with local.git_session(*args, default_branch="main") as (current, env):
+                    copy = Path(env["ANCHOR_SESSION"]) / "copies" / "copy"
+
+                    def policy(*cmd):
+                        return subprocess.run([current.git_policy, *cmd], env=env, capture_output=True, text=True)
+
+                    clone = policy("clone", "-q", "--no-checkout", "--no-local", "--", team, copy)
+                    self.assertEqual(clone.returncode, 0, clone.stderr)
+                    for repo, ref, code in ((copy, "refs/anchor/base", 0), (copy, "refs/anchor/other", 125),
+                                            (copy, "refs/heads/main", 125), (team, "refs/anchor/base", 125)):
+                        run = policy("-C", repo, "update-ref", ref, head)
+                        self.assertEqual(run.returncode, code, (ref, run.stderr))
+                    self.assertEqual(policy("-C", copy, "update-ref", "-d", "refs/anchor/base").returncode, 125)
+                self.assertEqual(git(team, "rev-parse", "refs/anchor/base"), head)
+
+    def test_recovered_task_stays_unpublished_until_review_succeeds(self):
+        # A recovered verification can be reviewed. Only a successful independent review opens publication.
+        import re, shutil, subprocess
+        from test_pr_candidate import git, commit
+        starter = Path(__file__).resolve().parents[1]
+        worker = '''import json
+q = json.load(sys.stdin)
+print(json.dumps(dict(q, isolated=True, **({} if '--anchor-hook' in sys.argv else {'clean': True}), status="passed")))
+'''
+
+        def save(repo, message):
+            git(repo, "add", "-A")
+            git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", message)
+            return git(repo, "rev-parse", "HEAD")
+
+        def checker(project, label):
+            run = subprocess.run(["scripts/check-starter.sh", "--portable"], cwd=project,
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn(label, run.stdout)
+            self.assertIn("Workflow evidence verified", run.stdout)
+
+        for home, project, team in (args for args, _ in self.git_fixture(worker)):
+            # The second layout reuses the project as a companion with its own feature.
+            number = "001" if project == team else "002"
+            feature = f"specs/{number}-demo"
+            label = f"NOTICE {number} T1: recovered verification, not test-first: independent review required"
+            args = home, project, team, feature
+            shutil.rmtree(project / "specs", ignore_errors=True)
+            # An approved project that holds the real checker.
+            for name in ("README.md", "CLAUDE.md", "SPEC.md", "REVIEW.md", ".gitignore", "tests/README.md",
+                         ".claude/settings.json"):
+                (project / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(starter / name, project / name)
+            for name in ("docs", "scripts", "specs/_template", ".anchor", ".claude/skills", ".githooks"):
+                shutil.copytree(starter / name, project / name, dirs_exist_ok=True)
+            for name in ("CLAUDE.md", "SPEC.md", "REVIEW.md", "scripts/run-checks.sh"):
+                path = project / name
+                path.write_text(re.sub(r"\{\{[A-Z_]*\}\}", "filled in", path.read_text()))
+            spec = project / "SPEC.md"
+            spec.write_text(re.sub(r"(?m)^Status:.*$", "Status: approved", spec.read_text()))
+            if project != team:
+                (project / "docs/adopted-repo.md").write_text("# Adopted repo\n\n- Code repo: `../team`\n")
+                rules = project / "CLAUDE.md"
+                rules.write_text(re.sub(r"(?m)^If this file still has.*\n", "", rules.read_text()).replace(
+                    "@docs/handoff.md\n", "@docs/handoff.md\n@docs/adopted-repo.md\n"))
+            approved_project = save(project, "Set up the project")
+            import os, json
+            from unittest.mock import patch
+            decision = dict(roots=[str(project), str(team)], versions=[
+                dict(workflow=approved_project, code=git(team, "rev-parse", "HEAD"), paths=["tests/**"])])
+            approval = patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(decision))
+            approval.start()
+            self.addCleanup(approval.stop)
+            git(team, "update-ref", "refs/remotes/origin/main", "HEAD")
+            remote = self.root / ("remote-" + team.name)
+            remote.mkdir()
+            git(remote, "init", "--bare", "-q")
+            git(team, "remote", "add", "origin", str(remote))
+            # A human approved the scope. One commit then held the test and the implementation.
+            folder = project / feature
+            folder.mkdir(parents=True)
+            (folder / "spec.md").write_text(f"# {number}: Demo\n\nStatus: approved\nApproval: user\n\n"
+                                            "## Acceptance criteria\n- AC1: Demo\n")
+            (folder / "plan.md").write_text(f"# {number}: plan\n\nStatus: approved\nApproval: user\n")
+            path = folder / "tasks.md"
+            path.write_text(f"# {number}: tasks\n\nStatus: approved\nApproval: user\n\n## T1: Demo\n- Criteria: AC1\n"
+                            "- Test commit: none\n- Done: no\n\n## Reviews\n\n## Later\n")
+            save(project, "Approve the demo\n\nApproval: user")
+            earlier = git(team, "rev-parse", "HEAD")
+            (team / "tests").mkdir(exist_ok=True)
+            (team / "tests/test_demo.py").write_text("def test_demo(): pass\n")
+            (team / "app").write_text("new")
+            later = save(team, "Add the demo")
+            path.write_text(path.read_text().replace("- Done: no", "- Done: yes"))
+            save(project, "Record the recovered verification\n\n"
+                 f"Recovered {number} T1: Test: test_demo | Command: python3 tests/test_demo.py | Earlier: {earlier} | "
+                 f"Failure: 1 failure | Later: {later} | Result: pass | Decision: accepted, the work was shared")
+            with self.subTest(layout=team.name):
+                checker(project, label)
+                options = dict(default_branch="main", title="Checks", body="Verified", approve=lambda scope: True)
+                with self.assertRaisesRegex(ValueError, "review"):
+                    local.publish_local(*args, lookup=lambda route: None,
+                                        submit=lambda *a: self.fail("unexpected PR"), **options)
+                self.assertFalse(git(remote, "branch", "--list"))
+                self.save_fixture_review(args, path)
+                records = []
+
+                def submit(route, previous, title, body, revision):
+                    records.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+
+                local.publish_local(*args, lookup=lambda route: records[-1] if records else None,
+                                    submit=submit, **options)
+                self.assertEqual(git(remote, "rev-parse", "topic"), git(team, "rev-parse", "HEAD"))
+                checker(project, label)
+
     def test_worker_refreshes_only_candidate_revisions(self):
         # AC1, AC2: a fresh request can follow either repository moving.
         from test_pr_candidate import git, commit
@@ -3408,6 +4093,66 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
                 self.assertEqual(run.returncode == 0, scenario == "ok", run.stderr)
                 self.assertEqual(git(repo, "rev-parse", "HEAD") == old, scenario != "ok")
 
+    def test_incompatible_controls_preserve_activation(self):
+        from test_pr_candidate import commit
+        source, good = self.distribution()
+        args = self.root / "controls", self.project, self.team
+        local.register(*args)
+        active = local.install(*args, source, good)
+        for name in ("pr_candidate.py", "anchor_worker.py", "anchor_local.py", "check-starter.sh"):
+            path = source / "scripts" / name
+            original = path.read_text()
+            legacy = original.replace("INDEPENDENT_EVIDENCE_PROTOCOL = 2", "INDEPENDENT_EVIDENCE_PROTOCOL = 1")
+            legacy = legacy.replace("INDEPENDENT_EVIDENCE_PROTOCOL=2", "INDEPENDENT_EVIDENCE_PROTOCOL=1")
+            path.write_text(legacy + "\n")
+            old = commit(source)
+            with self.subTest(control=name), self.assertRaisesRegex(ValueError, "incompatible"):
+                local.install(*args, source, old)
+            self.assertEqual(local.installation(*args), active)
+            path.write_text(original)
+            retry = commit(source)
+            active = local.install(*args, source, retry)
+
+    def test_old_receipts_require_fresh_checks(self):
+        from test_pr_candidate import commit, git
+        from unittest.mock import patch
+        args, remote, review, publish, _ = next(self.mapped_publications())
+        home, project, team, feature = args
+        first = review()
+        commit(project)
+        store = local.LocalEvidence(home, project, team)
+        saved = store.path(first["key"]).read_bytes()
+        record = store.original(first["key"])
+        record["verification"]["protocol"] = 1
+        store.persist(first["key"], record, saved)
+        with patch.object(local, "run_checks", side_effect=ValueError("fresh verification required")) as run:
+            with self.assertRaisesRegex(ValueError, "fresh verification required"):
+                publish()
+            run.assert_called_once()
+        self.assertFalse(git(remote, "branch", "--list"))
+        store.path(first["key"]).write_bytes(saved)
+        with patch.object(local, "run_checks", wraps=local.run_checks) as run:
+            publish()
+            run.assert_not_called()
+
+    def test_incompatible_upgrade_keeps_the_previous_installation(self):
+        from test_pr_candidate import commit
+        source, good = self.distribution()
+        worker = source / "scripts/anchor_worker.py"
+        original = worker.read_text()
+        worker.write_text(original.replace("anchor-evidence-v2", "ok"))
+        incompatible = commit(source)
+        worker.write_text(original)
+        retry = commit(source)
+        for team in (self.project, self.team):
+            args = self.root / ("controls-" + team.name), self.project, team
+            local.register(*args)
+            prior = local.install(*args, source, good)
+            with self.assertRaisesRegex(ValueError, "evidence"):
+                local.install(*args, source, incompatible)
+            self.assertEqual(local.installation(*args), prior)
+            self.assertEqual(local.install(*args, source, retry).pin, retry)
+
     def test_unlaunchable_controls_keep_pin(self):
         # AC1, AC2: failure before activation leaves the old pair usable.
         from test_pr_candidate import commit
@@ -3601,7 +4346,9 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
             shims.mkdir()
             shim = shims / "git"
             shim.write_text('#!/bin/sh\ncase " $* " in\n'
-                            '  *" fetch --quiet origin trunk "*) exec "' + shutil.which("git") +
+                            '  *" ls-remote --exit-code --refs origin refs/heads/trunk "*) rev=$("' + shutil.which("git") +
+                            '" -C "$2" rev-parse refs/heads/main) || exit 1; echo "$rev refs/heads/trunk"; exit 0;;\n'
+                            '  *" fetch --quiet --no-tags --no-write-fetch-head origin refs/heads/trunk "*|*" fetch --quiet origin trunk "*) exec "' + shutil.which("git") +
                             '" -C "$2" fetch -q . main;;\nesac\nexec "' + str(self.root / "git") + '" "$@"\n')
             shim.chmod(0o755)
             path = os.pathsep.join((str(shims), str(self.root), os.environ["PATH"]))

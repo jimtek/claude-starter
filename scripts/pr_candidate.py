@@ -32,6 +32,7 @@ def criterion_ids(text):
 
 
 GIT = "git"
+BASE_REF = "refs/anchor/base"
 SESSION = ContextVar("protected_git", default=None)
 
 
@@ -90,8 +91,22 @@ def snapshot_roots(registered, target):
     return [target.joinpath("tree", *repo.parts[depth:]) for repo in registered]
 
 
+def session_base():
+    """Only the trusted controller writes the merge check's base into its session."""
+    session = os.environ.get("ANCHOR_SESSION")
+    base = os.environ.get("ANCHOR_BASE_SHA")
+    if base is None:
+        if not session or not Path(session, "base").is_file():
+            return None
+        base = Path(session, "base").read_text().strip()
+    if not re.fullmatch(HASH, base):
+        raise ValueError("invalid base revision: repeat the merge check and retry")
+    return base
+
+
 def snapshot(project, team, target):
     target = target.resolve()
+    base = session_base()
     if any(within(target, repo) for repo in (project, team)):
         raise ValueError("choose a new snapshot directory outside the repositories")
     target.mkdir()  # Refuse to reuse or overwrite a snapshot.
@@ -100,9 +115,18 @@ def snapshot(project, team, target):
     for repo, dest in dict(zip(pair, snapshot_roots(pair, target))).items():
         dest.parent.mkdir(parents=True, exist_ok=True)
         revision = head(repo)
+        if repo == project:
+            check_feature_inputs(project, revision)
         subprocess.run([GIT, "clone", "-q", "--no-checkout", "--no-local", "--", repo, dest], check=True)
         git(dest, "fetch", "-q", "--no-tags", "origin", revision)
         git(dest, "checkout", "-q", "--detach", revision)
+        if base and repo == team:
+            # The coverage check reads this ref. A clone never copies a live ref of this name.
+            try:
+                git(dest, "fetch", "-q", "--no-tags", "origin", base)
+                git(dest, "update-ref", BASE_REF, base)
+            except subprocess.CalledProcessError:
+                raise ValueError(f"base revision {base} is not available: repeat the merge check and retry") from None
         git(dest, "remote", "remove", "origin")
         # A clone doesn't copy this setting, and check-starter.sh needs it.
         hooks = subprocess.run([GIT, "-C", repo, "config", "--local", "core.hooksPath"],
@@ -471,6 +495,12 @@ def check_delta(repo, reviewed, feature=None, additions=None, *, target=None):
         commit, *parents = line.split()
         if not parents:
             raise ValueError(f"{repo} {commit}: unrelated root. Request a fresh review")
+        # Evidence can change without a path delta, even on a side branch.
+        if feature:
+            message = git(repo, "show", "-s", "--format=%B", commit, "--")
+            if re.search(rb"(?m)^(?:Approval:|(?:Red|Green|Proof|Recovered) [0-9]+ T[0-9]+:|"
+                         rb"Record integrated task progress$)", message):
+                raise ValueError(f"{repo} {commit}: workflow evidence changed. Request a fresh review")
         for parent in parents:
             try:
                 check_changes(repo, parent, commit, feature, additions, reviewed)
@@ -481,11 +511,24 @@ def check_delta(repo, reviewed, feature=None, additions=None, *, target=None):
     check_changes(repo, reviewed, target, feature, additions)
 
 
+def current_work(text):
+    sections = re.findall(r"(?ms)^## Current work\n(.*?)(?=^## |\Z)", text)
+    if len(sections) > 1:
+        raise ValueError("ambiguous progress headings")
+    section = sections[0] if sections else ""
+    fields = re.findall(r"(?m)^- (Spec|Task|Next):", section)
+    if len(set(fields)) != len(fields):
+        raise ValueError("ambiguous progress fields")
+    return section
+
+
 def check_changes(repo, reviewed, target, feature, additions, base=None):
     paths = git(repo, "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
                 "--name-only", "-z", reviewed, target, "--").split(b"\0")
     for raw in filter(None, paths):
         path = os.fsdecode(raw)
+        if not path.isprintable():
+            raise ValueError("unsupported changed path since review")
         if not feature or path not in (feature + "/tasks.md", "CLAUDE.md"):
             raise ValueError("changed since review: " + path)
         blobs = []
@@ -495,15 +538,18 @@ def check_changes(repo, reviewed, target, feature, additions, base=None):
             blobs.append(git(repo, "show", rev + ":" + path).decode())
         old, new = blobs
         if path == "CLAUDE.md":
+            current_work(old)
+            current_work(new)
             # Only compare progress inside the existing Current work section.
             def mask(text, next_line=rf"- Next: /anchor (?:review|pr|retro)(?: {re.escape(feature)})?"):
                 before, header, rest = text.partition("\n## Current work\n")
                 if text.startswith("## Current work\n"):
                     before, header, rest = "", "## Current work\n", text[len("## Current work\n"):]
                 section, following, tail = rest.partition("\n## ")
-                section = re.sub(r"(?m)^- Task: (?:none|T[1-9]\d*)$", "- Task:", section)
-                # None is not text, so no line in CLAUDE.md can equal a hidden Next line.
-                lines = [None if re.fullmatch(next_line, line) else line for line in section.split("\n")]
+                # Distinct sentinels cannot collide with literal text.
+                lines = [None if re.fullmatch(next_line, line) else
+                         False if re.fullmatch(r"- Task: (?:none|T[1-9]\d*)", line) else line
+                         for line in section.split("\n")]
                 return before, header, lines, following, tail
             if mask(old) != mask(new):
                 # Equal once every Next line is hidden: the Next line alone caused the difference.
@@ -535,8 +581,50 @@ def clean(repo):
         raise ValueError("verification needs a clean snapshot")
 
 
+def check_feature_inputs(project, revision):
+    """Validate the whole workflow tree before reading any feature record."""
+    def reject(name):
+        raise ValueError(f"feature input: {name} must match a regular committed document. "
+                         "Restore the feature files and retry verification.")
+
+    entries = git(project, "ls-tree", "-r", "-z", revision, "--", "specs")
+    documents = {}
+    for entry in filter(None, entries.split(b"\0")):
+        metadata, raw = entry.split(b"\t", 1)
+        name = os.fsdecode(raw)
+        parts = name.split("/")
+        if len(parts) <= 2 and metadata.startswith(b"120000 "):
+            reject(name)
+        if len(parts) != 3 or parts[1] == "_template" or parts[2] not in ("spec.md", "plan.md", "tasks.md"):
+            continue
+        if not metadata.startswith(b"100644 blob "):
+            reject(name)
+        documents[name] = metadata.split()[2]
+
+    # Normal edits are checked by clean()/checked_heads(), including the
+    # one permitted pending review. Never let index flags mask a change.
+    staged = git(project, "ls-files", "-v", "--stage", "-z", "--", "specs")
+    for entry in filter(None, staged.split(b"\0")):
+        metadata, raw = entry.split(b"\t", 1)
+        name = os.fsdecode(raw)
+        if name not in documents:
+            continue
+        tag, mode, oid, stage = metadata.split()
+        if (mode, oid, stage) != (b"100644", documents[name], b"0"):
+            reject(name)
+        path = Path(project) / name
+        if any(part.is_symlink() for part in (path.parent.parent, path.parent, path)):
+            reject(name)
+        if tag != b"H" and (not path.is_file() or path.read_bytes() != git(project, "cat-file", "blob", oid.decode())):
+            reject(name)
+        del documents[name]
+    if documents:
+        reject(next(iter(documents)))
+
+
 def verify(project, team, feature, *, worker=None, evidence=None):
     revisions = {repo: head(repo) for repo in (project, team)}
+    check_feature_inputs(project, revisions[project])
     for repo in revisions:
         clean(repo)
     for name in ("spec", "plan", "tasks"):
@@ -566,6 +654,351 @@ def verify(project, team, feature, *, worker=None, evidence=None):
     print("Verified code commit " + revisions[team])
 
 
+def workflow_base(project, team, revision):
+    """Bind a private companion history decision to the registered pair."""
+    raw = os.environ.get("ANCHOR_WORKFLOW_BASE")
+    if not raw or project == team:
+        return None
+    try:
+        data = json.loads(raw)
+        expected = [os.environ.get("ANCHOR_REGISTERED_PROJECT", str(project)),
+                    os.environ.get("ANCHOR_REGISTERED_TEAM", str(team))]
+        base = data["workflow"]
+        if data["roots"] != expected or not re.fullmatch(HASH, base):
+            raise ValueError
+        if base.encode() not in git(project, "rev-list", "--first-parent", revision, "--").splitlines():
+            raise ValueError
+        # A shared Git ancestor can predate adoption of this team.
+        rules = "docs/adopted-repo.md"
+        if not git(project, "ls-tree", base, "--", rules).startswith(b"100644 blob "):
+            raise ValueError
+        paths = re.findall(r"(?m)^- Code repo: *\x60?([^\x60\r\n]+?)\x60? *$",
+                           git(project, "show", base + ":" + rules).decode())
+        if len(paths) != 1 or os.path.normpath(paths[0]) != os.path.relpath(team, project):
+            raise ValueError
+        return base
+    except (KeyError, ValueError, TypeError, subprocess.CalledProcessError):
+        raise ValueError("restore the approved companion workflow base for this registration") from None
+
+
+def approved_upgrade(project, team, revision, base):
+    """Only a trusted host can supply the original private upgrade preview."""
+    raw = os.environ.get("ANCHOR_UPGRADE_PREVIEW")
+    if project != team or not raw:
+        return None
+
+    def marker(commit):
+        path = ".anchor/starter.json"
+        if not git(project, "ls-tree", commit, "--", path).startswith(b"100644 blob "):
+            raise ValueError("missing upgrade baseline")
+        return json.loads(git(project, "show", commit + ":" + path))
+
+    try:
+        preview = json.loads(raw)
+        start = preview["start"]
+        if not all(re.fullmatch(HASH, preview[name]) for name in ("start", "tree", "target", "baseline")):
+            raise ValueError("invalid preview")
+        previous = marker(start)
+        source = preview["source"]
+        if (not isinstance(source, str) or not source or previous["source"] != source
+                or previous["commit"] != preview["baseline"] or preview["target"] == preview["baseline"]):
+            raise ValueError("baseline mismatch")
+        candidates = git(project, "rev-list", "--first-parent", "--parents", base + ".." + revision, "--").decode()
+        matches = []
+        for row in candidates.splitlines():
+            commit, *parents = row.split()
+            if parents == [start] and git(project, "rev-parse", commit + "^{tree}").decode().strip() == preview["tree"]:
+                target = marker(commit)
+                if target["source"] == source and target["commit"] == preview["target"]:
+                    matches.append(commit)
+        if len(matches) == 1:
+            return matches[0]
+    except (ValueError, TypeError, KeyError, subprocess.CalledProcessError):
+        pass
+    raise ValueError("cannot match the approved upgrade tree to this branch, refresh the preview and retry")
+
+
+def path_approvals(project, team):
+    """Receive existing setup decisions only from the independent host."""
+    raw = os.environ.get("ANCHOR_TEST_APPROVAL")
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+        roots = [os.environ.get("ANCHOR_REGISTERED_PROJECT", str(project)),
+                 os.environ.get("ANCHOR_REGISTERED_TEAM", str(team))]
+        versions = data["versions"]
+        if data["roots"] != roots or not isinstance(versions, list) or not versions:
+            raise ValueError
+        for entry in versions:
+            paths = entry["paths"]
+            if (not re.fullmatch(HASH, entry["workflow"]) or not re.fullmatch(HASH, entry["code"])
+                    or not isinstance(paths, list) or not paths or len(set(paths)) != len(paths)
+                    or any(not p.isprintable() or "\\" in p or "," in p or
+                           any(part in ("", ".", "..") for part in p.split("/")) for p in paths)):
+                raise ValueError
+        return [dict(workflow=v["workflow"], code=v["code"], paths=v["paths"]) for v in versions]
+    except (AttributeError, ValueError, KeyError, TypeError):
+        raise ValueError("restore the approved test paths for this registration") from None
+
+
+def red_result(selection, result, revision):
+    """Only the host can attest that the selected test failed as expected."""
+    if (not isinstance(result, dict) or not isinstance(revision, str) or not re.fullmatch(HASH, revision)
+            or result.get("revision") != revision or type(result.get("status")) is not int
+            or result["status"] != 1 or type(result.get("count")) is not int or result["count"] < 1
+            or any(not isinstance(result.get(k), str) or not result[k].strip()
+                   or not result[k].isprintable() for k in ("expected", "test", "command"))
+            or result["test"] != selection.get("test") or result["command"] != selection.get("command")
+            or result.get("failure") != result["expected"]):
+        raise ValueError("confirm the expected failure of the selected test before implementation")
+    return result
+
+
+def primary_result(selection, result, revision):
+    """Validate an independent observation, including a named test in a suite."""
+    if (not isinstance(result, dict) or not isinstance(revision, str) or not re.fullmatch(HASH, revision)
+            or result.get("revision") != revision or not result.get("test")
+            or result["test"] != selection.get("test") or not result.get("command")
+            or type(result.get("count")) is not int or result["count"] < 1
+            or type(result.get("status")) is not int or result["status"] != 0):
+        raise ValueError("repeat the primary test at the selected revision")
+    if (result["command"] != selection.get("command")
+            and selection.get("observed") != dict(test=result["test"], command=result["command"], revision=revision)):
+        raise ValueError("verify the primary test in the substitute suite")
+    return result
+
+
+def setup_result(project, team, key, setup):
+    """Both observations belong to the same approved demonstration."""
+    try:
+        approval, command = setup["approval"], setup["command"]
+        before, after = setup["before"], setup["after"]
+        if not isinstance(command, str) or not command.strip() or not re.fullmatch(HASH, approval):
+            raise ValueError
+        for item in (before, after):
+            if (item["command"] != command or not re.fullmatch(HASH, item["revision"])
+                    or type(item["count"]) is not int or item["count"] < 1
+                    or type(item["status"]) is not int or item["status"] != 0
+                    or not isinstance(item["observation"], str) or not item["observation"].strip()):
+                raise ValueError
+        if before["revision"] == after["revision"]:
+            raise ValueError
+        git(project, "merge-base", "--is-ancestor", approval, "HEAD")
+        if project == team:
+            baseline = approval
+        else:
+            decision = setup["boundary"]
+            baseline = decision["code"]
+            if (decision["task"] != key or decision["workflow"] != approval
+                    or decision["command"] != command or not re.fullmatch(HASH, baseline)):
+                raise ValueError
+        git(team, "merge-base", "--is-ancestor", baseline, before["revision"])
+        git(team, "merge-base", "--is-ancestor", before["revision"], after["revision"])
+    except (KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+        raise ValueError("restore the approved setup command and both successful demonstrations") from None
+    return setup
+
+
+def recovery_result(team, key, entry):
+    """Check the private decision and both observations before allowing reuse."""
+    try:
+        proof = entry["recovery"]
+        before, after, decision = proof["before"], proof["after"], proof["decision"]
+        for item, status in ((before, 1), (after, 0)):
+            if (not re.fullmatch(HASH, item["revision"]) or not item["test"].strip()
+                    or not item["command"].strip() or item["test"] != entry["test"]
+                    or item["command"] != entry["command"]
+                    or type(item["status"]) is not int or item["status"] != status
+                    or type(item["count"]) is not int or item["count"] < 1):
+                raise ValueError
+        if (not proof["expected"].strip() or before["failure"] != proof["expected"]
+                or before["revision"] == after["revision"] or decision["task"] != key
+                or decision["revision"] != after["revision"] or decision["accepted"] is not True
+                or not decision["reason"].strip() or not decision["reason"].isprintable()):
+            raise ValueError
+        git(team, "merge-base", "--is-ancestor", before["revision"], after["revision"])
+        git(team, "merge-base", "--is-ancestor", after["revision"], "HEAD")
+    except (KeyError, TypeError, AttributeError, ValueError, subprocess.CalledProcessError):
+        raise ValueError("restore the matching recovery runs and affirmative developer decision") from None
+
+
+def verification_result(project, team, key, result):
+    """Bind the successful run to the pair observed at task completion."""
+    try:
+        workflow, code = result["workflow"], result["code"]
+        if (result["task"] != key or not re.fullmatch(HASH, workflow)
+                or not re.fullmatch(HASH, code) or result["revision"] != code
+                or not result["command"].strip() or not result["command"].isprintable()
+                or type(result["count"]) is not int or result["count"] < 1
+                or type(result["status"]) is not int or result["status"] != 0):
+            raise ValueError
+        git(project, "merge-base", "--is-ancestor", workflow, "HEAD")
+        git(team, "merge-base", "--is-ancestor", code, "HEAD")
+    except (KeyError, TypeError, AttributeError, ValueError, subprocess.CalledProcessError):
+        raise ValueError("repeat verification on the exact inputs at completion") from None
+
+
+def delivered_result(project, team, key, entry):
+    """A squash removed the commits of a finished task, so its results cover nothing."""
+    names = dict(scope="implementation", primary="revision", stub="revision", verification="code")
+    tips = [entry[k].get(name) for k, name in names.items() if isinstance(entry.get(k), dict)]
+    tips += [entry[k]["after"].get("revision") for k in ("recovery", "setup")
+             if isinstance(entry.get(k), dict) and isinstance(entry[k].get("after"), dict)]
+    if not tips or not all(isinstance(tip, str) and re.fullmatch(HASH, tip) for tip in tips) or any(
+            subprocess.run(["git", "-C", team, "merge-base", "--is-ancestor", tip, "HEAD"],
+                           capture_output=True).returncode == 0 for tip in tips):
+        return False
+    if project != team:
+        return all(git(project, "log", "-1", "--format=%H", "-F", "--grep=" + tip) for tip in tips)
+    if git(project, "log", "-1", "--format=%H", "-E", "--grep=^(Green|Proof|Recovered) " + re.escape(key) + ":"):
+        return False
+    number, _, task = key.partition(" ")
+    listed = git(project, "ls-tree", "-r", "--name-only", "HEAD", "--", "specs").decode().splitlines()
+    paths = [p for p in listed if re.fullmatch(rf"specs/{re.escape(number)}-[^/]+/tasks\.md", p)]
+    text = git(project, "show", "HEAD:" + paths[0]).decode() if len(paths) == 1 else ""
+    saved = re.search(rf"(?ms)^## {re.escape(task)}:.*?(?=^## |\Z)", text)
+    return bool(saved) and "- Done: yes" in saved[0].splitlines()
+
+
+def required_checks(project, team):
+    raw = os.environ.get("ANCHOR_REQUIRED_CHECKS")
+    if not raw:
+        return {}
+    data = json.loads(raw)
+    roots = [os.environ.get("ANCHOR_REGISTERED_PROJECT", str(project)),
+             os.environ.get("ANCHOR_REGISTERED_TEAM", str(team))]
+    if (not isinstance(data, dict) or data.get("roots") != roots or not isinstance(data.get("tasks"), dict)
+            or not data["tasks"]):
+        raise ValueError("restore the required checks for this registration")
+    approved_stubs, selected = set(), {}
+    for key, entry in data["tasks"].items():
+        if not isinstance(entry, dict):
+            raise ValueError("restore the required check selection")
+        if delivered_result(project, team, key, entry):
+            continue
+        selected[key] = entry
+        if "defect" in entry:
+            try:
+                primary = entry["primary"]
+                red_result(entry, entry["defect"], primary["revision"])
+            except (TypeError, ValueError, KeyError):
+                raise ValueError("repeat the defect check on the final test revision") from None
+        if "red" in entry:
+            red = entry["red"]
+            red_result(entry, red, red.get("revision") if isinstance(red, dict) else None)
+        if "verification" in entry:
+            verification_result(project, team, key, entry["verification"])
+        if "recovery" in entry:
+            recovery_result(team, key, entry)
+        if "setup" in entry:
+            setup_result(project, team, key, entry["setup"])
+        if "primary" in entry or "merges" in entry:
+            merges = entry.get("merges", [])
+            if not isinstance(merges, list):
+                raise ValueError("invalid primary merge observations")
+            seen = set()
+            for item in [entry.get("primary"), *merges]:
+                revision = item.get("revision") if isinstance(item, dict) else None
+                primary_result(entry, item, revision)
+                if revision in seen:
+                    raise ValueError("conflicting primary observations")
+                seen.add(revision)
+        if "scope" in entry:
+            try:
+                scope = entry["scope"]
+                workflow, code, implementation = (scope[k] for k in ("workflow", "code", "implementation"))
+                if code == implementation or not all(re.fullmatch(HASH, h) for h in (workflow, code, implementation)):
+                    raise ValueError
+                git(project, "merge-base", "--is-ancestor", workflow, "HEAD")
+                git(team, "merge-base", "--is-ancestor", code, implementation)
+                git(team, "merge-base", "--is-ancestor", implementation, "HEAD")
+            except (TypeError, KeyError, ValueError, subprocess.CalledProcessError):
+                raise ValueError("restore scope approval from before implementation") from None
+        if "stub" in entry:
+            try:
+                stub = entry["stub"]
+                revision = stub["revision"]
+                if (stub["task"] != key or not re.fullmatch(HASH, revision)
+                        or revision in approved_stubs or not isinstance(stub["paths"], list)
+                        or not stub["paths"]):
+                    raise ValueError
+                parents = git(team, "rev-list", "--parents", "-n", "1", revision, "--").decode().split()
+                if len(parents) != 2 or parents[0] != revision:
+                    raise ValueError
+                changed = git(team, "diff", "--no-renames", "--name-only", "-z",
+                              parents[1], revision, "--").decode().split("\0")[:-1]
+                if sorted(stub["paths"]) != sorted(changed):
+                    raise ValueError
+                approved_stubs.add(revision)
+            except (KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+                raise ValueError("restore the exact stub approval for this task and repository") from None
+        # Batches carry results in the integration record. A direct selection
+        # can also carry the private results of required caller and lint checks.
+        if "results" not in entry:
+            continue
+        results, also = entry["results"], entry.get("also")
+        if (not isinstance(also, list) or not isinstance(results, list)
+                or not all(isinstance(c, str) and c.strip() for c in also)):
+            raise ValueError("restore the required check selection")
+        remaining = set(also)
+        for result in results:
+            if (not isinstance(result, dict) or not isinstance(result.get("command"), str)
+                    or result["command"] not in remaining
+                    or not isinstance(result.get("revision"), str) or not re.fullmatch(HASH, result["revision"])
+                    or type(result.get("count")) is not int or result["count"] < 1
+                    or type(result.get("status")) is not int or result["status"] != 0):
+                raise ValueError("repeat the required checks for the implementation")
+            remaining.remove(result["command"])
+        if remaining:
+            raise ValueError("missing required caller or lint results")
+    return selected
+
+
+def mapped_test_paths(project, team, revision):
+    """Strip only the registered prefix, before the snapshot moves."""
+    if project == team or not git(project, "ls-tree", revision, "--", "CLAUDE.md"):
+        return []
+    rules = git(project, "show", revision + ":CLAUDE.md").decode()
+    lines = re.findall(r"(?m)^- Test paths:(.*)$", rules)
+    if not lines:
+        return []
+    if len(lines) != 1:
+        raise ValueError("ambiguous companion test path mapping")
+    prefix = "/" + os.environ.get("ANCHOR_REGISTERED_TEAM", str(team)) + "/"
+    result = []
+    for path in lines[0].replace("\x60", "").split(","):
+        path = path.strip()
+        relative = path.removeprefix(prefix)
+        if (not relative.isprintable() or "\\" in relative
+                or any(part in ("", ".", "..") for part in relative.split("/"))):
+            raise ValueError("invalid companion test path, check the registered team root")
+        result.append(relative)
+    approved = path_approvals(project, team)
+    if not approved or approved[-1]["paths"] != result:
+        raise ValueError("test path approval missing or changed, confirm the registered paths")
+    return result
+
+
+def require_checker_protocol(script):
+    declarations = [line for line in script.splitlines() if line.startswith("INDEPENDENT_EVIDENCE_PROTOCOL=")]
+    if declarations != [f"INDEPENDENT_EVIDENCE_PROTOCOL={INDEPENDENT_EVIDENCE_PROTOCOL}"]:
+        raise ValueError("incompatible evidence checker, restore the trusted distribution")
+
+
+def probe_evidence(worker, directory):
+    """Probe in private storage, without a candidate request or host secrets."""
+    try:
+        result = subprocess.run([worker, "--anchor-probe"], check=True, cwd=directory,
+                                env={"PATH": os.defpath, "HOME": str(directory), "TMPDIR": str(directory)},
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("cannot probe independent evidence support, restore the worker and retry") from error
+    expected = f"anchor-evidence-v{INDEPENDENT_EVIDENCE_PROTOCOL}".encode()
+    if result.stdout not in (expected, expected + b"\n"):
+        raise ValueError("incompatible evidence worker, upgrade the supervisor and retry")
+
+
 def isolated_checks(project, team, operation, worker):
     """Request one run from a trusted, host-selected isolation supervisor.
 
@@ -585,10 +1018,28 @@ def isolated_checks(project, team, operation, worker):
     try:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            if os.environ.get("ANCHOR_VALIDATOR") and operation != "readiness":
+                probe_evidence(worker, root)
             copies = snapshot(project, team, root / "candidate")
             revisions = {key: copies[key] for key in ("project_commit", "code_commit")}
             run = dict(revisions, run_id=secrets.token_hex(16), operation=operation)
             request = dict(copies, **run)
+            path = os.environ.get("ANCHOR_VALIDATOR")
+            if path and operation != "readiness":
+                script = Path(path).read_text()
+                require_checker_protocol(script)
+                pin = os.environ["ANCHOR_VALIDATOR_PIN"]
+                base = session_base()
+                if not base or not re.fullmatch(HASH, pin) or not script:
+                    raise ValueError("missing protected base or evidence validator")
+                paths = mapped_test_paths(project, team, revisions["project_commit"])
+                upgrade = approved_upgrade(project, team, revisions["project_commit"], base)
+                history = path_approvals(project, team)
+                request.update(validator=script, evidence=dict(base=base, pin=pin, test_paths=paths,
+                               protocol=INDEPENDENT_EVIDENCE_PROTOCOL,
+                               workflow_base=workflow_base(project, team, revisions["project_commit"]),
+                               path_history=history, upgrade=upgrade, required_checks=required_checks(project, team),
+                               digest=hashlib.sha256(script.encode()).hexdigest()))
             process = subprocess.run(
                 [worker], cwd=root, input=json.dumps(request).encode(), stdout=subprocess.PIPE,
                 env={"PATH": os.defpath, "HOME": directory, "TMPDIR": directory})
@@ -609,16 +1060,31 @@ def isolated_checks(project, team, operation, worker):
                 clean(copy)
                 if head(copy) != revisions[key + "_commit"] or head(repo) != revisions[key + "_commit"]:
                     raise ValueError("candidate moved during checks")
+            if "evidence" in request:
+                notices = result.get("notices")
+                receipt = result.get("receipt")
+                if (not isinstance(receipt, dict) or type(receipt.get("protocol")) is not int
+                        or receipt["protocol"] != INDEPENDENT_EVIDENCE_PROTOCOL
+                        or receipt != request["evidence"] or not isinstance(notices, list)
+                        or not all(isinstance(line, str) for line in notices)):
+                    raise ValueError("missing or stale independent evidence")
+                output = os.environ.get("ANCHOR_NOTICES")
+                if output:
+                    with open(output, "x") as dest:
+                        json.dump(notices, dest)
+                else:
+                    print(json.dumps(dict(workflow_evidence=notices)), file=sys.stderr)
             return revisions
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise ValueError(f"{error}. {retry}") from error
 
 
 PIN_PROTOCOL = 1
+INDEPENDENT_EVIDENCE_PROTOCOL = 2
 EVIDENCE_PROTOCOL = 1
 GIT_POLICY_PROTOCOL = 1
 WORKFLOW_FILES = (
-    "scripts/pr_candidate.py", "scripts/merge_check.py", "docs/workflow.md",
+    "scripts/pr_candidate.py", "scripts/check-starter.sh", "scripts/merge_check.py", "docs/workflow.md",
     ".claude/skills/anchor/actions/pr.md", ".claude/skills/anchor/actions/review.md",
     ".claude/skills/anchor/diagrams.md", ".claude/skills/spec-review/SKILL.md",
 )
@@ -646,6 +1112,12 @@ def pinned(project, team, args):
         if resolved != pin:
             raise ValueError("pin must be the full commit ID")
         paths = WORKFLOW_FILES if args.action == "prepare" else WORKFLOW_FILES[:1]
+        independent = (args.command == "protected" and (args.action == "verify" or
+                       args.action == "isolated-checks" and args.argument != "readiness"))
+        if independent:
+            if not args.base_sha or not re.fullmatch(HASH, args.base_sha):
+                raise ValueError("missing protected base, repeat the merge check")
+            paths += ("scripts/check-starter.sh",)
         files = {}
         for path in paths:
             entry = git(source, "ls-tree", pin, "--", path)
@@ -658,6 +1130,11 @@ def pinned(project, team, args):
     if f"PIN_PROTOCOL = {PIN_PROTOCOL}".encode() not in script.splitlines():
         raise ValueError("incompatible pin: retry with a trusted revision supporting isolated verification")
     if args.command == "protected":
+        if "scripts/check-starter.sh" in files:
+            require_checker_protocol(files["scripts/check-starter.sh"].decode())
+        capability = f"INDEPENDENT_EVIDENCE_PROTOCOL = {INDEPENDENT_EVIDENCE_PROTOCOL}".encode()
+        if capability not in script.splitlines():
+            raise ValueError("incompatible evidence verifier, restore a compatible trusted pin and retry")
         if (not authenticated or not outside(Path(GIT))
                 or b"GIT_POLICY_PROTOCOL = 1" not in script.splitlines()):
             raise ValueError("restore trusted Git policy, independent evidence and compatible pin")
@@ -693,7 +1170,21 @@ def pinned(project, team, args):
             command[:0] = ["--host-git", GIT]
             if args.registered_roots:
                 command[:0] = ["--registered-roots", *args.registered_roots]
-        result = subprocess.run([sys.executable, "-I", "-S", verifier, *command], cwd=project)
+        env = dict(os.environ)
+        if args.command == "protected" and args.base_sha:
+            env["ANCHOR_BASE_SHA"] = args.base_sha
+            env["ANCHOR_REGISTERED_PROJECT"] = str(args.live_roots[0] if args.live_roots else project)
+            env["ANCHOR_REGISTERED_TEAM"] = str(args.live_roots[1] if args.live_roots else team)
+        if independent:
+            if args.notices:
+                output = args.notices
+                if not output.is_absolute() or not outside(output) or output.exists():
+                    raise ValueError("choose a fresh private evidence output outside the candidate")
+                env["ANCHOR_NOTICES"] = str(output)
+            checker = verifier.with_name("check-starter.sh")
+            checker.write_bytes(files["scripts/check-starter.sh"])
+            env.update(ANCHOR_VALIDATOR=str(checker), ANCHOR_VALIDATOR_PIN=pin)
+        result = subprocess.run([sys.executable, "-I", "-S", verifier, *command], cwd=project, env=env)
         if result.returncode:
             raise ValueError("pinned command failed: correct the reported problem and retry")
 
@@ -777,6 +1268,8 @@ def main():
     trusted.add_argument("--identity")
     trusted.add_argument("--evidence", type=Path)
     trusted.add_argument("--pin")
+    trusted.add_argument("--base-sha")
+    trusted.add_argument("--notices", type=Path)
     trusted.add_argument("--worker", type=Path)
     trusted.add_argument("action", choices=("prepare", "sources", "snapshot", "next-round", "verify", "isolated-checks"))
     trusted.add_argument("argument")

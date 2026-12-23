@@ -99,10 +99,26 @@ def names(*args):
 def check(base, remote, current_work):
     require_git_2_38()
     require_no_merge_in_progress()
-    code, _, error = git("fetch", "--quiet", remote, base)
+    ref = "refs/heads/" + base
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", remote):
+        raise Stop("Choose a configured remote for the fetch.")
+
+    def tip():
+        status, output, _ = git("ls-remote", "--exit-code", "--refs", remote, ref)
+        fields = output.decode().split()
+        if (status or len(fields) != 2 or fields[1] != ref
+                or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", fields[0])):
+            raise Stop(f"Cannot fetch {ref} from {remote}. Check the branch and retry.")
+        return fields[0]
+
+    # FETCH_HEAD is shared with unrelated fetches. Use only the exact
+    # advertised branch and reject movement while the objects arrive.
+    base_sha = tip()
+    code, _, error = git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, ref)
     if code:
         raise Stop(f"The fetch of {base} from {remote} failed: {error}")
-    base_sha = git("rev-parse", "FETCH_HEAD")[1].decode().strip()
+    if tip() != base_sha or git("cat-file", "-t", base_sha)[:2] != (0, b"commit\n"):
+        raise Stop(f"Cannot verify the fetched tip of {ref}. Repeat the merge check.")
     code, out, error = git("merge-tree", "--write-tree", "--name-only", "-z", base_sha, "HEAD")
     if code not in (0, 1):
         raise Stop(f"git merge-tree failed: {error}")

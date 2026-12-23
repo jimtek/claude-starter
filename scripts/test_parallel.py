@@ -307,6 +307,28 @@ class RecoveryRecordTests(unittest.TestCase):
 
 class BatchFixture(unittest.TestCase):
     def setUp(self):
+        from unittest.mock import patch
+        # Supply only the host observation. Exercise production validation.
+        def observed(project, team, record, task, revision):
+            entry = record["binding"]["required_checks"][task]
+            return dict(test=entry["test"], command=entry["command"], revision=revision, status=0, count=1)
+        def failed_run(project, team, record, task, revision):
+            entry = record["binding"]["required_checks"][task]
+            expected = "absent" if entry["test"].startswith("test_item_") else "the check is missing"
+            return dict(test=entry["test"], command=entry["command"], revision=revision,
+                        expected=expected, failure=expected, count=1, status=1)
+        self.host_red = patch("anchor_parallel._read_red", side_effect=failed_run, create=True)
+        self.host_red.start()
+        self.addCleanup(self.host_red.stop)
+        self.host_results = patch("anchor_parallel._read_primary", side_effect=observed, create=True)
+        self.host_results.start()
+        self.addCleanup(self.host_results.stop)
+        if not getattr(self, "real_progress", False):
+            # These unit repositories omit the project history and checker.
+            from unittest.mock import patch
+            guard = patch("anchor_parallel._verify_progress", create=True, return_value=None)
+            guard.start()
+            self.addCleanup(guard.stop)
         from anchor_parallel import Recovery
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -328,12 +350,14 @@ class BatchFixture(unittest.TestCase):
                 if key == "T9":
                     f.write("- Requires: T8\n")
         git(self.repo, "add", ".")
-        git(self.repo, "commit", "-qm", "Fixture")
+        git(self.repo, "commit", "-qm", "Fixture\n\nApproval: user")
         head = git(self.repo, "rev-parse", "HEAD")
         self.home = self.root / "private"
         self.store = Recovery(self.home, self.repo, self.repo)
         self.binding = dict(feature=self.feature, target="feat/sample", mode="auto",
                             policy=head, project_commit=head, code_commit=head)
+        self.binding["required_checks"] = {
+            key: dict(test="test_" + key, command="run tests", also=[]) for key in ("T2","T3","T8","T9")}
         self.analysis = dict(available=3, owners={}, assessments={t: {} for t in ("T2","T3","T8","T9")},
                              pairs={pair: (True, "different callers") for pair in
                                     itertools.combinations(("T2", "T3", "T8"), 2)})
@@ -513,17 +537,47 @@ class RunningFixture(BatchFixture):
                                     task, "host-" + task)
         return record
 
+    import threading
+    red_lock = threading.Lock()
+
+    def save_red(self, record, task):
+        """A companion worker saves its failing result after its test commit."""
+        # Race tests prepare two proofs at once with one shared record.
+        with self.red_lock:
+            self._save_red(record, task)
+
+    def _save_red(self, record, task):
+        from anchor_parallel import save_red
+        state = record["state"]
+        worker = state["workers"][task]
+        info = worker["checkout"]
+        if info["project"] == info["code"] or worker.get("red") or worker["stage"] != "running":
+            return
+        tip = git(info["code"], "rev-parse", "HEAD")
+        if tip == info["base"]:
+            return
+        fields = dict(Criterion="AC1", Test=record["binding"]["required_checks"][task]["test"], Command="run tests", Revision=tip,
+                      Expected="the check is missing", Observed="1 failure", Behavior="the task",
+                      Unchanged="pass", Defect="a broken copy", Failure="1 failure")
+        saved = save_red(self.store, record, task, state["owners"][task], tip, fields)
+        # Callers keep their record object, so it must show the saved state.
+        record.clear()
+        record.update(saved)
+
     def proof(self, record, task, change=None):
         root = Path(record["state"]["workers"][task]["checkout"]["code"])
         test = None
         if change:
-            (root / ("test_" + task)).write_text("test")
+            (root / ("test_" + task)).write_text(record["binding"]["required_checks"][task]["test"])
             git(root, "add", ".")
             git(root, "commit", "-qm", "Test")
             test = git(root, "rev-parse", "HEAD")
+            self.save_red(record, task)
             (root / change).write_text(task)
             git(root, "add", ".")
             git(root, "commit", "-qm", "Implement")
+        else:
+            self.save_red(record, task)
         head = git(root, "rev-parse", "HEAD")
         return dict(task=task, cwd=str(root), revision=head, test=test,
                     sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
@@ -840,9 +894,14 @@ class WorkflowFixture(RunningFixture):
         self.team = self.repo
         if companion:
             self.team = self.root / "team"
-            git(self.repo, "clone", "-q", str(self.repo), str(self.team))
+            # Copy the fixture files without the workflow approval history.
+            shutil.copytree(self.repo, self.team, ignore=shutil.ignore_patterns(".git"))
+            git(self.team, "init", "-q", "-b", self.binding["target"])
             git(self.team, "config", "user.name", "Test")
             git(self.team, "config", "user.email", "test@example.invalid")
+            git(self.team, "add", ".")
+            git(self.team, "commit", "-qm", "Fixture")
+            self.binding["code_commit"] = git(self.team, "rev-parse", "HEAD")
             git(self.repo, "switch", "-qc", "main")
             (self.repo / "docs").mkdir()
             (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
@@ -1066,7 +1125,8 @@ class ReassessmentTests(WorkflowFixture):
             proof = record["state"]["workers"][task]["proof"]
             tip = git(proof["cwd"], "rev-parse", "HEAD")
             self.assertEqual((Path(proof["cwd"]) / (task + ".txt")).read_text(), task)
-            checks = [dict(command="read task file", revision=tip, count=1, status=0)]
+            checks = [dict(command=command, revision=tip, count=1, status=0)
+                      for command in ("read task file", "run tests")]
             updated = dict(proof, revision=tip, checks=checks, scope="new", project_commit=revision)
             active = collect(self.store, active, task, owner, updated, approved=True)
         self.assertEqual(active["state"]["workers"]["T3"], independent)
@@ -1263,7 +1323,8 @@ class IntegrationFixture(WorkflowFixture):
                 self.assertEqual((code / (task + ".txt")).read_text(), task)
             return dict(project_commit="0" * 40 if wrong_project else git(project, "rev-parse", "HEAD"),
                         checks=[dict(command="read combined files", revision=revision,
-                                     count=len(selected), status=0)])
+                                     count=len(selected), status=0),
+                                dict(command="run tests", revision=revision, count=len(selected), status=0)])
 
         return combine(record, self.repo, self.team, self.root / folder, ids, check,
                        approved=set(ids), requires={}, integrated=())
@@ -1628,7 +1689,8 @@ class PairedWorkflowTests(IntegrationFixture):
         self.assertEqual((root / "manual").read_text(), "checked")
         self.assertEqual((root / "T8.txt").read_text(), "T8")
         proof = dict(old, revision=tip, checks=[
-            dict(command="read manual and T8.txt", count=2, revision=tip, status=0)])
+            dict(command="read manual and T8.txt", count=2, revision=tip, status=0),
+            dict(command="run tests", count=1, revision=tip, status=0)])
         record = collect(self.store, record, "T8", "returned", proof, approved=True)
         self.assertEqual(record["state"]["workers"]["T8"]["proof"]["checks"], proof["checks"])
 
@@ -1930,7 +1992,8 @@ class CandidateFixture(ReadyFixture):
         for task in tasks:
             self.assertTrue((Path(code) / (task + ".txt")).exists())
         return dict(project_commit=revision, checks=[
-            dict(command="check callers", revision=revision, count=2, status=0)])
+            dict(command="check callers", revision=revision, count=2, status=0),
+            dict(command="run tests", revision=revision, count=1, status=0)])
 
 
 class CombinedRevisionTests(CandidateFixture):
@@ -2081,7 +2144,7 @@ class TestHistoryTests(WorkflowFixture):
     def test_tests_only_requires_a_real_task_commit_and_accepts_the_tip(self):
         record = self.start_worker(True)
         root = Path(record["state"]["workers"]["T3"]["checkout"]["code"])
-        (root / "test_feature").write_text("test")
+        (root / "test_feature").write_text("test_T3")
         git(root, "add", "test_feature")
         git(root, "commit", "-qm", "Test feature")
         proof = dict(self.proof(record, "T3"), kind="tests-only")
@@ -2115,7 +2178,7 @@ class TestHistoryTests(WorkflowFixture):
             with self.assertRaises(ValueError):
                 self.submit(record, dict(proof, fixes=fixes))
             self.assertEqual(self.store.read(), record)
-        (root / "test_T3").write_text("corrected test")
+        (root / "test_T3").write_text("corrected test_T3")
         git(root, "commit", "-qam", "Correct test")
         fix = git(root, "rev-parse", "HEAD")
         current = dict(self.proof(record, "T3"), kind="build", test=proof["test"],
@@ -2490,7 +2553,8 @@ class CompanionAdvanceTests(RunningFixture):
             for task in tasks:
                 self.assertEqual((code / (task + ".txt")).read_text(), task)
             return dict(project_commit=git(project, "rev-parse", "HEAD"), checks=[
-                dict(command="check files", count=len(tasks), status=0, revision=revision)])
+                dict(command="check files", count=len(tasks), status=0, revision=revision),
+                dict(command="run tests", revision=revision, count=1, status=0)])
 
         self.record = self.store.read()
         self.candidate = combine(self.record, self.repo, self.team, self.root / folder,
@@ -2878,7 +2942,8 @@ class VerificationRecoveryTests(WorkflowFixture):
             self.assertEqual(git(code, "rev-parse", "HEAD"), revision)
             self.assertEqual(list(selected), ids)
             return dict(project_commit=git(project, "rev-parse", "HEAD"),
-                        checks=[dict(command="verify inputs", count=1, status=0, revision=revision)])
+                        checks=[dict(command="verify inputs", count=1, status=0, revision=revision),
+                                dict(command="run tests", count=1, status=0, revision=revision)])
 
         return combine(record, self.repo, self.team, self.root / name, ids, check,
                        approved=set(ids), requires={}, integrated=())
@@ -2938,6 +3003,28 @@ class VerificationRecoveryTests(WorkflowFixture):
         tasks = (self.repo / self.feature / "tasks.md").read_text()
         self.assertEqual(tasks.count("- Done: yes"), len(ids))
         self.assertEqual(set(saved["state"]["owners"]), {"T3", "T8"} - set(ids))
+
+    def test_verification_retry_rechecks_inputs(self):
+        from unittest.mock import patch
+        import anchor_parallel as a
+        record = self.prepare(True, "manual")
+        candidate = self.candidate(record, ["T3"], "verified")
+        pending = self.advance(record, candidate)
+        progress = a.reconcile(self.store, pending, self.team, continuing=True)["record"]
+        project_head = git(self.repo, "rev-parse", "HEAD")
+        old = candidate["revision"]
+        other = git(self.team, "commit-tree", "HEAD^{tree}", "-p", old, "-m", "New input")
+        save = a._progress_commit
+        def changed(*args):
+            git(self.team, "update-ref", "HEAD", other, old)
+            return save(*args)
+        with patch.object(a, "_progress_commit", side_effect=changed), self.assertRaisesRegex(ValueError, "team"):
+            a.save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(self.restart(), progress)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), project_head)
+        git(self.team, "update-ref", "HEAD", old, other)
+        saved = a.save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(a.save_progress(self.store, self.restart(), self.repo, self.team), saved)
 
     def test_unchanged_tip_before_and_after_intent_does_not_prove_completion(self):
         from unittest.mock import patch
@@ -3202,7 +3289,8 @@ class CleanupFlagTests(RunningFixture):
             for task in selected:
                 self.assertEqual((code / (task + ".txt")).read_text(), task)
             return dict(project_commit=git(project, "rev-parse", "HEAD"), checks=[
-                dict(command="check files", revision=revision, count=len(selected), status=0)])
+                dict(command="check files", revision=revision, count=len(selected), status=0),
+                dict(command="run tests", revision=revision, count=1, status=0)])
 
         ids = ["T8"] if mode == "manual" else choose(
             record, automatic=True, approved=set(tasks))["selected"]
@@ -3689,13 +3777,14 @@ class PendingOwnershipTests(WorkflowFixture):
 class FirstTestContinuityTests(IntegrationFixture):
     def exercise(self, paired):
         import anchor_parallel as a
+        self.binding["required_checks"]["T3"]["test"] = "test"
         self.binding["mode"] = "manual" if paired else "auto"
         r = self.ready_tasks(paired, ["T3", "T8"])
         first = r["state"]["workers"]["T3"]["proof"]["test"]
         r = a.ask(self.store, r, ["T3"], "Approve extra check?", "extra")
         r = a.answer(self.store, self.restart(), {"T3": ("extra", "approve")})
         root = Path(r["state"]["workers"]["T3"]["checkout"]["code"])
-        (root / "test_T3").write_text("new check")
+        (root / "test_T3").write_text("new check " + self.binding["required_checks"]["T3"]["test"])
         git(root, "commit", "-qam", "Correct test")
         fix = git(root, "rev-parse", "HEAD")
         (root / "other").write_text("follow up")
@@ -4038,7 +4127,7 @@ class FirstTestReturnTests(WorkflowFixture):
         self.assertEqual(r["state"]["workers"]["T3"]["stage"], "running")
         self.assertNotIn("proof", r["state"]["workers"]["T3"])
         root = Path(r["state"]["workers"]["T3"]["checkout"]["code"])
-        (root / "test_T3").write_text("new check")
+        (root / "test_T3").write_text("new check " + self.binding["required_checks"]["T3"]["test"])
         git(root, "commit", "-qam", "Correct test")
         fix = git(root, "rev-parse", "HEAD")
         (root / "other").write_text("follow up")
@@ -4216,7 +4305,8 @@ class AssignmentIdentityTests(CheckoutStateFixture):
             with self.assertRaises(ValueError):
                 a.collect(self.store, assigned, "T8", owner, proof, approved=True)
             proof["revision"] = git(edit.parent, "rev-parse", "HEAD")
-            proof["checks"] = [dict(command="check local", revision=proof["revision"], count=1, status=0)]
+            proof["checks"] = [dict(command=command, revision=proof["revision"], count=1, status=0)
+                               for command in ("check local", "run tests")]
             ready = a.collect(self.store, assigned, "T8", owner, proof, approved=True)
             self.assertFalse(ready["state"]["workers"]["T8"]["recheck"])
 
@@ -4279,7 +4369,8 @@ class CheckoutRefusalTests(CheckoutStateFixture):
             self.assertEqual((code / "T8.txt").read_text(), "T8")
             checks.append((selected, revision))
             return dict(project_commit=git(project, "rev-parse", "HEAD"),
-                        checks=[dict(command="read T8.txt", revision=revision, count=1, status=0)])
+                        checks=[dict(command="read T8.txt", revision=revision, count=1, status=0),
+                                dict(command="run tests", revision=revision, count=1, status=0)])
 
         def combine(record):
             return a.combine(record, self.repo, self.team, self.root / "retry", ["T8"], check,
@@ -4462,6 +4553,823 @@ class ProgressRepairRaceTests(WorkflowFixture):
 
     def test_ac7_paired_changed(self):
         self.exercise(True, "manual", "changed")
+
+
+class MergeProgressTests(WorkflowFixture):
+    real_progress = True
+
+    def prepare(self, paired, mode, count):
+        import anchor_parallel as a
+        self.binding["mode"] = mode
+        self.layout(paired)
+        folder = self.repo / self.feature
+        (self.repo / "SPEC.md").write_text("Status: approved\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions": {"ask": ["Edit(tests/**)"]}}))
+        with (folder / "spec.md").open("a") as f:
+            f.write("## Acceptance criteria\n- AC1: Each item exists\n")
+        tasks = folder / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("- Done:", "- Criteria: AC1\n- Done:"))
+        with (self.repo / "CLAUDE.md").open("a") as f:
+            f.write("- Test paths: tests/**\n")
+            if paired:
+                f.write("@docs/adopted-repo.md\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Approve\n\nApproval: user")
+        self.binding.update(project_commit=git(self.repo, "rev-parse", "HEAD"),
+                            code_commit=git(self.team, "rev-parse", "HEAD"))
+        git(self.team, "update-ref", "refs/remotes/origin/main", "HEAD")
+        import os
+        from unittest.mock import patch
+        decision = dict(roots=[str(self.repo),str(self.team)], versions=[
+            dict(workflow=self.binding["project_commit"], code=self.binding["code_commit"], paths=["tests/**"])])
+        context = patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(decision))
+        context.start()
+        self.addCleanup(context.stop)
+        ids = ["T2", "T3", "T8"][:count]
+        self.binding["required_checks"] = {key: dict(test="test_item_"+str(i), command="test_item_"+str(i),
+                                                      also=[]) for i,key in enumerate(ids)}
+        record = self.reserve(ids)
+        for index, task in enumerate(ids):
+            owner = "host-" + task
+            record = a.confirm_launch(self.store, self.stage(record, task), task, owner)
+            code = Path(record["state"]["workers"][task]["checkout"]["code"])
+            test = "test_item_" + str(index)
+            (code / "tests").mkdir(exist_ok=True)
+            path = code / ("item" + str(index))
+            (code / "tests" / test).write_text(test)
+            self.assertFalse(path.exists())
+            fields = dict(Criterion="AC1", Test=test, Command=test, Revision="tree", Expected="absent", Observed="1 failure")
+            red = "Red 001 " + task + ": " + " | ".join(k + ": " + v for k, v in fields.items())
+            git(code, "add", ".")
+            git(code, "commit", "-qm", "Test" if paired else "Test\n\n" + red)
+            first = git(code, "rev-parse", "HEAD")
+            if paired:
+                record = a.save_red(self.store, record, task, owner, first, fields)
+            path.write_text("ready")
+            green = f"Green 001 {task}: Test: {test} | Command: {test} | Result: pass"
+            git(code, "add", ".")
+            git(code, "commit", "-qm", "Implement" if paired else "Implement\n\n" + green)
+            tip = git(code, "rev-parse", "HEAD")
+            proof = dict(task=task, kind="build", test=first, revision=tip, decisions=["approved"],
+                         cwd=str(code), sequence="sequenceDiagram\n    A->>B: Check",
+                         checks=[dict(command=test, revision=tip, count=1, status=0)])
+            record = a.collect(self.store, record, task, owner, proof, approved=True)
+        return record, ids
+
+    def exercise(self, paired, mode, count):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(paired, mode, count)
+        selected = a.choose(record, ids if mode == "manual" else (), automatic=mode == "auto",
+                            approved=set(ids))["selected"]
+        self.assertEqual(selected, ids)
+        calls = []
+        def check(project, code, revision, tasks):
+            checks = []
+            for index, key in enumerate(tasks):
+                self.assertEqual((code / ("item" + str(index))).read_text(), "ready")
+                checks.extend(record["state"]["workers"][key]["proof"]["checks"])
+            calls.append(revision)
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(c, revision=revision) for c in checks])
+
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        self.assertEqual(len(calls), count - 1)
+        before = git(self.team, "rev-parse", "HEAD")
+        incomplete = dict(candidate, report=dict(candidate["report"], checks=candidate["report"]["checks"][:-1]))
+        with self.assertRaisesRegex(ValueError, "evidence"):
+            a.advance(self.store, record, self.team, incomplete, default="main", approved=True)
+        self.assertEqual(self.store.read(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), before)
+        pending = a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        pending = a.reconcile(self.store, pending, self.team, continuing=True)["record"]
+        with patch.object(a, "_save", side_effect=OSError("reply lost")), self.assertRaises(OSError):
+            a.save_progress(self.store, pending, self.repo, self.team)
+        landed = git(self.repo, "rev-parse", "HEAD")
+        saved = a.save_progress(self.store, self.restart(), self.repo, self.team)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
+        self.assertFalse(saved["state"]["pending"])
+        self.assertEqual(git(self.team, "rev-list", "--count", "--merges", before + "..HEAD"), str(count-1))
+        progress = json.loads(git(self.repo, "log", "-1", "--format=%b"))
+        self.assertEqual([step["revision"] for step in progress.get("intermediate", [])] +
+                         [progress["revision"]], calls)
+        if paired:
+            self.assertNotIn("001 T", git(self.team, "log", "--format=%B"))
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), calls[-1])
+
+    def test_standalone_automatic_merge_retries_only_progress(self):
+        self.exercise(False, "auto", 2)
+
+    def test_companion_manual_merge_retries_only_progress(self):
+        self.exercise(True, "manual", 2)
+
+    def test_three_automatic_workers_check_both_merges(self):
+        self.exercise(True, "auto", 3)
+
+    def test_merge_requires_primary_observation_at_each_revision(self):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(True, "auto", 3)
+        for missing in (2, 3, 0):
+            def check(project, code, revision, tasks):
+                observed.stage = len(tasks)
+                return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                            checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                    for i in range(len(tasks))])
+            original = a._read_primary
+            def observed(project, team, saved, key, revision):
+                item = original(project, team, saved, key, revision)
+                if getattr(observed, "stage", None) == missing:
+                    item["status"] = 1
+                return item
+            def combine():
+                return a.combine(record, self.repo, self.team, self.root / str(missing), ids,
+                                 check, approved=set(ids), requires={}, integrated=())
+            with patch.object(a, "_read_primary", side_effect=observed):
+                if missing:
+                    with self.assertRaisesRegex(ValueError, "primary"):
+                        combine()
+                else:
+                    self.assertEqual(combine()["selected"], ids)
+            self.assertEqual(self.restart(), record)
+
+    def test_merge_rejects_incomplete_results(self):
+        import anchor_parallel as a
+        record, ids = self.prepare(True, "auto", 3)
+        for missing in (3, 2, 0):
+            def check(project, code, revision, tasks):
+                checks = [dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                          for i in range(len(tasks))]
+                if len(tasks) == missing:
+                    checks.pop()
+                return dict(project_commit=git(project, "rev-parse", "HEAD"), checks=checks)
+
+            def combine():
+                return a.combine(self.restart(), self.repo, self.team, self.root / str(missing), ids,
+                                 check, approved=set(ids), requires={}, integrated=())
+            if missing:
+                with self.assertRaisesRegex(ValueError, "required"):
+                    combine()
+            else:
+                self.assertEqual(combine()["selected"], ids)
+            self.assertEqual(self.restart(), record)
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+
+    def test_each_merge_requires_the_approved_commands(self):
+        import anchor_parallel as a
+        record, ids = self.prepare(True, "auto", 3)
+        def check(project, code, revision, tasks):
+            commands = ["test_item_" + str(i) for i in range(len(tasks))]
+            if len(tasks) == 2:
+                commands.pop()
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command=c, revision=revision, count=1, status=0) for c in commands])
+        with self.assertRaisesRegex(ValueError, "required"):
+            a.combine(record, self.repo, self.team, self.root / "missing", ids,
+                      check, approved=set(ids), requires={}, integrated=())
+        self.assertEqual(self.restart(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        self.assertEqual(a.choose(record, automatic=True, approved=set(ids))["selected"], ids)
+
+    def test_parallel_refuses_incompatible_evidence(self):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(True, "auto", 2)
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        read = Path.read_text
+        def legacy(path, *args, **kwargs):
+            text = read(path, *args, **kwargs)
+            if path.name == "check-starter.sh":
+                return text.replace("INDEPENDENT_EVIDENCE_PROTOCOL=2", "INDEPENDENT_EVIDENCE_PROTOCOL=1")
+            return text
+        with patch.object(Path, "read_text", legacy), self.assertRaisesRegex(ValueError, "evidence"):
+            a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(self.restart(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        self.assertTrue(a.advance(self.store, record, self.team, candidate, default="main", approved=True))
+
+    def test_merge_cannot_move_the_cutoff(self):
+        import os
+        import anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(True, "auto", 2)
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        decision = dict(roots=[str(self.repo), str(self.team)], workflow=self.binding["code_commit"])
+        with patch.dict(os.environ, ANCHOR_WORKFLOW_BASE=json.dumps(decision)):
+            with self.assertRaisesRegex(ValueError, "workflow base"):
+                a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(self.restart(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        decision["workflow"] = self.binding["project_commit"]
+        with patch.dict(os.environ, ANCHOR_WORKFLOW_BASE=json.dumps(decision)):
+            self.assertTrue(a.advance(self.store, record, self.team, candidate, default="main", approved=True))
+
+    def verify_batch(self, paired, mixed, built=False):
+        import anchor_parallel as a
+        import os
+        from unittest.mock import patch
+        self.binding["mode"] = "manual" if paired else "auto"
+        self.layout(paired)
+        (self.repo / "SPEC.md").write_text("Status: approved\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
+        with (self.repo / self.feature / "spec.md").open("a") as spec:
+            spec.write("## Acceptance criteria\n- AC1: Verify\n")
+        tasks = self.repo / self.feature / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("- Done:", "- Criteria: AC1\n- Done:"))
+        with (self.repo / "CLAUDE.md").open("a") as rules:
+            rules.write("- Test paths: tests/**\n")
+            if paired:
+                rules.write("@docs/adopted-repo.md\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Approve\n\nApproval: user")
+        workflow = git(self.repo, "rev-parse", "HEAD")
+        base = git(self.team, "rev-parse", "HEAD")
+        self.binding.update(project_commit=workflow, code_commit=base)
+        git(self.team, "update-ref", "refs/remotes/origin/main", base)
+        history = dict(roots=[str(self.repo), str(self.team)], versions=[
+            dict(workflow=workflow, code=base, paths=["tests/**"])])
+        ids = ["T3", "T8"]
+        if built:
+            self.binding["required_checks"] = {"T3": dict(test="test_item_0", command="test_item_0", also=[])}
+        record = self.reserve(ids)
+        for key in ids:
+            record = a.confirm_launch(self.store, self.stage(record, key), key, key)
+            root = Path(record["state"]["workers"][key]["checkout"]["code"])
+            if built and key == "T3":
+                record = self.build_item(record, key, root, paired)
+                continue
+            if mixed and key == "T8":
+                (root / "guide.md").write_text("Guide")
+                git(root, "add", "guide.md")
+                git(root, "commit", "-qm", "Document")
+                kind, fields = "documentation", RedEvidenceTests.DOC
+            else:
+                kind, fields = "verification", dict(Command="verify", Revision=base, Result="pass")
+            tip = git(root, "rev-parse", "HEAD")
+            proof = dict(task=key, kind=kind, revision=tip, cwd=str(root), decisions=["approved"],
+                         checks=[dict(command="verify", revision=tip, count=1, status=0)], evidence=fields)
+            record = a.collect(self.store, record, key, key, proof, approved=True)
+        def check(project, code, revision, selected):
+            commands = ["verify"] + ["test_item_0"] * built
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command=c, revision=revision, count=1, status=0) for c in commands])
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids, check,
+                              approved=set(ids), requires={}, integrated=())
+        def snapshot():
+            return [(git(root, "show-ref"), (root / ".git/index").read_bytes(), git(root, "diff", "HEAD"))
+                    for root in dict.fromkeys((self.repo, self.team))]
+        with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(history)):
+            before = snapshot()
+            bad = dict(candidate, report=dict(candidate["report"], checks=[dict(
+                candidate["report"]["checks"][0], command="other")]))
+            with self.assertRaises(ValueError):
+                a.advance(self.store, record, self.team, bad, default="main", approved=True)
+            self.assertEqual(self.restart(), record)
+            self.assertEqual(snapshot(), before)
+            pending = a.advance(self.store, self.restart(), self.team, candidate, default="main", approved=True)
+            self.assertEqual(self.restart(), pending)
+            pending = a.reconcile(self.store, self.restart(), self.team, continuing=True)["record"]
+            with patch.object(a, "_save", side_effect=OSError("lost reply")), self.assertRaises(OSError):
+                a.save_progress(self.store, pending, self.repo, self.team)
+            landed = git(self.repo, "rev-parse", "HEAD")
+            saved = a.save_progress(self.store, self.restart(), self.repo, self.team)
+            self.assertEqual(a.save_progress(self.store, self.restart(), self.repo, self.team), saved)
+            self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
+            self.assertEqual(tasks.read_text().count("- Done: yes"), 2)
+            if paired:
+                self.assertNotIn("Record integrated task progress", git(self.team, "log", "--format=%B"))
+            self.assertEqual(git(self.team, "rev-parse", "HEAD" if paired else "HEAD^"), candidate["revision"])
+
+    def build_item(self, record, task, code, paired):
+        """Build one test-first task in the worker and collect its result."""
+        import anchor_parallel as a
+        fields = dict(Criterion="AC1", Test="test_item_0", Command="test_item_0", Revision="tree",
+                      Expected="absent", Observed="1 failure")
+        red = f"Red 001 {task}: " + " | ".join(k + ": " + v for k, v in fields.items())
+        (code / "tests").mkdir(exist_ok=True)
+        (code / "tests/test_item_0").write_text("test_item_0")
+        git(code, "add", ".")
+        git(code, "commit", "-qm", "Test" if paired else "Test\n\n" + red)
+        test = git(code, "rev-parse", "HEAD")
+        if paired:
+            record = a.save_red(self.store, record, task, task, test, fields)
+        (code / "item0").write_text("ready")
+        git(code, "add", ".")
+        green = f"Green 001 {task}: Test: test_item_0 | Command: test_item_0 | Result: pass"
+        git(code, "commit", "-qm", "Implement" if paired else "Implement\n\n" + green)
+        tip = git(code, "rev-parse", "HEAD")
+        proof = dict(task=task, kind="build", test=test, revision=tip, decisions=["approved"], cwd=str(code),
+                     sequence="sequenceDiagram\n    A->>B: Check",
+                     checks=[dict(command="test_item_0", revision=tip, count=1, status=0)])
+        return a.collect(self.store, record, task, task, proof, approved=True)
+
+    def test_workflow_w8_parallel_batch(self):
+        self.verify_batch(False, False, built=True)
+
+    def test_workflow_w8_companion_parallel_batch(self):
+        self.verify_batch(True, False, built=True)
+
+    def test_verification_batch_reaches_real_checker(self):
+        self.verify_batch(False, False)
+
+    def test_verification_batch_restart_preserves_completion(self):
+        self.verify_batch(True, True)
+
+    def test_merge_preserves_instruction_notices(self):
+        import anchor_parallel as a
+        record, ids = self.prepare(True, "auto", 2)
+
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        revision = git(self.repo, "rev-parse", "--short", self.binding["project_commit"])
+        notice = f"REVIEW {revision}: loaded instructions: CLAUDE.md"
+        pending = a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertIn(notice, pending["state"]["pending"].get("notices", []))
+        self.assertEqual(self.restart(), pending)
+        pending = a.reconcile(self.store, pending, self.team, continuing=True)["record"]
+        a.save_progress(self.store, pending, self.repo, self.team)
+        self.assertNotIn(notice, git(self.team, "log", "--format=%B"))
+
+    def test_progress_cannot_add_instructions(self):
+        from anchor_parallel import _progress_files
+        original = ("## T3: Item\n- Done: no\n", "# Plan\n",
+                    "## Current work\n- Task: T3\n- Next: /anchor build T3\n")
+        selected = {"T3": dict(proof={})}
+        for value in ("- Next: free text", "- Task: T3", "## Current work", "@instructions.md"):
+            altered = (*original[:2], original[2] + value + "\n")
+            with self.assertRaisesRegex(ValueError, "progress"):
+                _progress_files(original, altered, selected, self.feature)
+            fixed = _progress_files(original, original, selected, self.feature)
+            self.assertIn("- Task: none", fixed[2])
+
+    def test_integration_keeps_approved_test_paths(self):
+        import os, anchor_parallel as a
+        from unittest.mock import patch
+        record, ids = self.prepare(True, "manual", 2)
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+        candidate = a.combine(record, self.repo, self.team, self.root / "pair", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=""), self.assertRaisesRegex(ValueError, "test path"):
+            a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(self.store.read(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(git(self.team, 'rev-parse', 'HEAD'), candidate['revision'])
+
+    def test_integration_keeps_scope_after_a_later_criterion(self):
+        import anchor_parallel as a
+        record, ids = self.prepare(True, "manual", 2)
+        folder = self.repo / self.feature
+        with (folder / "spec.md").open("a") as spec:
+            spec.write("- AC9: Another behavior\n")
+        with (folder / "tasks.md").open("a") as tasks:
+            tasks.write("## T19: Later\n- Criteria: AC9\n- Done: no\n")
+        git(self.repo, "commit", "-qam", "Approve another behavior\n\nApproval: user")
+        def check(project, code, revision, tasks):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="test_item_" + str(i), revision=revision, count=1, status=0)
+                                for i in range(len(tasks))])
+        candidate = a.combine(record, self.repo, self.team, self.root / "combined", ids,
+                              check, approved=set(ids), requires={}, integrated=())
+        a.advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
+
+    def test_three_manual_workers_check_both_merges(self):
+        self.exercise(False, "manual", 3)
+
+
+class RedEvidenceTests(IntegrationFixture):
+    """A companion worker saves its failing result before any implementation commit."""
+    RED = dict(Criterion="AC1", Test="test_T3", Command="run tests", Revision="working tree",
+               Expected="the check is missing", Observed="1 failure")
+    DOC = dict(Location="README.md", Old="missing", Correction="add the guide", Verified="read in context",
+               Diff="no behavior change", Checks="none available")
+
+    def worker(self, companion, task="T3", mode="auto"):
+        from anchor_parallel import confirm_launch
+        self.binding["mode"] = mode
+        self.layout(companion)
+        r = confirm_launch(self.store, self.stage(self.reserve(), task), task, "host-" + task)
+        return r, Path(r["state"]["workers"][task]["checkout"]["code"])
+
+    @staticmethod
+    def commit(root, name, content, message):
+        (root / name).write_text(content)
+        git(root, "add", name)
+        git(root, "commit", "-qm", message)
+        return git(root, "rev-parse", "HEAD")
+
+    def result(self, root, task, test, kind="build", **extra):
+        head = git(root, "rev-parse", "HEAD")
+        return dict(task=task, cwd=str(root), revision=head, test=test, kind=kind,
+                    sequence="sequenceDiagram\n    A->>B: Check", decisions=["approved"],
+                    checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
+
+    def test_parallel_paths_keep_exact_names(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        name = '  café "notes".md'
+        self.commit(root, name, "guide", "Guide")
+        proof = self.result(root, "T3", None, "documentation", evidence=self.DOC)
+        ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        worker = ready["state"]["workers"]["T3"]
+        self.assertEqual(worker["changes"], [name])
+        self.assertEqual(a._progress_evidence(root, "T3", worker, proof["revision"])["changes"], [name])
+
+    def test_collection_rejects_late_setup_approval(self):
+        import os
+        import anchor_parallel as a
+        from unittest.mock import patch
+        tasks = self.repo / self.feature / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("## T3: Work", "## T3: Work\n- Tests: format"))
+        git(self.repo, "commit", "-qam", "Approve format\n\nApproval: user")
+        approval = git(self.repo, "rev-parse", "HEAD")
+        record, root = self.worker(True)
+        base = record["binding"]["code_commit"]
+        tip = self.commit(root, "format", "ready", "Setup")
+        fields = dict(Check="format", Before="accepts bad input", After="rejects bad input", Result="pass")
+        proof = self.result(root, "T3", None, "setup", evidence=fields)
+        proof["checks"][0]["command"] = "format"
+        before = dict(command="format", revision=base, status=0, count=1, observation=fields["Before"])
+        after = dict(before, revision=tip, observation=fields["After"])
+        boundary = dict(task="001 T3", workflow=approval, code=tip, command="format")
+        setup = dict(command="format", approval=approval, before=before, after=after, boundary=boundary)
+        data = dict(roots=[str(self.repo),str(self.team)], tasks={"001 T3":dict(setup=setup)})
+        def collect():
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                return a.collect(self.store, self.restart(), "T3", "host-T3", proof, approved=True)
+        with self.assertRaisesRegex(ValueError, "setup"):
+            collect()
+        self.assertEqual(record, self.restart())
+        boundary["code"] = base
+        self.assertEqual(collect()["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_setup_retry_keeps_the_verified_commit(self):
+        import os
+        import anchor_parallel as a
+        from unittest.mock import patch
+        tasks = self.repo / self.feature / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("## T3: Work", "## T3: Work\n- Tests: format"))
+        git(self.repo, "commit", "-qam", "Approve format\n\nApproval: user")
+        approved = git(self.repo, "rev-parse", "HEAD")
+        self.binding.update(project_commit=approved, code_commit=approved)
+        record, root = self.worker(False)
+        first = self.commit(root, "format", "check", "Setup")
+        second = self.commit(root, "other", "change", "Other")
+        def collect(tip):
+            fields = dict(Check="format", Before="accepts bad input", After="rejects bad input", Result="pass")
+            proof = self.result(root, "T3", None, "setup", evidence=fields)
+            proof["checks"][0]["command"] = "format"
+            prior = dict(command="format", revision=approved, status=0, count=1, observation=fields["Before"])
+            final = dict(prior, revision=tip, observation=fields["After"])
+            setup = dict(approval=approved, command="format", before=prior, after=final)
+            data = dict(roots=[str(self.repo)]*2, tasks={"001 T3":dict(setup=setup)})
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                return a.collect(self.store, self.restart(), "T3", "host-T3", proof, approved=True)
+        with self.assertRaisesRegex(ValueError, "setup"):
+            collect(second)
+        self.assertEqual(self.restart(), record)
+        git(root, "reset", "--hard", first)
+        ready = collect(first)
+        self.assertEqual(ready["state"]["workers"]["T3"]["commits"], [first])
+
+    def test_setup_outcome_uses_the_result_field(self):
+        from anchor_parallel import _exception_outcome
+        fields = dict(Check="format", Before="1 error", After="12 passed, 0 failed", Result="pass")
+        for text in (fields["After"], "skipped files are listed", "an unknown option is an error"):
+            _exception_outcome("setup", dict(fields, After=text))
+        for bad in (dict(Result="fail"), dict(Result="skipped"), dict(Result=""), dict(After=""), dict(Before="")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "setup"):
+                _exception_outcome("setup", dict(fields, **bad))
+
+    def test_red_description_reaches_collection(self):
+        import anchor_parallel as a
+        from unittest.mock import patch
+        text = "AssertionError: SyntaxError not raised"
+        self.host_red.stop()
+        host = patch("anchor_parallel._read_red", side_effect=lambda project, team, record, task, revision: dict(
+            test="test_T3", command="run tests", revision=revision, expected=text, failure=text, count=1, status=1))
+        host.start()
+        self.addCleanup(host.stop)
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test_T3", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, dict(self.RED, Expected=text))
+        self.commit(root, "T3.txt", "ready", "Implement")
+        proof = self.result(root, "T3", first)
+        ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_failed_setup_cannot_advance(self):
+        import anchor_parallel as a
+        import os
+        from unittest.mock import patch
+        tasks = self.repo / self.feature / "tasks.md"
+        tasks.write_text(tasks.read_text().replace("## T3: Work", "## T3: Work\n- Tests: format"))
+        git(self.repo, "commit", "-qam", "Approve format\n\nApproval: user")
+        approval = git(self.repo, "rev-parse", "HEAD")
+        self.binding.update(project_commit=approval, code_commit=approval)
+        record, root = self.worker(False)
+        tip = self.commit(root, "format", "check", "Setup")
+        fields = dict(Check="format", Before="accepts bad input", After="failed with details", Result="pass")
+        proof = self.result(root, "T3", None, "setup", evidence=fields)
+        with self.assertRaisesRegex(ValueError, "setup"):
+            a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(self.restart(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), approval)
+        fields["After"] = "rejects bad input"
+        proof["checks"][0]["command"] = "format"
+        prior = dict(command="format", revision=approval, status=0, count=1, observation=fields["Before"])
+        final = dict(prior, revision=tip, observation=fields["After"])
+        setup = dict(approval=approval, command="format", before=prior, after=final)
+        data = dict(roots=[str(self.repo)]*2, tasks={"001 T3":dict(setup=setup)})
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            ready = a.collect(self.store, self.restart(), "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_failed_exception_cannot_advance(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        self.commit(root, "guide.md", "guide", "Guide")
+        proof = self.result(root, "T3", None, "documentation", evidence=self.DOC)
+        for value in ("failed", "skipped", "pass and fail"):
+            invalid = dict(proof, evidence=dict(self.DOC, Checks=value))
+            with self.assertRaisesRegex(ValueError, "proof"):
+                a.collect(self.store, record, "T3", "host-T3", invalid, approved=True)
+            self.assertEqual(self.restart(), record)
+            self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
+        ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_batch_primary_result_requires_verified_execution(self):
+        import os
+        from unittest.mock import patch
+        import anchor_parallel as a
+        self.host_results.stop()
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test_T3", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
+        tip = self.commit(root, "T3.txt", "ready", "Implement")
+        proof = self.result(root, "T3", first)
+        primary = dict(test="test_T3", command="run tests", status=0, count=1, revision=tip)
+        entry = dict(test="test_T3", command="run tests", also=[])
+        data = dict(roots=[str(self.repo), str(self.team)], tasks={"001 T3":entry})
+        for bad in (None, dict(primary, revision=first), dict(primary, test="other"), dict(primary, count=0)):
+            entry["primary"] = bad
+            with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+                with self.assertRaisesRegex(ValueError, "primary"):
+                    a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+            self.assertEqual(self.restart(), record)
+        entry["primary"] = primary
+        with patch.dict(os.environ, ANCHOR_REQUIRED_CHECKS=json.dumps(data)):
+            ready = a.collect(self.store, self.restart(), "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_collection_requires_prior_scope(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test_T3", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
+        tip = self.commit(root, "T3.txt", "ready", "Implement")
+        proof = self.result(root, "T3", first)
+        late = self.store.save(record, dict(record["binding"], code_commit=tip), record["state"])
+        with self.assertRaisesRegex(ValueError, "scope"):
+            a.collect(self.store, late, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(self.restart(), late)
+        restored = self.store.save(late, record["binding"], record["state"])
+        ready = a.collect(self.store, restored, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_worker_scope_survives_a_later_criterion(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test_T3", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
+        self.commit(root, "T3.txt", "ready", "Implement")
+        spec = self.repo / self.feature / "spec.md"
+        spec.write_text(spec.read_text() + "- AC9: Another behavior\n")
+        git(self.repo, "commit", "-qam", "Approve another behavior\n\nApproval: user")
+        ready = a.collect(self.store, record, "T3", "host-T3", self.result(root, "T3", first), approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_collection_requires_the_red_test_result(self):
+        import anchor_parallel as a
+        self.binding["required_checks"]["T3"]["also"] = ["lint", "caller"]
+        record, root = self.worker(True)
+        first = self.commit(root, "test_T3", "test_T3", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
+        self.commit(root, "T3.txt", "T3", "Implement")
+        proof = self.result(root, "T3", first)
+        for commands in (["lint"], ["other test", "lint", "caller"], ["run tests", "lint"]):
+            checks = [dict(proof["checks"][0], command=command) for command in commands]
+            with self.assertRaisesRegex(ValueError, "required"):
+                a.collect(self.store, record, "T3", "host-T3", dict(proof, checks=checks), approved=True)
+            self.assertEqual(self.restart(), record)
+        checks = [dict(proof["checks"][0], command=c) for c in ("caller", "run tests", "lint")]
+        ready = a.collect(self.store, record, "T3", "host-T3", dict(proof, checks=checks), approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_progress_keeps_evidence_values_separate_from_control_fields(self):
+        from anchor_parallel import save_red
+        r, root = self.worker(True)
+        test = self.commit(root, "test_T3", "test_T3", "Test")
+        for field in (dict(Batch="yes"), dict(Commits=test), dict(Implementation=test),
+                      dict(Observed="failed | Result: pass")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                save_red(self.store, r, "T3", "host-T3", test, dict(self.RED, **field))
+            self.assertEqual(self.store.read(), r)
+        saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+        self.assertEqual(saved["state"]["workers"]["T3"]["red"]["fields"], self.RED)
+
+    def test_collection_requires_the_corrected_test(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        original = self.commit(root, "test_T3", "test_T3", "Test")
+        record = a.save_red(self.store, record, "T3", "host-T3", original, self.RED)
+        fix = self.commit(root, "test_T3", "test_T3_other", "Replace")
+        self.commit(root, "app", "ready", "Implement")
+        proof = self.result(root, "T3", original, fixes=[fix])
+        with self.assertRaisesRegex(ValueError, "test reference"):
+            a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(self.restart(), record)
+        git(root, "reset", "--hard", fix)
+        restored = self.commit(root, "test_T3", "test_T3", "Restore")
+        self.commit(root, "app", "ready", "Implement")
+        proof = self.result(root, "T3", original, fixes=[fix, restored])
+        ready = a.collect(self.store, record, "T3", "host-T3", proof, approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["proof"]["test"], original)
+
+    def test_red_requires_the_expected_failure(self):
+        import anchor_parallel as a
+        record, root = self.worker(True)
+        test = self.commit(root, "test_T3", "test_T3", "Test")
+        for outcome in ("pass", "0 failures", "skipped", "syntax error", "missing dependency",
+                        "1 failure: other test"):
+            with self.assertRaisesRegex(ValueError, "failure"):
+                a.save_red(self.store, record, "T3", "host-T3", test, dict(self.RED, Observed=outcome))
+            self.assertEqual(self.restart(), record)
+        saved = a.save_red(self.store, record, "T3", "host-T3", test, self.RED)
+        self.assertEqual(self.restart(), saved)
+        self.assertEqual(saved["state"]["workers"]["T3"]["red"]["commit"], test)
+
+    def test_red_is_saved_after_the_test_commit(self):
+        from anchor_parallel import save_red
+        for companion in (False, True):
+            with self.subTest(companion=companion):
+                self.setUp()
+                r, root = self.worker(companion)
+                test = self.commit(root, "test_T3", "test_T3", "Test")
+                saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                item = saved["state"]["workers"]["T3"]
+                self.assertEqual(item["red"], dict(commit=test, fields=self.RED))
+                self.assertEqual(item["stage"], "running")
+                self.assertEqual(self.restart(), saved)
+                self.assertEqual(save_red(self.store, saved, "T3", "host-T3", test, self.RED), saved)
+
+    def test_red_is_refused_after_an_implementation_commit(self):
+        from anchor_parallel import save_red
+        for companion in (False, True):
+            with self.subTest(companion=companion):
+                self.setUp()
+                r, root = self.worker(companion)
+                test = self.commit(root, "test_T3", "test_T3", "Test")
+                self.commit(root, "T3.txt", "T3", "Implement")
+                with self.assertRaises(ValueError):
+                    save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                self.assertEqual(self.store.read(), r)
+                git(root, "reset", "-q", "--hard", test)
+                (root / "scratch").write_text("edit")
+                with self.assertRaises(ValueError):
+                    save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                (root / "scratch").unlink()
+                for owner, commit, fields in (("other", test, self.RED), ("host-T3", test[:12], self.RED),
+                                              ("host-T3", test, {}),
+                                              ("host-T3", test, dict(self.RED, Observed="/Users/me/log")),
+                                              ("host-T3", test, {"bad key": "value"})):
+                    with self.assertRaises(ValueError):
+                        save_red(self.store, r, "T3", owner, commit, fields)
+                    self.assertEqual(self.store.read(), r)
+                saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                self.assertEqual(saved["state"]["workers"]["T3"]["red"]["commit"], test)
+
+    def test_red_survives_restart_and_transfer(self):
+        from anchor_parallel import resume, save_red, stop, transfer
+        r, root = self.worker(True)
+        test = self.commit(root, "test_T3", "test_T3", "Test")
+        save_red(self.store, r, "T3", "host-T3", test, self.RED)
+        expected = dict(commit=test, fields=self.RED)
+        moved = transfer(self.store, self.restart(), "T3", "next", inactive=True)
+        self.assertEqual(moved["state"]["workers"]["T3"]["red"], expected)
+        stopped = stop(self.store, moved, "T3", inactive={"T3"})
+        resumed = resume(self.store, self.restart(), stopped["binding"], {"T3": "fresh"}, "T3", verified=True)
+        self.assertEqual(resumed["state"]["workers"]["T3"]["red"], expected)
+        self.assertEqual(save_red(self.store, resumed, "T3", "fresh", test, self.RED), resumed)
+        with self.assertRaises(ValueError):
+            save_red(self.store, resumed, "T3", "fresh", test, dict(self.RED, Observed="2 failures"))
+        self.assertEqual(self.restart(), resumed)
+
+    def test_collection_requires_the_saved_red(self):
+        from anchor_parallel import collect, save_red
+        r, root = self.worker(True)
+        base = r["state"]["workers"]["T3"]["checkout"]["base"]
+        test = self.commit(root, "test_T3", "test_T3", "Test")
+        self.commit(root, "T3.txt", "T3", "Implement")
+        for kind in ("build", "tests-only"):
+            with self.assertRaises(ValueError):
+                collect(self.store, r, "T3", "host-T3", self.result(root, "T3", test, kind), approved=True)
+            self.assertEqual(self.store.read(), r)
+        git(root, "reset", "-q", "--hard", test)
+        r = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+        git(root, "reset", "-q", "--hard", base)
+        other = self.commit(root, "test_T3", "another test", "Test")
+        self.commit(root, "T3.txt", "T3", "Implement")
+        with self.assertRaises(ValueError):
+            collect(self.store, r, "T3", "host-T3", self.result(root, "T3", other), approved=True)
+        git(root, "reset", "-q", "--hard", test)
+        self.commit(root, "T3.txt", "T3", "Implement")
+        for kind in ("refactoring", "walkthrough", "recovered"):
+            with self.assertRaises(ValueError):
+                collect(self.store, r, "T3", "host-T3", self.result(root, "T3", test, kind), approved=True)
+        self.assertEqual(self.store.read(), r)
+        ready = collect(self.store, r, "T3", "host-T3", self.result(root, "T3", test), approved=True)
+        self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
+
+    def test_progress_message_carries_red_and_proof_fields(self):
+        import anchor_parallel as a
+        r, root = self.worker(True)
+        test = self.commit(root, "test_T3", "test_T3", "Test")
+        r = a.save_red(self.store, r, "T3", "host-T3", test, self.RED)
+        self.commit(root, "T3.txt", "T3", "Implement")
+        r = a.collect(self.store, r, "T3", "host-T3", self.result(root, "T3", test), approved=True)
+        r = a.confirm_launch(self.store, self.stage(r, "T8"), "T8", "host-T8")
+        other = Path(r["state"]["workers"]["T8"]["checkout"]["code"])
+        self.commit(other, "T8.txt", "T8", "Implement")
+        r = a.collect(self.store, r, "T8", "host-T8",
+                      self.result(other, "T8", None, "documentation", evidence=self.DOC), approved=True)
+        c = self.candidate(r, ["T3", "T8"], "combined")
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        self.save_landed(c)
+        message = git(self.repo, "log", "-1", "--format=%B")
+        tasks = json.loads(message.split("\n", 2)[2])["tasks"]
+        self.assertEqual(tasks["T3"]["proof"]["evidence"], self.RED)
+        self.assertEqual(tasks["T8"]["proof"]["evidence"], self.DOC)
+        team_log = git(self.team, "log", "--format=%B")
+        for private in ("Red ", "Criterion", "evidence", "001", "Approval"):
+            self.assertNotIn(private, team_log)
+
+    def test_automatic_approval_saves_red_without_a_question(self):
+        from anchor_parallel import save_red, status
+        for mode in ("auto", "manual"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                r, root = self.worker(True, mode=mode)
+                test = self.commit(root, "test_T3", "test_T3", "Test")
+                saved = save_red(self.store, r, "T3", "host-T3", test, self.RED)
+                item = saved["state"]["workers"]["T3"]
+                self.assertNotIn("question", {k for k, v in item.items() if v})
+                self.assertEqual(item["stage"], "running")
+                self.assertEqual(status(self.store), status(self.store))
+
+    def test_standalone_worker_commits_keep_their_records(self):
+        import anchor_parallel as a
+        self.layout(False)
+        r = self.reserve()
+        for task in ("T3", "T8"):
+            r = a.confirm_launch(self.store, self.stage(r, task), task, "host-" + task)
+            root = Path(r["state"]["workers"][task]["checkout"]["code"])
+            test = self.commit(root, "test_" + task, "test_" + task,
+                               f"Test\n\nRed 001 {task}: Criterion: AC1 | Test: test_{task} | Command: run tests"
+                               " | Revision: working tree | Expected: missing | Observed: 1 failure")
+            self.commit(root, task + ".txt", task,
+                        f"Implement\n\nGreen 001 {task}: Test: test_{task} | Command: run tests | Result: pass")
+            r = a.collect(self.store, r, task, "host-" + task, self.result(root, task, test), approved=True)
+        c = self.candidate(r, ["T3", "T8"], "combined")
+        a.advance(self.store, r, self.team, c, default="main", approved=True)
+        self.save_landed(c)
+        log = git(self.team, "log", "--format=%B")
+        for task in ("T3", "T8"):
+            self.assertIn(f"Red 001 {task}: Criterion: AC1", log)
+            self.assertIn(f"Green 001 {task}: Test: test_{task}", log)
 
 
 if __name__ == "__main__":

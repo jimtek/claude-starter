@@ -127,8 +127,10 @@ Builds run checks without starting reviewers. Request an optional interim
 review or the required final review with `/anchor review`. Anchor uses
 the reviewer for the application handling that request.
 
-Local stages follow the project’s risk policy. Eligible low- and medium-risk
-work can advance automatically. High-risk work waits for your approval. The
+A new project asks for your approval at each local stage. You can turn on
+automatic approvals: set `workflowApprovals` to true in `.anchor/risk-policy.json`.
+Then eligible low- and medium-risk work can advance automatically, and
+high-risk work waits for your approval. An upgrade keeps your value. The
 "Next:" line in CLAUDE.md names the command to run next, so you can pick up in
 a new session. Details: [docs/workflow.md](docs/workflow.md).
 

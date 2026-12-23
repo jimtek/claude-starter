@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "workflowApprovals": true,
+  "workflowApprovals": false,
   "requireHighRiskTestApproval": false,
   "rules": [
     {"name": "user-guide", "repo": "all", "paths": ["docs/user-guide/**/*.md"], "risk": "low"},

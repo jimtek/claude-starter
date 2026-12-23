@@ -40,7 +40,14 @@ rules throughout, including when reading instructions from the incoming version.
    baseline, current and incoming commands. Move only the known stock
    controller call to explicit maintenance. Keep team requirements and
    custom checks. Stop and resolve uncertain ownership before proceeding.
-   Keep approved specs, decisions, handoff notes and team paths.
+   Keep approved specs, decisions, handoff notes and team paths. Keep the
+   installed `workflowApprovals` value in `.anchor/risk-policy.json`, also
+   when the incoming policy changes it.
+   Compare test paths and matching permissions with the original host
+   decision, including intervening edits. Stop for explicit recovery if
+   that decision is missing. Show any widening or narrowing for approval.
+   Keep the old classification for earlier code. Bind approved changes to
+   the registered roots and exact revisions as in docs/permissions.md.
    Compare the whole proposed tree
    to the starting tree, including clean merges. Check for files that could
    overwrite local ignored files at the destination. If Git tracks
@@ -51,7 +58,8 @@ rules throughout, including when reading instructions from the incoming version.
    hooks, CI, skill instructions, settings and risk rules. Explain each
    conflict resolution, every command change, separate maintenance and
    project checks, any manual check, the destination branch and, for a
-   companion, the second merge parent. Show
+   companion, the second merge parent. Show the installed
+   `workflowApprovals` value and the value after the upgrade. Show
    start, baseline, target and resolved tree IDs. Ask for one high-risk
    approval covering that specific preview. Stop before running incoming
    code, loading a skill from it, or applying the result. Keep unresolved
@@ -100,6 +108,17 @@ Never overwrite the previous policy or silently reset the runtime.
    baseline advances in that same commit. Then run “Saved usage files”. Report
    the commit, checks and the project's next PR step. Publication is a
    separate approval.
+For a standalone upgrade keep the approved preview in the trusted host
+across verification and retry. For protected checks supply the original
+`source`, `baseline`, `target`, `start` and `tree` in
+`ANCHOR_UPGRADE_PREVIEW` as described in docs/workflow.md. The host
+matches the exact starting parent and resulting tree. The worker receives
+only the matched commit ID. A changed hook invalidates the exemption even
+when the baseline marker and project checks still pass. If the original
+decision cannot be verified, use ordinary task coverage or rebuild the
+preview and ask again. Keep the installed approval setting and custom
+runner. Never supply a companion preview for a team change.
+
 8. On retry, compare the committed baseline, branch tip, approved target
    and active installation before repeating any change. Verify the mode
    and runtime. Reconcile a partial activation against the approved preview.

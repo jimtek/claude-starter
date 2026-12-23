@@ -88,6 +88,11 @@ answers to parts 3 and 4, ask for them again before step 5.
    - Ask rules for the team's tests and test config. Write each as
      `Edit(//full/path/tests/**)`, with the full path from the root. `Edit(../...)`
      protects nothing. Set "Test paths:" in CLAUDE.md to the same paths.
+     Keep the approved team-relative patterns and both starting revisions
+     with the host registration. On relocation verify the same repositories,
+     confirm the new roots and update the full paths together. Retain the
+     original history. If the host lacks approval, stop and recover my
+     decision before protected verification. See docs/permissions.md.
    - Deny rules for the team's secret files, such as `Read(//full/path/.env)`.
    - Deny rules for the merge commands of the team's Git host. The starter
      already denies `gh pr merge`. Add ask rules for creating a PR on the team’s

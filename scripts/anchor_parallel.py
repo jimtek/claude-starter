@@ -12,6 +12,8 @@ from anchor_git import command as protected_git, protected_branch
 from anchor_local import atomic_save, digest, read_reference
 from pr_candidate import HASH, within
 
+INDEPENDENT_EVIDENCE_PROTOCOL = 2
+
 
 def approved_tasks(project):
     """Read the current feature only. Preserve task order in the mapping."""
@@ -256,6 +258,13 @@ def _git(root, *args):
         command = ["git", "-C", root, *args]
     else:
         command = protected_git(root, *args)
+    if "-z" in args and "--name-only" in args:
+        raw = subprocess.check_output(command)
+        names = raw.decode("utf-8")
+        if names and (not names.endswith("\0") or any(
+                not path or not path.isprintable() for path in names[:-1].split("\0"))):
+            raise ValueError("Unsupported or incomplete Git path")
+        return names
     return subprocess.check_output(command, text=True).strip()
 
 
@@ -565,7 +574,8 @@ def recover_launch(store, record, request, pending, *, outcome, worker=None, pro
 
 def _check_results(checks, revision):
     if not checks or any(
-            not c.get("command") or c.get("revision") != revision or c.get("status") != 0
+            not c.get("command") or c.get("revision") != revision
+            or type(c.get("status")) is not int or c["status"] != 0
             or type(c.get("count")) is not int or c["count"] < 1 for c in checks):
         raise ValueError("Require passing, nonempty checks for the tested revision")
 
@@ -594,6 +604,8 @@ def _test_history(code, worker, proof):
         prior = earlier.get("fixes", [])
         if fixes[:len(prior)] != prior:
             raise ValueError("Keep the approved test corrections in order")
+    if kind == "setup" and commits != [tip]:
+        raise ValueError("Require exactly one verified setup change")
     if kind in ("documentation", "setup", "verification"):
         if test is not None or fixes:
             raise ValueError("This task kind cannot supply test commits")
@@ -617,6 +629,197 @@ def _test_history(code, worker, proof):
     return commits
 
 
+# The record fields that a worker result saves before its implementation.
+RED_FIELDS = {"build": ("Criterion", "Test", "Command", "Revision", "Expected", "Observed"),
+              "tests-only": ("Behavior", "Test", "Command", "Revision", "Unchanged", "Defect", "Failure")}
+
+
+def _evidence_fields(fields):
+    if (not isinstance(fields, dict) or not fields
+            or not all(isinstance(key, str) and re.fullmatch(r"[A-Z][A-Za-z]*", key) for key in fields)):
+        raise ValueError("Supply named evidence fields")
+    if fields.keys() & {"Batch", "Commits", "Implementation", "Earlier", "Later", "Stub"}:
+        raise ValueError("Keep control fields separate from worker evidence")
+    values = {key: _progress_text(value) for key, value in fields.items()}
+    if any(" | " in value for value in values.values()):
+        raise ValueError("Keep field separators out of evidence values")
+    return values
+
+
+def _task_fields(worker, proof):
+    original = (worker.get("red") or {}).get("fields")
+    if proof["kind"] != "tests-only":
+        return original or proof.get("evidence") or {}
+    # Keep the original test ID, but require a new demonstration after a fix.
+    fields = proof.get("evidence") if proof.get("fixes") else original or proof.get("evidence")
+    if (not fields or fields.get("Revision") != proof["revision"]
+            or any(not fields.get(k) for k in RED_FIELDS["tests-only"])
+            or original and any(original.get(k) != fields[k] for k in ("Test", "Command"))):
+        raise ValueError("Repeat the tests-only proof on the final correction")
+    return {k: fields[k] for k in RED_FIELDS["tests-only"]}
+
+
+def _test_references(root, names, proof):
+    revisions = [proof["test"], *(fix["commit"] if isinstance(fix, dict) else fix
+                                  for fix in proof.get("fixes", []))]
+    if proof["kind"] == "tests-only" and proof["revision"] != revisions[-1]:
+        raise ValueError("Verify the final test revision")
+    remaining = {name.strip() for name in names.split(";")}
+    if any(not name or name.endswith(":") or any(not part.strip() for part in re.split(r"::|\.", name))
+           for name in remaining):
+        raise ValueError("Invalid test reference")
+    files = set()
+    for rev in revisions:
+        paths = _git(root, "diff-tree", "--no-commit-id", "--name-only", "-z",
+                     "--no-renames", "-r", "-m", "--root", rev, "--")
+        files.update(paths.split("\0")[:-1])
+    for path in files:
+        entry = _git(root, "--literal-pathspecs", "ls-tree", revisions[-1], "--", path)
+        if not entry.startswith(("100644 blob ", "100755 blob ")):
+            continue
+        content = subprocess.check_output(protected_git(root, "cat-file", "blob", entry.split()[2])).decode(errors="replace")
+        for name in list(remaining):
+            leaf = re.split(r"::|\.", name)[-1]
+            if re.search(r"(?<!\w)" + re.escape(leaf) + r"(?!\w)", content):
+                remaining.remove(name)
+    if remaining:
+        raise ValueError("Missing test reference at the final correction")
+
+
+def _read_red(project, team, record, task, revision):
+    from pr_candidate import required_checks
+    key = record["binding"]["feature"].split("/")[1][:3] + " " + task
+    return required_checks(project, team).get(key, {}).get("red")
+
+
+def _expected_failure(store, record, task, revision, fields):
+    from pr_candidate import red_result
+    selection = record["binding"]["required_checks"][task]
+    result = red_result(selection, _read_red(store.project, store.team, record, task, revision), revision)
+    if fields is not None:
+        count = result["count"]
+        observed = "1 failure" if count == 1 else f"{count} failures"
+        if (fields.get("Test") != result["test"] or fields.get("Command") != result["command"]
+                or fields.get("Expected") != result["failure"] or fields.get("Observed") != observed):
+            raise ValueError("record the expected failure for the selected test")
+    return result
+
+
+def save_red(store, record, task, owner, commit, fields):
+    """Save a worker's failing result after its test commit and before any implementation."""
+    _require_mutable(record, task)
+    state = record["state"]
+    worker = state.get("workers", {}).get(task)
+    if store.read() != record or not worker or state["owners"].get(task) != owner or worker["stage"] != "running":
+        raise ValueError("Confirm the current worker and its owner")
+    if not isinstance(commit, str) or not re.fullmatch(HASH, commit):
+        raise ValueError("Require the full test commit ID")
+    red = dict(commit=commit, fields=_evidence_fields(fields))
+    if "Expected" in fields or "Observed" in fields:
+        _expected_failure(store, record, task, commit, fields)
+    if worker.get("red"):
+        if worker["red"] != red:
+            raise ValueError("Keep the saved Red fields of the first test commit")
+        return record
+    checkout = worker["checkout"]
+    _require_clean_pair(checkout)
+    # Git shows that no implementation commit follows the test commit yet.
+    if (_git(checkout["code"], "rev-parse", "HEAD") != commit
+            or commit not in _git(checkout["code"], "rev-list", checkout["base"] + "..HEAD").splitlines()):
+        raise ValueError("Save Red only at the test commit, before any implementation commit")
+    return _update_worker(store, record, task, red=red)
+
+
+def _read_primary(project, team, record, task, revision):
+    """Read host evidence separately from the worker and combined reports."""
+    from pr_candidate import required_checks
+    key = record["binding"]["feature"].split("/")[1][:3] + " " + task
+    entry = required_checks(project, team).get(key, {})
+    for result in [entry.get("primary"), *entry.get("merges", [])]:
+        if result and result["revision"] == revision:
+            return result
+    raise ValueError("missing independent primary test result")
+
+
+def _primary(project, team, record, task, revision, checks):
+    from pr_candidate import primary_result
+    result = _read_primary(project, team, record, task, revision)
+    primary_result(record["binding"]["required_checks"][task], result, revision)
+    if result["command"] not in {c["command"] for c in checks}:
+        raise ValueError("primary command missing from checks")
+    return result
+
+
+def _require_commands(record, task, checks, revision, red=None):
+    """The coordinator records the selection before worker results arrive."""
+    selection = record["binding"].get("required_checks", {}).get(task, {})
+    test, command, also = (selection.get(key) for key in ("test", "command", "also"))
+    if (not isinstance(test, str) or not test.strip() or not isinstance(command, str) or not command.strip()
+            or not isinstance(also, list) or not all(isinstance(c, str) and c.strip() for c in also)):
+        raise ValueError("Restore the required checks from the approved task")
+    if red is not None and (red.get("Test"), red.get("Command")) != (test, command):
+        raise ValueError("The required test differs from the failing result")
+    ran = {c["command"] for c in checks}
+    observed = selection.get("observed", {})
+    matched = command in ran or (observed.get("revision") == revision and observed.get("test") == test
+                                 and observed.get("command") in ran)
+    if not matched or not set(also) <= ran:
+        raise ValueError("Incomplete evidence. Repeat the required test, callers and lint before integration")
+
+
+def _prior_scope(project, code, binding, revision):
+    """Use the coordinator's approved pair captured before launching the worker."""
+    path = binding["feature"] + "/spec.md"
+    workflow, baseline = binding["project_commit"], binding["code_commit"]
+    try:
+        approval = _git(project, "log", "-1", "--format=%H", "--grep=^Approval: user$", workflow, "--", path)
+        if (not approval or baseline == revision
+                or _git(project, "rev-parse", approval + ":" + path) != _git(project, "rev-parse", workflow + ":" + path)):
+            raise ValueError
+        _git(code, "merge-base", "--is-ancestor", baseline, revision)
+    except (ValueError, subprocess.CalledProcessError):
+        raise ValueError("Restore the approved scope and earlier registered revision") from None
+    return dict(workflow=approval, code=baseline, implementation=revision)
+
+
+def _setup_evidence(store, record, task, proof):
+    from pr_candidate import required_checks
+    feature = record["binding"]["feature"]
+    key = feature.split("/")[1][:3] + " " + task
+    setup = required_checks(store.project, store.team).get(key, {}).get("setup")
+    fields = proof.get("evidence", {})
+    if (not setup or setup["command"] != fields.get("Check")
+            or setup["command"] not in {c["command"] for c in proof["checks"]}
+            or setup["before"]["observation"] != fields.get("Before")
+            or setup["after"]["observation"] != fields.get("After")
+            or setup["after"]["revision"] != proof["revision"]):
+        raise ValueError("repeat the approved setup demonstration")
+    path = feature + "/tasks.md"
+    approved = setup["approval"]
+    if (not re.search(r"(?m)^Approval: user$", _git(store.project, "show", "-s", "--format=%B", approved))
+            or _git(store.project, "merge-base", "--is-ancestor", approved, record["binding"]["project_commit"])):
+        raise ValueError("restore setup approval before collection")
+    text = _git(store.project, "show", approved + ":" + path)
+    section = re.search(rf"(?ms)^## {task}:.*?(?=^## |\Z)", text)
+    if (not section or re.findall(r"(?m)^- Tests: (.+)$", section[0]) != [setup["command"]]
+            or re.search(r"(?m)^- Criteria:.*AC[0-9]", section[0])):
+        raise ValueError("check the approved setup task")
+    return setup
+
+
+def _exception_outcome(kind, fields):
+    if kind == "setup" and (fields.get("Result") != "pass" or not fields.get("Before")
+                            or not fields.get("After")):
+        raise ValueError("setup requires a successful final demonstration")
+    if kind == "documentation" and fields.get("Checks") not in ("pass", "none available"):
+        raise ValueError("Documentation proof requires passing checks or none available")
+    if kind == "tests-only" and (fields.get("Unchanged") != "pass" or
+                                 not re.fullmatch(r"fail|[1-9]\d* failures?", fields.get("Failure", ""))):
+        raise ValueError("Tests-only proof requires a pass and an expected failure")
+    if kind == "verification" and fields and fields.get("Result") != "pass":
+        raise ValueError("Verification proof requires a passing result")
+
+
 def collect(store, record, task, owner, proof, *, approved):
     """The main agent confirms the scope and effective controls before collection."""
     _require_mutable(record, task)
@@ -638,6 +841,23 @@ def collect(store, record, task, owner, proof, *, approved):
     base = checkout["base"]
     _require_clean_pair(checkout)
     commits = _test_history(code, worker, proof)
+    required = RED_FIELDS.get(proof.get("kind"))
+    if required and store.project != store.team:
+        red = worker.get("red") or {}
+        if red.get("commit") != proof.get("test") or not all(red.get("fields", {}).get(key) for key in required):
+            raise ValueError("Save the Red fields of this test commit before collection")
+    if proof["kind"] == "build":
+        _prior_scope(store.project, code, record["binding"], revision)
+    _exception_outcome(proof["kind"], _task_fields(worker, proof))
+    if proof["kind"] == "setup":
+        _setup_evidence(store, record, task, proof)
+    if required:
+        fields = worker["red"]["fields"] if store.project != store.team else None
+        _require_commands(record, task, proof["checks"], revision, fields)
+        if proof["kind"] == "build":
+            _expected_failure(store, record, task, proof["test"], fields)
+        _test_references(code, record["binding"]["required_checks"][task]["test"], proof)
+        _primary(store.project, store.team, record, task, revision, proof["checks"])
     changes = _git(code, "diff", "--no-renames", "--name-only", "-z", base, revision).split("\0")
     return _update_worker(store, record, task, stage="ready", proof=proof, recheck=False,
                           test_history=dict(test=proof.get("test"), fixes=proof.get("fixes", [])),
@@ -678,7 +898,8 @@ def reassess(store, record, tasks, previous, question, scope, *, project_commit,
             or (project != team and _git(project, "branch", "--show-current") != "main")):
         raise ValueError("Recheck the approved repository pair and revision")
     feature = binding["feature"]
-    current = (project / "CLAUDE.md").read_text().partition("## Current work\n")[2].partition("\n## ")[0]
+    from pr_candidate import current_work
+    current = current_work((project / "CLAUDE.md").read_text())
     if f"- Spec: {feature}" not in current.splitlines():
         raise ValueError("Active feature changed")
     approved_set = approved_tasks(project)
@@ -900,6 +1121,9 @@ def resume(store, record, binding, owners, task=None, *, verified):
             raise ValueError(f"Missing worktree for {key}: {root}")
         revision = _git(root, "rev-parse", "HEAD")
         verify_checkout(info, root, revision, verified)
+        saved = item.get("red")
+        if saved and ("Expected" in saved["fields"] or "Observed" in saved["fields"]):
+            _expected_failure(store, record, key, saved["commit"], saved["fields"])
         stage = item.pop("before_stop")
         if stage == "ready" and _evidence_issue(item):
             raise ValueError(f"Stale proof for {key}. Recheck the worker result.")
@@ -1008,30 +1232,50 @@ def combine(record, project, team, parent, ids, check, *, approved, requires, in
     code.parent.mkdir(parents=True, exist_ok=True)
     _git(team, "worktree", "add", "-q", "--detach", code, base)
     registrations = _registrations(dict(project=str(pair), code=str(code)), record["roots"])
-    for task in selected:
+    intermediate = []
+    previous = base
+    for index, task in enumerate(selected, 1):
         tip = record["state"]["workers"][task]["proof"]["revision"]
         try:
             _git(code, "merge", "--no-edit", "--ff", tip)
         except subprocess.CalledProcessError as error:
             raise ValueError(f"Cannot combine {task}. Inspect {code}") from error
-    revision = _git(code, "rev-parse", "HEAD")
-    project_commit = project_base if project != team else revision
-    candidate = dict(base=base, revision=revision, project_commit=project_commit, registrations=registrations,
-                     selected=selected, code=str(code), project=str(pair),
-                     target=binding["target"], source=record["checksum"],
-                     live_roots=[str(project.resolve()), str(team.resolve())])
-    _verify_combined(record, candidate)
-    report = check(pair, code, revision, tuple(selected))
-    _check_results(report.get("checks"), revision)
-    if report.get("project_commit") != project_commit:
-        raise ValueError("Combined inputs changed or wrong project revision")
-    _verify_combined(record, candidate)
-    return dict(candidate, report=report)
+        revision = _git(code, "rev-parse", "HEAD")
+        merged = revision not in (previous, tip)
+        previous = revision
+        if index < len(selected) and not merged:
+            continue
+        project_commit = project_base if project != team else revision
+        candidate = dict(base=base, revision=revision, project_commit=project_commit, registrations=registrations,
+                         selected=selected[:index], code=str(code), project=str(pair),
+                         target=binding["target"], source=record["checksum"],
+                         live_roots=[str(project.resolve()), str(team.resolve())])
+        _verify_combined(record, candidate)
+        report = check(pair, code, revision, tuple(selected[:index]))
+        _check_results(report.get("checks"), revision)
+        if report.get("project_commit") != project_commit:
+            raise ValueError("Combined inputs changed or wrong project revision")
+        _verify_combined(record, candidate)
+        for key in selected[:index]:
+            if record["state"]["workers"][key]["proof"]["kind"] in RED_FIELDS:
+                _require_commands(record, key, report["checks"], revision)
+                _primary(project, team, record, key, revision, report["checks"])
+        if index == len(selected):
+            return dict(candidate, report=report, intermediate=intermediate)
+        intermediate.append(dict(revision=revision, checks=_progress_checks(report["checks"], revision, code)))
 
 
 def _progress_files(original, current, selected, feature):
     """Apply only the selected task sections. Accept exact replay after a partial save."""
+    from pr_candidate import current_work
     tasks, plan, pointer = current
+    def progress_body(text):
+        lines = current_work(text).splitlines(keepends=True)
+        return [None if re.fullmatch(r"- Task: (?:none|T[1-9]\d*)\n?", line) else
+                False if re.fullmatch(rf"- Next: /anchor (?:build T[1-9]\d*|review {re.escape(feature)})\n?", line)
+                else line for line in lines]
+    if progress_body(pointer) != progress_body(original[2]):
+        raise ValueError("Reconcile changed progress instructions before saving")
     for key, worker in selected.items():
         proof = worker["proof"]
         pattern = rf"(?ms)^## {key}: ([^\n]+)\n.*?(?=^## |\Z)"
@@ -1128,7 +1372,16 @@ def _progress_commit(project, branch, head, paths, planned, message, store, reco
         if _git(project, "symbolic-ref", "-q", "HEAD") != branch:
             raise ValueError("Project branch changed before progress save")
         try:
-            _git(project, "update-ref", "-m", "Record integrated task progress", branch, revision, head)
+            guard = nullcontext()
+            pending = record["state"]["pending"]
+            if project != store.team and any(
+                    record["state"]["workers"][key]["proof"]["kind"] == "verification"
+                    for key in pending["selected"]):
+                target = record["binding"]["target"]
+                guard = _prepared_ref(store.team, f"verify refs/heads/{target} {pending['revision']}",
+                                      "Recheck the team revision before saving verification")
+            with guard:
+                _git(project, "update-ref", "-m", "Record integrated task progress", branch, revision, head)
         except subprocess.CalledProcessError as error:
             raise ValueError("Progress update refused. Recheck the branch and pending work") from error
         subprocess.run(["git", "-C", project, "hook", "run", "--ignore-missing", "post-commit"], env=env)
@@ -1187,6 +1440,10 @@ def _progress_evidence(team, key, item, revision):
     public = dict(task=key, kind=proof["kind"], revision=tip, test=proof.get("test"),
                   decisions=[_progress_text(value) for value in decisions],
                   checks=_progress_checks(proof["checks"], tip, checkout["code"]))
+    evidence = _task_fields(item, proof)
+    _exception_outcome(proof["kind"], evidence or {})
+    if evidence:
+        public["evidence"] = _evidence_fields(evidence)
     if proof.get("sequence"):
         public["sequence"] = _progress_text(proof["sequence"], diagram=True)
     if proof.get("fixes"):
@@ -1222,6 +1479,118 @@ def _verification_pending(record):
     return not pending.get("verified_attempt") or pending["verified_attempt"] != _verification_attempt(record)
 
 
+def _progress_data(record, team, pending):
+    feature = record["binding"]["feature"]
+    revision = pending["revision"]
+    selected = {key: record["state"]["workers"][key] for key in pending["selected"]}
+    evidence = {key: _progress_evidence(team, key, item, revision) for key, item in selected.items()}
+    checks = _progress_checks(pending["report"]["checks"], revision, pending["code"])
+    data = dict(revision=revision, tasks=evidence, checks=checks)
+    if "intermediate" in pending:
+        data["destination"] = pending["base"]
+        if pending["intermediate"]:
+            data["intermediate"] = [dict(revision=step["revision"], checks=_progress_checks(
+                step["checks"], step["revision"], pending["code"])) for step in pending["intermediate"]]
+    message = "Record integrated task progress\n\n" + json.dumps(data, sort_keys=True, ensure_ascii=False)
+    return (feature + "/tasks.md", feature + "/plan.md", "CLAUDE.md"), evidence, message
+
+
+def _verify_progress(store, record, candidate, notices):
+    """Check the proposed pair without touching the original indexes or refs."""
+    import tempfile
+    from pr_candidate import snapshot, mapped_test_paths, path_approvals, workflow_base
+
+    import pr_candidate as verifier
+    if verifier.INDEPENDENT_EVIDENCE_PROTOCOL != INDEPENDENT_EVIDENCE_PROTOCOL:
+        raise ValueError("incompatible evidence verifier")
+    project, team = Path(candidate["project"]), Path(candidate["code"])
+    paths, evidence, message = _progress_data(record, team, candidate)
+    feature = record["binding"]["feature"]
+    required = {feature.split("/")[1][:3] + " " + key: value
+                for key, value in record["binding"].get("required_checks", {}).items()}
+    combined = _progress_checks(candidate["report"]["checks"], candidate["revision"], team)
+    completed = {}
+    for key in candidate["selected"]:
+        if evidence[key]["proof"]["kind"] == "verification":
+            proof = evidence[key]["proof"]
+            fields = proof.get("evidence", {})
+            runs = [c for c in combined if c["command"] == fields.get("Command")]
+            if not runs or fields.get("Revision") != proof["revision"]:
+                raise ValueError(f"Repeat the {key} verification command on the combined revision, then integrate again")
+            if project != team:
+                name = feature.split("/")[1][:3] + " " + key
+                completed[name] = dict(runs[0], task=name, code=candidate["revision"])
+        if evidence[key]["proof"]["kind"] == "setup":
+            name = feature.split("/")[1][:3] + " " + key
+            required[name] = dict(setup=_setup_evidence(store, record, key, evidence[key]["proof"]))
+        if project != team and evidence[key]["proof"]["kind"] == "build":
+            name = feature.split("/")[1][:3] + " " + key
+            scope = _prior_scope(project, team, record["binding"], evidence[key]["proof"]["revision"])
+            required[name] = dict(required[name], scope=scope)
+        if evidence[key]["proof"]["kind"] in RED_FIELDS:
+            _require_commands(record, key, candidate["report"]["checks"], candidate["revision"])
+            name = feature.split("/")[1][:3] + " " + key
+            proof = evidence[key]["proof"]
+            if proof["kind"] == "build":
+                failed = _expected_failure(store, record, key, proof["test"], proof.get("evidence"))
+                required[name] = dict(required[name], red=failed)
+            primary = _primary(store.project, store.team, record, key, proof["revision"], proof["checks"])
+            if proof["kind"] == "tests-only":
+                from pr_candidate import required_checks
+                host = required_checks(store.project, store.team).get(name, {})
+                if not host.get("defect"):
+                    raise ValueError("Repeat the defect check at the final correction")
+                required[name] = dict(required[name], defect=host["defect"])
+            merges = []
+            for step in [*candidate["intermediate"], dict(revision=candidate["revision"],
+                                                          checks=candidate["report"]["checks"])]:
+                rev = step["revision"]
+                if rev != proof["revision"] and proof["revision"] in _git(team, "rev-list", rev).splitlines():
+                    merges.append(_primary(store.project, store.team, record, key, rev, step["checks"]))
+            required[name] = dict(required[name], primary=primary, merges=merges)
+    branch = record["state"]["default_branch"]
+    base = _git(team, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}")
+    patterns = mapped_test_paths(store.project, store.team, candidate["project_commit"])
+    history = path_approvals(store.project, store.team)
+    with tempfile.TemporaryDirectory() as directory:
+        copies = snapshot(project, team, Path(directory) / "proposal")
+        if (copies["code_commit"] != candidate["revision"]
+                or copies["project_commit"] != candidate["project_commit"]):
+            raise ValueError("Combined inputs changed before evidence verification")
+        workflow, code = Path(copies["project"]), Path(copies["code"])
+        files = [workflow / name for name in paths]
+        if any(path.resolve(strict=True) != path or not path.is_file() for path in files):
+            raise ValueError("Unexpected progress path")
+        original = tuple(path.read_bytes().decode() for path in files)
+        planned = _progress_files(original, original, evidence, feature)
+        for path, content in zip(files, planned):
+            path.write_bytes(content.encode())
+        _git(workflow, "add", "--", *paths)
+        subprocess.run(protected_git(workflow, "-c", "user.name=Anchor", "-c", "user.email=checks@example.invalid",
+                                     "commit", "--allow-empty", "-q", "-F", "-"), input=message.encode(), check=True)
+        holder = _git(workflow, "rev-parse", "HEAD")
+        for name, run in completed.items():
+            required[name] = dict(required.get(name, {}), verification=dict(run, workflow=holder))
+        subprocess.run(protected_git(code, "update-ref", "refs/anchor/base", base), check=True)
+        validator = Path(__file__).with_name("check-starter.sh").read_text()
+        verifier.require_checker_protocol(validator)
+        env = dict(PATH=os.environ["PATH"], HOME=directory, GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
+                   ANCHOR_CHECK_PLAN=json.dumps(required),
+                   ANCHOR_TEAM_TEST_PATHS="\n".join(patterns), ANCHOR_PATH_HISTORY=json.dumps(history))
+        anchor = workflow_base(store.project, store.team, candidate["project_commit"])
+        if anchor:
+            env["ANCHOR_WORKFLOW_REVISION"] = anchor
+        result = subprocess.run(["/bin/sh", "-c", validator, "checker", "--protected-evidence",
+                                 base, os.path.relpath(code, workflow)], cwd=workflow,
+                                capture_output=True, text=True, env=env)
+        if (result.returncode or "Workflow evidence verified" not in result.stdout.splitlines()
+                or result.stdout.splitlines().count(f"anchor-evidence-v{INDEPENDENT_EVIDENCE_PROTOCOL}") != 1):
+            raise ValueError("Combined evidence refused: " + result.stdout + result.stderr)
+        notices.extend(line for line in result.stdout.splitlines() if line.startswith("REVIEW "))
+        return digest([INDEPENDENT_EVIDENCE_PROTOCOL, message, planned])
+
+
 def save_progress(store, record, project, team):
     """Repair missing bookkeeping after a verified branch update."""
     from pr_candidate import team_repo
@@ -1245,11 +1614,7 @@ def save_progress(store, record, project, team):
     if not isinstance(revision, str) or not re.fullmatch(HASH, revision):
         raise ValueError("Recheck the integrated revision")
     selected = {key: state["workers"][key] for key in pending["selected"]}
-    evidence = {key: _progress_evidence(team, key, item, revision) for key, item in selected.items()}
-    checks = _progress_checks(pending["report"]["checks"], revision, pending["code"])
-    message = ("Record integrated task progress\n\n" + json.dumps(
-        dict(revision=revision, tasks=evidence, checks=checks), sort_keys=True, ensure_ascii=False))
-    paths = (feature + "/tasks.md", feature + "/plan.md", "CLAUDE.md")
+    paths, evidence, message = _progress_data(record, team, pending)
     head = _git(project, "rev-parse", "HEAD")
     saved = _git(project, "log", "-1", "--format=%B") == message
     parent = _git(project, "rev-parse", "HEAD^") if saved else head
@@ -1271,6 +1636,8 @@ def save_progress(store, record, project, team):
     if f"- Spec: {feature}" not in working[2].partition("## Current work\n")[2].partition("\n## ")[0].splitlines():
         raise ValueError("Active feature changed during progress save")
     planned = _progress_files(original, original, evidence, feature)
+    if pending.get("progress_proof") and pending["progress_proof"] != digest([INDEPENDENT_EVIDENCE_PROTOCOL, message, planned]):
+        raise ValueError("Recheck the original verified progress evidence")
     updates = _progress_files(original, working, evidence, feature)
     branch = "refs/heads/" + (record["binding"]["target"] if project == team else "main")
     index = Path(_git(project, "rev-parse", "--path-format=absolute", "--git-path", "index"))
@@ -1405,7 +1772,8 @@ def _check_companion(store, record, candidate):
         raise ValueError("Live companion branch, revision or repository pair changed")
 
     feature = record["binding"]["feature"]
-    current = (project / "CLAUDE.md").read_text().partition("## Current work\n")[2].partition("\n## ")[0]
+    from pr_candidate import current_work
+    current = current_work((project / "CLAUDE.md").read_text())
     if f"- Spec: {feature}" not in current.splitlines():
         raise ValueError("Active companion feature changed")
     tasks = approved_tasks(project)
@@ -1460,7 +1828,12 @@ def advance(store, record, team, candidate, *, default, approved):
         raise ValueError("Recheck the combined candidate")
     _verify_combined(record, candidate)
     _guard_target(team, target, base, revision)
-    pending = _save(store, record, pending=dict(candidate, operation="advance"))
+    notices = []
+    proof = _verify_progress(store, record, candidate, notices)
+    _verify_combined(record, candidate)
+    # Keep checker notices out of the team commit and worker-supplied report.
+    pending = _save(store, record, pending=dict(candidate, operation="advance",
+                                                progress_proof=proof, notices=notices))
     directory = os.open(store.path.parent, os.O_RDONLY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)

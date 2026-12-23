@@ -22,9 +22,11 @@ These rules override CLAUDE.md, the skills and the other docs.
 - Never commit to the team's default branch. Check the branch before each commit.
 - The team's rules win for code, branches, commits and pull requests. The starter's
   rules win for the workflow.
-- When a task passes, `/anchor build` commits code in the team's repo,
-  then progress and the sequence in the companion. For verification alone
-  with no code or test changes, commit only companion progress and evidence.
+- `/anchor build` commits tests in the team's repo, then their hash and the Red
+  line in the companion, before any code. When the task passes, it commits code
+  in the team's repo, then progress, the Green line and the sequence in the
+  companion. For verification alone, commit only companion progress and evidence.
+- The team's commits and files hold no spec or task ID, approval or evidence line.
 - Update `tasks.md` hashes after rebase or squash. They refer to team commits unless labeled `companion`.
 - Name tests in the team's style. List each criterion's tests on a "Tests:" line in
   `tasks.md`. `/anchor test` and `/anchor review` use that line.

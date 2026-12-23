@@ -3460,6 +3460,106 @@ run_case "an amend corrects an unreadable record before the push" pass \
   'finished standalone && whole=$(git log -1 --format=%B) && wrong "s/ | Result: / | Results: /" &&
    git commit -q --amend -m "$whole" && both_bases verified "by 999 T1: "'
 
+section "Test path patterns"
+# test_path PATTERN: the only approved test path, relative to the code repo.
+test_path() {
+  path=$1
+  if [ "$layout" = companion ]; then path="/$(cd ../team && pwd -P)/$1"; fi
+  test_paths "\`$path\`" && settings add ask "Edit($path)" && commit_all "Set the test path" && base_here
+}
+# put FILE TEXT: writes a file with its folders.
+put() { mkdir -p "$(dirname "$1")" && printf '%s\n' "$2" > "$1"; }
+# test_first FILE [OTHER]: a test commit with FILE, and OTHER if it is given, then the implementation.
+test_first() {
+  planned_feature && (cd "$code_repo" && put "$1" "test_count: one word gives 1" && { [ -z "${2-}" ] || put "$2" early; }) || return 1
+  if [ "$layout" = standalone ]; then
+    commit_all "Test the word count
+
+$red_line" && test_commit=$(git rev-parse HEAD) && put code/count.txt count &&
+      first_task "- Test commit: $test_commit" && first_task "- Done: yes" && commit_all "Count the words
+
+$green_line"
+  else
+    (cd ../team && commit_all "Test the word count") && first_task "- Test commit: $(git -C ../team rev-parse HEAD)" &&
+      commit_all "Record the failing test
+
+$red_line" && team_green
+  fi
+}
+# like_git PATTERN: one test commit holds every file. The refusal must list
+# the files that Git does not ignore with this pattern.
+like_git() {
+  test_path "$1" && planned_feature && git init -q ../by-git && git -C ../by-git config core.ignoreCase false || return 1
+  while IFS= read -r file; do (cd "$code_repo" && put "$file" x) && (cd ../by-git && put "$file" x) || return 1; done <<LIST
+tests/count.py
+tests/test_count.py
+tests/unit/test_count.py
+tests/unit/deep/test_count.py
+mytests/count.py
+my tests/count.py
+src/tests/count.py
+test_count.py
+test_9.py
+pkg/a/test_count.py
+conftest.py
+src/count.test.ts
+src/lib/count.test.ts
+src/a/b/count.test.ts
+src/count.ts
+lib/count.test.ts
+count.test.ts
+Spec/count_spec.rb
+__tests__/count.js
+src/__tests__/count.js
+packages/a/tests/x.ts
+packages/a/b/tests/x.ts
+packages/a/src/count.test.ts
+packages/a/src/lib/count.test.ts
+docs/tests.md
+LIST
+  if [ "$layout" = standalone ]; then red && green; else team_red && team_green; fi || return 1
+  mkdir -p ../by-git/tests && touch ../by-git/tests/test_count.py &&
+    git -C ../by-git ls-files -o -i -x "$1" > ../ignored || return 1
+  outside=$(git -C "$code_repo" show --format= --name-only HEAD~1 | grep -Fxv -f ../ignored | sed 's/^/ /' | tr -d '\n')
+  refused "$tf has a combined commit" &&
+    [ "$(sed -n 's/^FAIL .*outside the test paths://p' "$tmp/check.out")" = "$outside" ]
+}
+for layout in standalone companion; do
+  for pattern in 'tests/**' 'tests/*' 'my tests/**' 'spec/**' conftest.py 'test_*.py' 'test_[a-z]*.py' \
+    'src/*.test.ts' 'src/**/*.test.ts' '**/*.test.ts' '**/__tests__/**' 'packages/*/tests/**' \
+    'packages/**/src/**/*.test.ts' tests/ '/tests/**'; do
+    case $layout$pattern in companion/* | companion*/) continue ;; esac
+    run_case "$layout reads $pattern as Git does" "$tf has a combined commit" 'layout_project && like_git "$pattern"'
+  done
+  for pair in 'src/**/*.test.ts src/count.test.ts' '**/*_test.go count_test.go'; do
+    pattern=${pair% *} file=${pair##* }
+    run_case "$layout builds test first with $file in $pattern" pass \
+      'layout_project && test_path "$pattern" && test_first "$file" && both_bases verified "by 999 T1: "'
+    run_case "$layout refuses other code beside $file in $pattern" "$tf has a combined commit" \
+      'layout_project && test_path "$pattern" && test_first "$file" code/early.txt &&
+       both_bases refused "$tf has a combined commit" && grep -q "outside the test paths: code/early.txt$" "$tmp/check.out"'
+    run_case "$layout accepts a tests-only task with $file in $pattern" pass \
+      'layout_project && test_path "$pattern" && kind_feature AC1 && (cd "$code_repo" && put "$file" test_count && commit_all "Test the word count") &&
+       tip=$(git -C "$code_repo" rev-parse HEAD) && claim= && if [ $layout = companion ]; then claim=" | Commits: $tip"; fi &&
+       first_task "- Test commit: $tip" && proof "$(tests_proof | sed "s/Revision: [0-9a-f]*/Revision: $tip/")$claim" && both_bases verified "by 999 T1: "'
+    run_case "$layout covers the separate test commit of a recovery with $file in $pattern" pass \
+      'layout_project && test_path "$pattern" && planned_feature &&
+       (cd "$code_repo" && put "$file" test_count && commit_all "Test the word count") && early=$(git -C "$code_repo" rev-parse HEAD) &&
+       (cd "$code_repo" && put code/count.txt count && commit_all "Count the words") && first_task "- Test commit: $early" && first_task "- Done: yes" &&
+       recovered "" "$early" "$(git -C "$code_repo" rev-parse HEAD)" && both_bases verified "$rv_notice"'
+    run_case "$layout refuses a refactoring that changes $file in $pattern" "$ep refactoring has a commit that changes a test path" \
+      'layout_project && test_path "$pattern" && (cd "$code_repo" && put "$file" test_count && commit_all "Add an older test" && base_here) && kind_feature AC1 &&
+       prior=$(git -C "$code_repo" rev-parse HEAD) && (cd "$code_repo" && put "$file" "test_count changed" && commit_all "Simplify the count") &&
+       proof "$(refactor_proof "$prior" "$(git -C "$code_repo" rev-parse HEAD)")" && both_bases refused "$ep refactoring has a commit that changes a test path"'
+  done
+done
+run_case "personal Git settings do not decide which files are tests" "$tf has a combined commit" \
+  'layout=standalone; layout_project && test_path "*_test.go" && test_first count_test.go other_TEST.go &&
+   mkdir -p ../template/info && echo "*" > ../template/info/exclude && echo "*" > ../personal &&
+   printf "[init]\n\ttemplateDir = %s\n[core]\n\texcludesFile = %s\n\tignoreCase = true\n" "$PWD/../template" "$PWD/../personal" > ../gitconfig &&
+   (export GIT_CONFIG_GLOBAL="$PWD/../gitconfig" && refused "$tf has a combined commit") &&
+   grep -q "outside the test paths: other_TEST.go$" "$tmp/check.out"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

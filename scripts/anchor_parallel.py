@@ -2196,6 +2196,26 @@ def remove_window_files(checkout, folder, *, live):
     return True
 
 
+def uses_windows(operation, record, *, platform, entrypoint):
+    raise NotImplementedError("uses_windows")
+
+
+def confirmed_mode(replies):
+    raise NotImplementedError("confirmed_mode")
+
+
+def check_worker_mode(expected, found):
+    raise NotImplementedError("check_worker_mode")
+
+
+def window_session(sessions, session):
+    raise NotImplementedError("window_session")
+
+
+def open_window(sessions, workspace, session, folder, *, run=subprocess.run, sleep=None):
+    raise NotImplementedError("open_window")
+
+
 def parse_request(request):
     """Validate the entire action before calling a host or touching Git."""
     words = request.split()

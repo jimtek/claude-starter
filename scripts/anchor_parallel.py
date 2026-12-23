@@ -2366,6 +2366,26 @@ def typed_approvals(record, projects, session):
                 replies=replies)
 
 
+def task_mark(projects, session, task):
+    raise NotImplementedError("not implemented")
+
+
+def worker_inactive(sessions, projects, session, mark):
+    raise NotImplementedError("not implemented")
+
+
+def next_window_owner(record, task):
+    raise NotImplementedError("not implemented")
+
+
+def window_status(store, sessions, projects, session):
+    raise NotImplementedError("not implemented")
+
+
+def window_step(state, command):
+    raise NotImplementedError("not implemented")
+
+
 def uses_windows(operation, record, *, platform, entrypoint):
     """A start depends on the host. For an open batch its saved request decides."""
     if operation == "start":

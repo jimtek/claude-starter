@@ -5372,5 +5372,167 @@ class RedEvidenceTests(IntegrationFixture):
             self.assertIn(f"Green 001 {task}: Test: test_{task}", log)
 
 
+class WindowTests(unittest.TestCase):
+    """Read the session records that Claude Code writes, in the forms that it uses."""
+
+    SESSION = "4ea72d58-9a13-47a3-b4f6-817ffc8e2529"
+    MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.projects = Path(temporary.name) / "projects"
+        self.path = self.projects / "-work-app" / (self.SESSION + ".jsonl")
+        self.path.parent.mkdir(parents=True)
+
+    def message(self, text, mode="acceptEdits", origin="human", **fields):
+        entry = dict(type="user", isSidechain=False, sessionId=self.SESSION,
+                     message=dict(role="user", content=text), **fields)
+        if mode:
+            entry["permissionMode"] = mode
+        if origin:
+            entry["origin"] = dict(kind=origin)
+        return entry
+
+    def answer(self, text, **fields):
+        return dict(dict(type="assistant", isSidechain=False, sessionId=self.SESSION,
+                         message=dict(role="assistant", content=[dict(type="text", text=text)])), **fields)
+
+    def queued(self, text, origin="human"):
+        """Text that arrives while the session is busy has its own entry type and no mode."""
+        prompt = [dict(type="text", text=text)] if origin == "human" else text
+        return dict(type="attachment", isSidechain=False, sessionId=self.SESSION,
+                    attachment=dict(type="queued_command", commandMode="prompt",
+                                    origin=dict(kind=origin), prompt=prompt))
+
+    def tool_result(self, text):
+        return self.message([dict(type="tool_result", content=text)], mode=None, origin=None)
+
+    def write(self, *entries, path=None):
+        lines = [entry if isinstance(entry, str) else json.dumps(entry, ensure_ascii=False) for entry in entries]
+        (path or self.path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def mode(self, *mark):
+        from anchor_parallel import window_mode
+        before = self.files()
+        result = window_mode(self.projects, self.SESSION, *mark)
+        self.assertEqual(self.files(), before)
+        return result
+
+    def replies(self, mark="q-1"):
+        from anchor_parallel import typed_replies
+        before = self.files()
+        result = typed_replies(self.projects, self.SESSION, mark)
+        self.assertEqual(self.files(), before)
+        return result
+
+    def files(self):
+        return {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                for path in self.projects.rglob("*") if path.is_file()}
+
+    def test_window_mode_of_marked_message(self):
+        for mode, other in zip(self.MODES, self.MODES[1:] + self.MODES[:1]):
+            for origin in ("peer", "human"):
+                with self.subTest(mode=mode, origin=origin):
+                    self.write(self.message("Start", other, None),
+                               self.message("Status question, mark q-1", mode, origin),
+                               self.answer("OK q-1"),
+                               self.message("Another message", other))
+                    self.assertEqual(self.mode("q-1"), mode)
+
+    def test_window_mode_of_repeated_mark(self):
+        self.write(self.message("Question q-1", "auto", "peer"), self.message("Question q-1", "default", "peer"))
+        self.assertEqual(self.mode("q-1"), "default")
+
+    def test_window_mode_unknown(self):
+        good = self.message("Question q-1", "acceptEdits", "peer")
+        cases = {
+            "no message with the mark": [self.message("Question q-2", "auto", "peer")],
+            "mark only in an answer": [self.message("Start"), self.answer("OK q-1")],
+            "mark only in a tool result": [self.message("Start"), self.tool_result("q-1")],
+            "mark only in a side conversation": [dict(good, isSidechain=True)],
+            "no mode": [self.message("Question q-1", None, "peer")],
+            "unknown mode name": [self.message("Question q-1", "newMode", "peer")],
+            "mode of another type": [dict(good, permissionMode=["auto"])],
+            "arrived while busy": [self.message("Start"), self.queued("Question q-1", "peer")],
+            "unreadable line": [good, '{"type": "user", "mess'],
+            "line that is not an object": [good, "[1]"],
+        }
+        for name, entries in cases.items():
+            with self.subTest(name):
+                self.write(*entries)
+                self.assertEqual(self.mode("q-1"), "unknown")
+        self.write(good)
+        self.assertEqual(self.mode("q-1"), "acceptEdits")
+        second = self.projects / "-other" / self.path.name
+        second.parent.mkdir()
+        self.write(good, path=second)
+        self.assertEqual(self.mode("q-1"), "unknown")
+        second.unlink()
+        self.path.unlink()
+        self.assertEqual(self.mode("q-1"), "unknown")
+
+    def test_window_mode_refuses_other_session_names(self):
+        from anchor_parallel import typed_replies, window_mode
+        self.write(self.message("Question q-1", "acceptEdits", "peer"), self.answer("q-1"), self.message("Yes"))
+        for session in ("*", "", "../" + self.SESSION, self.SESSION[:-1] + "?", None):
+            with self.subTest(session=session):
+                self.assertEqual(window_mode(self.projects, session, "q-1"), "unknown")
+                self.assertEqual(typed_replies(self.projects, session, "q-1"), [])
+
+    def test_newest_window_mode(self):
+        command = "<command-message>anchor</command-message>\n<command-name>/anchor</command-name>"
+        self.write(self.message("First", "auto"), self.answer("Done"),
+                   self.message("Second", "acceptEdits"), self.tool_result("Result"),
+                   self.message(command, None), self.answer("Working"))
+        self.assertEqual(self.mode(), "acceptEdits")
+        self.write(self.message("First", "acceptEdits"), self.message("Second", "newMode"))
+        self.assertEqual(self.mode(), "unknown")
+        self.write(self.message(command, None))
+        self.assertEqual(self.mode(), "unknown")
+
+    def test_typed_replies_after_mark(self):
+        self.write(self.message("Typed before"), self.answer("Is the test correct? q-1"),
+                   self.message("Yes, I approve", "acceptEdits"),
+                   self.message([dict(type="image", source={}), dict(type="text", text="See this")], "default"),
+                   self.answer("I commit the test"), self.queued("And rename it"))
+        self.assertEqual(self.replies(), [("Yes, I approve", "acceptEdits"), ("See this", "default"),
+                                          ("And rename it", "unknown")])
+
+    def test_typed_replies_use_the_last_question(self):
+        self.write(self.answer("First version q-1"), self.message("No, change it"),
+                   self.answer("Second version q-1"), self.message("Approved"))
+        self.assertEqual(self.replies(), [("Approved", "acceptEdits")])
+
+    def test_typed_replies_keep_a_line_separator(self):
+        self.write(self.answer("Correct? q-1"), self.message("Yes\u2028I approve"))
+        self.assertEqual(self.replies(), [("Yes\u2028I approve", "acceptEdits")])
+
+    def test_reply_not_confirmed(self):
+        question = self.answer("Is the test correct? q-1")
+        cases = {
+            "typed before the question": [self.message("Approved"), question],
+            "sent by another session": [question, self.message("Approved", origin="peer")],
+            "sent by another session while busy": [question, self.queued("Approved", "peer")],
+            "sent by a task": [question, self.message("Approved", origin="task-notification")],
+            "no origin": [question, self.message("Approved", origin=None)],
+            "tool result": [question, self.tool_result("Approved")],
+            "side conversation": [question, self.message("Approved") | dict(isSidechain=True)],
+            "no question with the mark": [self.answer("Correct? q-2"), self.message("Approved")],
+            "mark only in a typed message": [self.message("What is q-1?"), self.message("Approved")],
+            "question in a side conversation": [dict(question, isSidechain=True), self.message("Approved")],
+            "unreadable line": [question, self.message("Approved"), "{"],
+            "message in another format": [question, dict(self.message("Approved"), message="Approved")],
+        }
+        for name, entries in cases.items():
+            with self.subTest(name):
+                self.write(*entries)
+                self.assertEqual(self.replies(), [])
+        self.write(question, self.message("Approved"))
+        self.assertEqual(self.replies(), [("Approved", "acceptEdits")])
+        self.path.unlink()
+        self.assertEqual(self.replies(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

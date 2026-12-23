@@ -2147,6 +2147,10 @@ def _permission_rules(path):
 LOCAL_SETTINGS = ".claude/settings.local.json"
 
 
+def unclear_rules(project, team):
+    raise NotImplementedError("unclear_rules")
+
+
 def write_window_files(store, checkout, folder, task, name, feature):
     """Write the path rules and the workspace file of one worker. On a refusal write nothing."""
     if (not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)

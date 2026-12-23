@@ -7154,6 +7154,21 @@ class WindowStatusTests(IntegrationFixture):
             stream.write("{\n")
         self.assertIsNone(task_mark(self.projects, window, "T8"))
 
+    def test_task_mark_in_another_letter_case(self):
+        """A coordinator wrote approve-t2-3624 in a live run. The task must not be sent again."""
+        from anchor_parallel import task_mark
+        self.running()
+        window = self.WINDOWS["T8"]
+        for text in ("approve-t80-1a2b", "approve-t3-1a2b"):
+            self.said(window, ("peer", "Another mark: " + text))
+        self.assertEqual(task_mark(self.projects, window, "T8"), "")
+        self.assertEqual(self.word(), "On hold")
+        for text in ("approve-t8-3624", "Approve-T8-A0DF", "APPROVE-T8-1a2b"):
+            with self.subTest(text=text):
+                self.said(window, ("peer", f"Build it. Approval mark: `{text}`."))
+                self.assertEqual(task_mark(self.projects, window, "T8"), text)
+        self.assertEqual(self.word(), "Waiting for your approval")
+
 
 if __name__ == "__main__":
     unittest.main()

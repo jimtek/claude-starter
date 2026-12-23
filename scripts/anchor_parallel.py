@@ -2322,6 +2322,18 @@ def worker_batch(home, folder):
     return store, tasks[0]
 
 
+def claim_integration(store, sessions, session, window):
+    raise NotImplementedError("not implemented")
+
+
+def release_integration(store, session):
+    raise NotImplementedError("not implemented")
+
+
+def typed_approvals(record, projects, session):
+    raise NotImplementedError("not implemented")
+
+
 def uses_windows(operation, record, *, platform, entrypoint):
     """A start depends on the host. For an open batch its saved request decides."""
     if operation == "start":

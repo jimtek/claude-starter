@@ -2001,12 +2001,59 @@ def complete(store, record, project, team, analysis):
                 retained=retained, eligible=eligible, commands=commands)
 
 
+PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
+
+
+def _session_messages(projects, session):
+    """List (role, origin, text, mode) from one Claude Code session record, oldest first.
+
+    The format is internal to Claude Code. Return None if the record is
+    missing, ambiguous or unreadable, so that the caller holds the task.
+    """
+    if not isinstance(session, str) or not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", session):
+        return None
+    found = list(Path(projects).glob(f"*/{session}.jsonl"))
+    if len(found) != 1:
+        return None
+    messages = []
+    try:
+        # A message can hold other line separators, so splitlines would cut it.
+        for line in found[0].read_text(encoding="utf-8").rstrip("\n").split("\n"):
+            entry = json.loads(line)
+            role = entry.get("type")
+            source, content = entry, None
+            if role in ("user", "assistant"):
+                content = entry["message"]["content"]
+            elif role == "attachment" and entry["attachment"].get("type") == "queued_command":
+                # Text that arrives while the session is busy. It has no mode.
+                role, source = "user", entry["attachment"]
+                content = source["prompt"]
+            if content is None or entry.get("isSidechain"):
+                continue
+            if not isinstance(content, str):
+                content = "\n".join(part["text"] for part in content if part.get("type") == "text")
+            origin = (source.get("origin") or {}).get("kind")
+            messages.append((role, origin, content, entry.get("permissionMode")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return messages
+
+
 def window_mode(projects, session, mark=None):
-    raise NotImplementedError("window_mode")
+    """Return the permission mode of the last message with this mark, or of the last message with a mode."""
+    modes = [mode for role, origin, text, mode in _session_messages(projects, session) or ()
+             if role == "user" and (mode is not None if mark is None
+                                    else origin in ("human", "peer") and mark in text)]
+    return modes[-1] if modes and modes[-1] in PERMISSION_MODES else "unknown"
 
 
 def typed_replies(projects, session, mark):
-    raise NotImplementedError("typed_replies")
+    """Return (text, mode) of each message that the user typed after the last answer with this mark."""
+    messages = _session_messages(projects, session) or []
+    asked = [i for i, (role, _, text, _) in enumerate(messages) if role == "assistant" and mark in text]
+    return [(text, mode if mode in PERMISSION_MODES else "unknown")
+            for role, origin, text, mode in messages[asked[-1] + 1:]
+            if role == "user" and origin == "human"] if asked else []
 
 
 def parse_request(request):

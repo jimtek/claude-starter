@@ -5792,6 +5792,74 @@ class WindowFileTests(BatchFixture):
                 with self.subTest(rule=rule):
                     self.assertEqual(self.saved_rule(rule), [rule, rule])
 
+    def test_unclear_path_rules_stop_the_start(self):
+        from anchor_parallel import unclear_rules
+        for root, copy in self.pairs():
+            self.spellings(root)
+            first, rest = root.name[0], root.name[1:]
+            link = str(self.root / ("link to " + root.name)).replace(" ", "\\ ")
+            for rule in (f"Edit(/{self.root}/\\{root.name}/tests/**)", f"Read(~/\\{root.name}/keys/**)",
+                         f"Edit(/{link}/tests/**)", f"Edit(/{root}/my\\ notes/**)",
+                         f"Edit(/{self.root}/other/my\\ notes/**)", f"Edit(/{self.root}/[{first}]{rest}/tests/**)",
+                         f"Edit(/{self.root}/[^#]{rest}/tests/**)", f"Edit(/{self.root}/[!#]{rest}/tests/**)",
+                         f"Edit(/{self.root}/[[:alpha:]]{rest}/tests/**)", f"Read(/{self.root}/**/[.]env)"):
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), "refused")
+                    # The same check stops the start before the user confirms it, and says how to correct the rule.
+                    with self.assertRaisesRegex(ValueError, "plain full path.*" + re.escape(rule)):
+                        unclear_rules(self.repo, self.team)
+            # A class below a root, or in another folder, does not decide which folder a rule names.
+            for rule, saved in ((f"Edit(/{root}/tests/[a-z]*.py)", f"Edit(/{copy}/tests/[a-z]*.py)"),
+                                (f"Edit(/{self.root}/other/[a-z]*/x)",) * 2):
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), [saved, saved])
+                    self.assertEqual(unclear_rules(self.repo, self.team), [])
+
+    def test_unclear_rules_are_listed(self):
+        from anchor_parallel import unclear_rules
+        for root, _ in self.pairs():
+            name, parent = root.name, self.root
+            commands = (f'git -C "$HOME"/{name} push *', f"git -C '{parent}'/{name} push *",
+                        f'git -C "${{HOME}}"/{name} push', f"git -C ~user/{name} push", f"make -C{root} deploy",
+                        f"git -C */{parent.name}/{name} push*", f"git -C *{name} push*",
+                        f'git -C {parent}/{name[:2]}""{name[2:]} push', f"git -C {parent}/{name[0]}\\{name[1:]} push",
+                        f"git -C $PWD/../{name} push", "git -C $PROJECT push",
+                        "git -C $(git rev-parse --show-toplevel) push", f"git -C ../{name} push *",
+                        f"cd .. && cd {name} && git push", f"git clone file://{root} *",
+                        f"git -C *{name.swapcase()} push*", f"~/{name}/run.sh *", f"/{root}/run.sh *",
+                        f"{root}/run.sh *", "gh api */merges*")
+            rules = [f"Bash({command})" for command in commands]
+            rules += [f"PowerShell(cd {root})", f"mcp__fs__write({root}/tests/*)", f"mcp__fs__write(~/{name}/tests/*)",
+                      f"Edit(~user/{name}/tests/**)", f"Edit($HOME/{name}/tests/**)", f"Edit(../{name}/tests/**)",
+                      f"Edit(**/{name}/tests/**)", f"Edit( /{root}/tests/**)", "Edit(../*/tests/**)", "Read(~)",
+                      "Edit(my\\ notes/**)"]
+            for rule in rules:
+                with self.subTest(rule=rule):
+                    saved = self.saved_rule(rule)
+                    if saved == "refused":
+                        with self.assertRaisesRegex(ValueError, "without the project folder.*" + re.escape(rule)):
+                            unclear_rules(self.repo, self.team)
+                    else:
+                        self.assertEqual(saved, [rule, rule])
+                        self.assertEqual(unclear_rules(self.repo, self.team), [rule])
+            clear = ["Edit(tests/**)", "Edit(/scripts/run-checks.sh)", "Read(**/.env)", "Read(!.env.example)", "Bash",
+                     "Bash(git push *)", "Bash(git *--no-verify*)", "WebFetch(domain:example.com)", "Read(~/.ssh/**)",
+                     f"Edit(/{root}/tests/**)", f"Read(/{parent}/**/.env)"]
+            with self.subTest("no unclear rule"):
+                self.rules(shared=dict(ask=clear), local=dict(deny=clear))
+                self.assertEqual(unclear_rules(self.repo, self.team), [])
+        # Each rule appears once, in the order of the files. A rule that allows something needs no attention.
+        self.rules(shared=dict(ask=["Edit(tests/**)", "Bash(rm ~/x)"], deny=["Bash(cat /etc/hosts)"],
+                               allow=["Bash(ls /tmp)"]),
+                   local=dict(ask=["Bash(cat /etc/hosts)", "Bash(echo $X)"], allow=["Bash(ls ~)"]))
+        before = self.files(), sorted(self.root.iterdir())
+        self.assertEqual(unclear_rules(self.repo, self.team),
+                         ["Bash(rm ~/x)", "Bash(cat /etc/hosts)", "Bash(echo $X)"])
+        self.assertEqual((self.files(), sorted(self.root.iterdir())), before)
+        (self.repo / self.LOCAL).write_text("{")
+        with self.assertRaisesRegex(ValueError, "settings.local.json"):
+            unclear_rules(self.repo, self.team)
+
     def test_unclear_settings_and_names(self):
         self.rules()
         before = self.files()
@@ -5920,6 +5988,135 @@ class WindowFileTests(BatchFixture):
 
 class PairedWindowFileTests(WindowFileTests):
     companion = True
+
+
+class PathRuleTests(unittest.TestCase):
+    """Give a worker the path rules of projects in different places and with unusual folder names."""
+
+    LOCAL = ".claude/settings.local.json"
+    FILES = ("tests/a.py", "tests/deep/b.py", ".env", "docs/x.md")
+
+    def setUp(self):
+        from unittest.mock import patch
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        home = patch.dict("os.environ", HOME=str(self.root))
+        home.start()
+        self.addCleanup(home.stop)
+
+    def place(self, project, team):
+        """Create the project, the code repository and the folders of one worker."""
+        from types import SimpleNamespace
+        from pr_candidate import snapshot_roots
+        project, team = self.root / project, self.root / team
+        for root in (project, team):
+            (root / ".claude").mkdir(parents=True, exist_ok=True)
+        folder = project.parent / (project.name + "-windows") / "t3-rows"
+        worker, code = snapshot_roots((project, team), folder)
+        for root in (worker, code):
+            root.mkdir(parents=True, exist_ok=True)
+        git(self.root, "init", "-q", str(worker))
+        (worker / ".gitignore").write_text(self.LOCAL + "\n")
+        return SimpleNamespace(project=project, team=team, worker=worker, code=code, folder=folder)
+
+    def saved(self, place, rule):
+        """Return the rules that the worker gets for one rule, or None if the start stops."""
+        from anchor_parallel import write_window_files
+        (place.project / self.LOCAL).write_text(json.dumps(dict(permissions=dict(ask=[rule]))))
+        try:
+            write_window_files(place, dict(project=str(place.worker), code=str(place.code)), place.folder,
+                               "T3", "rows", "specs/001-export")
+            return json.loads((place.worker / self.LOCAL).read_text())["permissions"]["ask"]
+        except ValueError as error:
+            self.assertIn(rule, str(error))
+            return None
+        finally:
+            for path in (place.worker / self.LOCAL, *place.folder.glob("*.*")):
+                path.unlink(missing_ok=True)
+
+    def test_path_rules_of_unusual_folders(self):
+        import unicodedata
+        names = "my app", "app [2]", unicodedata.normalize("NFD", "\u00c9quipe")
+        for i, name in enumerate(names):
+            for kind, project, team in (("standalone", f"work/{name}", f"work/{name}"),
+                                        ("companion", f"work/{name}-claude", f"work/{name}"),
+                                        ("code elsewhere", f"work/{name}-claude", f"other/{name}")):
+                place = self.place(f"{i} {kind}/{project}", f"{i} {kind}/{team}")
+                to_project, to_team = self.root / f"project {i} {kind}", self.root / f"team {i} {kind}"
+                to_project.symlink_to(place.project)
+                to_team.symlink_to(place.team)
+                (place.project / "code").symlink_to(place.team / "docs")
+                # A bracket is a pattern in a rule, so the path of the copy needs an escape.
+                worker, code = (str(path).replace("[", "\\[").replace("]", "\\]")
+                                for path in (place.worker, place.code))
+                start = unicodedata.normalize("NFC", name)[0]
+                above = f"Read(/{place.team.parent}/** )"
+                cases = {
+                    f"Edit(/{to_team}/tests/**)": [f"Edit(/{code}/tests/**)"],
+                    f"Edit(~//{to_team.name}//tests/**)": [f"Edit(/{code}/tests/**)"],
+                    # Claude Code also protects the real folder behind a link.
+                    "Edit(/code/x/**)": ["Edit(/code/x/**)", f"Edit(/{code}/docs/x/**)"],
+                    f"Edit(/{to_project}/code/x/**)": [f"Edit(/{worker}/code/x/**)", f"Edit(/{code}/docs/x/**)"],
+                    "Edit(/tests/**)": ["Edit(/tests/**)"],
+                    f"Edit(/{place.team.parent}/{start}*/tests/**)": None,
+                    # A space at the end of a rule has no effect.
+                    above: None if kind == "code elsewhere" else [above],
+                }
+                for rule, expected in cases.items():
+                    with self.subTest(name, kind=kind, rule=rule):
+                        self.assertEqual(self.saved(place, rule), expected)
+
+    def random_rule(self, pick, root):
+        """Name one file below the root in a form that a rule permits."""
+        parts, start = list((root / pick(self.FILES)).parts[1:]), len(self.root.parts) - 1
+        for i in range(start, len(parts)):
+            part = parts[i]
+            if pick(range(10)) < 3:
+                parts[i] = pick((part.swapcase(), part[:2] + "*", "*" + part[-2:], "?" + part[1:], "*", "**",
+                                 f"[{part[0]}]{part[1:]}", "[^#]" + part[1:], "[[:alpha:]]" + part[1:], "\\" + part))
+        if pick(range(10)) < 3:
+            i = pick(range(start, len(parts)))
+            parts[i:pick(range(i, len(parts) + 1))] = ["**"]
+        if pick(range(4)) == 0:
+            parts = parts[:pick(range(start, len(parts) + 1))]
+        return f"Edit(//{'/'.join(parts)}{pick(('', '', '/**', '/*', '/'))})"
+
+    def covered(self, name, cases):
+        """Ask Git which files below a folder some rules cover. Each case has its own ignore file."""
+        repo, paths = self.root / name, []
+        git(self.root, "init", "-q", str(repo))
+        for i, (rules, folder) in enumerate(cases):
+            (repo / str(i)).mkdir()
+            (repo / str(i) / ".gitignore").write_text("".join(rule[6:-1] + "\n" for rule in rules))
+            paths += [f"{i}{folder}/{file}" for file in self.FILES]
+        found = subprocess.run(["git", "-C", str(repo), "check-ignore", "--no-index", "-z", "--stdin"],
+                               input="\0".join(paths), capture_output=True, text=True).stdout.split("\0")
+        return [{file for file in self.FILES if f"{i}{folder}/{file}" in found} for i, (_, folder) in enumerate(cases)]
+
+    def test_random_path_rules_against_git(self):
+        import random
+        number = random.Random(21).random
+        def pick(options):
+            return options[int(number() * len(options))]
+        places = [self.place("1/work/app", "1/work/app"), self.place("2/work/app-claude", "2/work/app"),
+                  self.place("3/work/app-claude", "3/other/app")]
+        rules, before, after = [], [], []
+        for _ in range(300):
+            place = pick(places)
+            root, copy = pick(((place.project, place.worker), (place.team, place.code)))
+            rules.append(self.random_rule(pick, root))
+            before.append((rules[-1:], root))
+            after.append((self.saved(place, rules[-1]), copy))
+        # None means that the start stops and names the rule. That is not a silent loss.
+        protected = self.covered("before", before)
+        kept = self.covered("after", [(saved or [], copy) for saved, copy in after])
+        lost = [rule for rule, (saved, _), old, new in zip(rules, after, protected, kept) if saved and not old <= new]
+        self.assertEqual(lost, [])
+        # The set must be useful: many rules protect a file, and most of them do not stop the start.
+        useful = [saved for (saved, _), old in zip(after, protected) if old]
+        self.assertGreater(len(useful), 150)
+        self.assertGreater(sum(map(bool, useful)), len(useful) / 2)
 
 
 class WindowStartTests(unittest.TestCase):

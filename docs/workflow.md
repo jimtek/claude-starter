@@ -850,6 +850,25 @@ verify the combined revision before updating the local feature branch.
 Repeat requests reuse verified results. Preserve pending work and
 unrelated edits. See `/anchor help parallel` for controls and examples.
 
+### Worker windows in VS Code
+
+In a Claude Code panel in VS Code on macOS, each worker is a session in its
+own VS Code window. All other hosts run the workers in the background.
+- Anchor asks for `ok` before a start and before it continues a task. It then
+  reads the permission mode. The conversation and each worker need the same
+  mode: "Ask before edits" or "Edit automatically".
+- You approve the failing test in the window of its task. Only text that you type
+  counts, not a message from another session. The worker then finishes the task,
+  also if the main conversation is closed.
+- Any window of the batch can integrate, one at a time. It reads your typed
+  approvals and repeats the checks. It does not trust the report of a worker.
+- A closed window loses no work. The edits stay in the worktree, and resume
+  opens the same session.
+- Anchor keeps the folders of the workers while a worker window is open.
+
+This uses internal files of Claude Code. If their format changes, Anchor holds the
+task and names the reason. A direct build does not need them.
+
 ### Evidence for parallel merges
 
 The main agent verifies the product on each new merge in the temporary

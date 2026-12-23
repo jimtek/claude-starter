@@ -104,39 +104,101 @@ agreement on resume. Targeting an optional finding such as D1 or running
 only the check for an Unconfirmed finding skips this stop.
 
 ## build-parallel / parallel
-Coordinate one batch of independent tasks from the active feature.
-Use one conversation in Claude Code or Codex. Run `/anchor parallel`
-to see compatible groups, blockers and next commands without starting work.
+
+Build two or more independent tasks of one approved feature at the same time.
+Start with `/anchor parallel`. It shows which tasks can run together and
+changes nothing.
 
     /anchor parallel
     /anchor parallel start
-    /anchor parallel start T8 T3
-    /anchor parallel start --manual-integration
-    /anchor parallel start T8 T3 --manual-integration
+    /anchor parallel start T2 T3
+    /anchor parallel start T2 T3 --manual-integration
     /anchor parallel status
-    /anchor parallel focus T8
+    /anchor parallel focus T2
     /anchor parallel unfocus
-    /anchor parallel takeover T8
     /anchor parallel stop
-    /anchor parallel stop T8
+    /anchor parallel stop T2
     /anchor parallel resume
-    /anchor parallel resume T8
+    /anchor parallel resume T2
+    /anchor parallel takeover T2
     /anchor parallel integrate
-    /anchor parallel integrate T8
-    /anchor parallel integrate T8 T3
+    /anchor parallel integrate T2 T3
 
-Start chooses up to three available workers by default. Tell Anchor your
-limit before starting. A named start runs all requested tasks or none.
-If isolation is unavailable, Anchor offers a single-task build.
-Workers have separate branches and worktrees. Decisions stay here.
-Status only reads. Focus directs questions. Takeover waits for the current
-writer to stop. Stop keeps edits. Resume checks saved work in this or a
-new conversation on the same host.
+Start chooses up to three workers by default. Tell Anchor your limit before
+you start. A named start reserves all requested tasks or none.
 
-Automatic integration waits for the entire batch and combined checks.
-Use the manual option to hold the results. Integrate alone shows choices.
-Name tasks to integrate selected ready results. Both paths check the same
-approvals and update only the local feature branch. No publication follows.
+**In a Claude Code panel in VS Code on macOS**
+
+Each task opens in its own VS Code window. This conversation coordinates. The
+worker folders go into a new folder next to your project.
+
+1. Pick "Edit automatically" or "Ask before edits" in this conversation. Do it
+   just before the start, because new windows use the mode that you picked last.
+   No other mode is permitted.
+2. Run `/anchor parallel start T2 T3`. Anchor shows the tasks. Type `ok`. Do
+   not change windows until Anchor says that all windows are open.
+3. Run `/anchor parallel status` to see who needs you.
+4. Click the task in the status table, then click "Open Workspace" in the
+   lower right corner. The window of that task comes to the front. If you
+   closed it, it opens again.
+5. Read the failing test in that window and approve it there, in your own words.
+   The worker then finishes the task alone. You can close this conversation.
+
+Example status:
+
+| Task | Status | What to do |
+|---|---|---|
+| T2 (link) | Waiting for your approval | Open the window and read the test |
+| T3 (link) | Working | Nothing |
+
+A worker that looks idle can still wait for you. Use the status and not the
+look of the window.
+
+| Status | Meaning |
+|---|---|
+| Integrated | The result is in your local feature branch. |
+| Ready | The result is checked and waits for integration. |
+| Taken over | You work on this task. |
+| Stopped | You stopped it. Run resume to continue. |
+| Not reachable | Its window is closed. |
+| On hold | It did not get its work yet, or a problem stops it. Status names it. |
+| Permission prompt | Its window shows a prompt for you. |
+| Waiting for your approval | It shows a failing test or a question. |
+| Working | Nothing to do. |
+
+**If something stops**
+
+| You see | Do this |
+|---|---|
+| Wrong permission mode in this conversation | Change the mode here and type `ok`. |
+| Wrong permission mode in a worker window | Change the mode in that window. Then run `/anchor parallel resume T2`. |
+| Not reachable | Click the task link, or run `/anchor parallel resume T2`. The same session opens again. |
+| A window did not open its session, or asks for trust | Answer the trust question if you see one. Then run `/anchor parallel resume T2`, or `/anchor parallel stop T2`. |
+| Anchor asks if you approved | Answer in the window that asks. |
+| You closed this conversation | Open a new one in the same project. Pick the mode, run `/anchor parallel status`, then `/anchor parallel resume`. |
+
+Resume shows the tasks and asks for `ok` before it sends work.
+Stop keeps the window and the edits. Resume continues in the same window.
+Takeover waits until you confirm that the worker stopped.
+
+**Integration**
+
+You can run `/anchor parallel integrate` and `/anchor parallel status` in any
+window of the batch. One window integrates at a time.
+
+When all tasks of the batch pass, this conversation merges them into the local feature
+branch, repeats the checks and records the progress. Use
+`--manual-integration` to hold the results. Integrate alone shows choices.
+Nothing is pushed. You decide when to run `/anchor review`.
+
+Close the windows when you are done. Anchor keeps the folders of a task while
+its window is open.
+
+**On other hosts**
+
+Codex, and Claude Code in a terminal, on Linux or on Windows, run the workers in
+the background. Decisions stay in the main conversation. The commands are the
+same, but no windows open.
 
 ## build-feature / build
 Build one task. Run the required checks without starting a reviewer.

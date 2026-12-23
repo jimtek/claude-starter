@@ -47,6 +47,18 @@ controls before edits and checks. If the host cannot provide them, use
 a sequential build. Keep private recovery files outside the repositories
 and separate from review evidence. Workers cannot approve or publish work.
 
+A worker window in VS Code gets a copy of the `ask` and `deny` rules for file
+paths. Anchor changes the paths in them to the folders of the worker. It writes the
+copy to `.claude/settings.local.json` in the worker's folder. The copy has limits:
+- Anchor reads only the two settings files of the project. A rule in your own
+  `~/.claude/settings.json` that names the code folder does not cover the worker
+  folders. Put such a rule in the project settings.
+- Anchor does not move a rule for commands, such as `Bash(...)`. If a command rule
+  has the path of an original folder, the start stops. If it has another path or
+  only the folder name, the start message shows it. It can miss the worker folders.
+- The start message does not show a command rule that has only a part of a folder
+  name and no path sign. Check such rules yourself.
+
 ## Commits to main
 
 `.githooks/pre-commit` blocks commits on `main`, whoever makes them.

@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import time
+import unicodedata
 
 from anchor_git import command as protected_git, protected_branch
 from anchor_local import atomic_save, digest, read_reference
@@ -2065,7 +2066,8 @@ def _below(path, folder):
     for parent in (path, *path.parents):
         try:
             if os.path.samefile(parent, folder):
-                return path.relative_to(parent).parts
+                # A disk can store an accented letter in two forms. Claude Code compares the composed one.
+                return Path(unicodedata.normalize("NFC", str(path.relative_to(parent)))).parts
         except (OSError, ValueError):
             continue
     return None
@@ -2100,34 +2102,58 @@ def _misses_copy(text, root, copy):
     return False
 
 
-def _worker_rule(rule, roots):
-    """Move one permission rule to the worker's copy. Return None if it does not depend on a root.
+FILE_RULE = r"(Edit|MultiEdit|Write|NotebookEdit|Read|Glob|Grep)\((//|~/|/|)(.*)\)"
 
-    Refuse a rule that reaches a root in another form. Without it the worker
-    would lose a protection that the original project has.
+
+def _reaches_only_root(pattern, folder, root, copy):
+    """Report if a pattern below this folder can match the root and miss the copy."""
+    names, same = _below(root, folder), _below(copy, folder)
+    if names is None:
+        return False
+    # Python and Claude Code read a character class in different ways.
+    return "[" in "".join(pattern) or any(
+        _covers([part.casefold() for part in start], [name.casefold() for name in names])
+        and (same is None or not _covers(start, same))
+        for start in (*(pattern[:i] for i in range(1, len(pattern) + 1)), (*pattern, "**")))
+
+
+def _worker_rule(rule, roots, project=None):
+    """List the rules that protect the copies as this rule protects the roots. An empty list means no change.
+
+    Claude Code applies a path rule to the path as written and to the real folder
+    behind its links. Refuse a rule that reaches a root in a form that is not
+    certain. Without it the worker would lose a protection that the original has.
     """
-    refused = ValueError(f"Cannot convert this rule for a worker, so its files would lose protection: {rule}")
-    match = re.fullmatch(r"(\w+)\((//|~/)(.*)\)", rule)
-    if not match:
-        if any(_misses_copy(rule, root, copy) for root, copy in roots):
-            raise refused
-        return None
-    parts = Path(os.path.normpath((Path.home() if match[2] == "~/" else Path("/")).joinpath(match[3]))).parts
+    match = re.fullmatch(FILE_RULE, rule)
+    start = match[2] if match else ""
+    full = start in ("//", "~/")
+    refused = ValueError("Cannot convert this rule for a worker, so its files would lose protection. Write it "
+                         + ("with the plain full path, without a backslash or a pattern for the project folder"
+                            if full else "without the project folder") + f": {rule}")
+    if full and "\\" in rule or not full and any(_misses_copy(rule, root, copy) for root, copy in roots):
+        raise refused
+    base = {"//": Path("/"), "~/": Path.home(), "/": project}.get(start)
+    if base is None:
+        return []
+    parts = [part for part in match[3].rstrip().split("/") if part]
     fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?[]", part)), len(parts))
-    written, rest = Path(*parts[:fixed]), parts[fixed:]
-    for root, copy in roots:
-        for path in (written, Path(os.path.realpath(written))):
+    written, rest = Path(os.path.normpath(base.joinpath(*parts[:fixed]))), parts[fixed:]
+    # The copy has the same project folder, so a rule from there needs only the real folder behind a link.
+    paths = dict.fromkeys((written, Path(os.path.realpath(written))))
+    if not full:
+        del paths[written]
+    moved = []
+    for path in paths:
+        for root, copy in roots:
             below = _below(path, root)
             if below is not None:
-                return f"{match[1]}(/{copy.joinpath(*below, *rest)})"
-        names, same = _below(root, written), _below(copy, written)
-        if names is None:
-            continue
-        for pattern in (*(rest[:i] for i in range(1, len(rest) + 1)), (*rest, "**")):
-            if (_covers([part.casefold() for part in pattern], [name.casefold() for name in names])
-                    and (same is None or not _covers(pattern, same))):
+                folder = re.sub(r"[\\\[\]*]", r"\\\g<0>", str(copy.joinpath(*below)))
+                moved.append(f"{match[1]}(/{'/'.join((folder, *rest))})")
+                break
+        else:
+            if any(_reaches_only_root(rest, path, root, copy) for root, copy in roots):
                 raise refused
-    return None
+    return list(dict.fromkeys(moved if full or not moved else [rule, *moved]))
 
 
 def _permission_rules(path):
@@ -2147,8 +2173,35 @@ def _permission_rules(path):
 LOCAL_SETTINGS = ".claude/settings.local.json"
 
 
+def _converted_rules(project, team, worker, code):
+    """Yield each ask and deny rule of the project with the rules that replace it for a worker."""
+    roots = sorted({(team, code), (project, worker)}, key=lambda pair: -len(pair[0].parts))
+    for source in (".claude/settings.json", LOCAL_SETTINGS):
+        for kind, originals in _permission_rules(project / source).items():
+            for rule in originals:
+                yield source, kind, rule, _worker_rule(rule, roots, project)
+
+
 def unclear_rules(project, team):
-    raise NotImplementedError("unclear_rules")
+    """List the rules that the user must see before a start. Refuse a rule that would stop it later.
+
+    A command can name a folder in any way that a shell permits, so the helper
+    cannot prove that such a rule covers the worker's folder.
+    """
+    from pr_candidate import snapshot_roots
+    project, team = Path(project).resolve(), Path(team).resolve()
+    # No worker exists yet. Only the place of its folder matters here.
+    copies = snapshot_roots((project, team), project.parent / (project.name + "-windows") / "task")
+    names, shown = {project.name.casefold(), team.name.casefold()}, []
+    for _, _, rule, _ in _converted_rules(project, team, *copies):
+        match = re.fullmatch(FILE_RULE, rule)
+        if rule in shown or match and match[2] in ("//", "~/"):
+            continue
+        # A relative path is normal in a rule for files.
+        if (re.search(r"[~$\\]|\.\." if match else r"[/~$\\]", rule)
+                or any(name in rule.casefold() for name in names)):
+            shown.append(rule)
+    return shown
 
 
 def write_window_files(store, checkout, folder, task, name, feature):
@@ -2157,17 +2210,12 @@ def write_window_files(store, checkout, folder, task, name, feature):
             or not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+/?", feature)):
         raise ValueError("Use a short task name and the full feature path")
     folder, worker, code = Path(folder), Path(checkout["project"]), Path(checkout["code"])
-    roots = sorted({(store.team, code), (store.project, worker)}, key=lambda pair: -len(pair[0].parts))
     present = _permission_rules(worker / ".claude/settings.json")
     rules = dict(ask=[], deny=[])
-    for source in (".claude/settings.json", LOCAL_SETTINGS):
-        for kind, originals in _permission_rules(store.project / source).items():
-            for rule in originals:
-                moved = _worker_rule(rule, roots)
-                if moved is None and (source == LOCAL_SETTINGS or rule not in present[kind]):
-                    moved = rule
-                if moved and moved not in rules[kind]:
-                    rules[kind].append(moved)
+    for source, kind, rule, moved in _converted_rules(store.project, store.team, worker, code):
+        if not moved and (source == LOCAL_SETTINGS or rule not in present[kind]):
+            moved = [rule]
+        rules[kind] += [new for new in moved if new not in rules[kind]]
 
     label, short = f"{task.lower()} {name}", feature.strip("/").partition("-")[2]
     title = f"{short} / {label}"

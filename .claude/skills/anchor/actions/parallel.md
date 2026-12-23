@@ -144,16 +144,22 @@ cause and the exact next command.
 
 ### Confirm the start
 
-1. Show the selected tasks. Say that this conversation must be in "Ask before
-   edits" or "Edit automatically". Ask the user to type `ok`. Put a new unique
-   mark in the same answer, such as `start-7f31`, and end the turn. Reserve
+1. Call unclear_rules with the project and the code repository. On a refusal
+   show its message, start nothing and end the turn. The user corrects the rule
+   and runs the start again.
+2. Show the selected tasks. If unclear_rules returned rules, list each of them.
+   Say that they stay as they are written and can miss the folders of the
+   workers. If it returned none, say nothing about rules. Say that this
+   conversation must be in "Ask before edits" or "Edit automatically". Ask the
+   user to type only `ok`. End the answer with a new mark, `start-` and four
+   random hex digits. The user does not type the mark. End the turn. Reserve
    nothing yet.
-2. After the reply, call typed_replies with `CLAUDE_CODE_SESSION_ID` and the
+3. After the reply, call typed_replies with `CLAUDE_CODE_SESSION_ID` and the
    mark. Pass the result to confirmed_mode. On a refusal show its message with
    the same mark and end the turn again. Keep the returned mode.
-3. Confirm that `code` is on the PATH and that `CLAUDE_CODE_EXECPATH` names a
+4. Confirm that `code` is on the PATH and that `CLAUDE_CODE_EXECPATH` names a
    program. If not, stop and say what is missing.
-4. Call start_batch with the request ID `window:` and a new UUID. This ID marks
+5. Call start_batch with the request ID `window:` and a new UUID. This ID marks
    the batch as a window batch for each later command.
 
 ### Open the windows

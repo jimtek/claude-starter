@@ -6307,5 +6307,139 @@ class WindowStartTests(unittest.TestCase):
             open_window(self.sessions, self.workspace, self.SESSION, self.folder, run=missing, sleep=lambda _: None)
 
 
+class WindowWorkerTests(WorkflowFixture):
+    """Let a worker window save its own results while other windows use the same record."""
+
+    def batch(self, companion=False):
+        from anchor_parallel import confirm_launch
+        self.layout(companion)
+        self.binding["live_roots"] = [str(self.repo), str(self.team)]
+        record = self.reserve(("T3", "T8"))
+        for task in ("T3", "T8"):
+            record = confirm_launch(self.store, self.stage(record, task), task, "window:" + task + ":1")
+        return record
+
+    def other_window(self, scope, task="T8"):
+        """Save a question of another task from a second process."""
+        import sys
+        code = """if True:
+            import sys
+            from anchor_parallel import Recovery, ask
+            home, project, team, task, scope = sys.argv[1:]
+            store = Recovery(home, project, team)
+            ask(store, store.read(), [task], "Is this test right?", scope)
+        """
+        subprocess.run([sys.executable, "-B", "-c", code, str(self.home), str(self.repo), str(self.team), task, scope],
+                       cwd=Path(__file__).parent, check=True)
+
+    def test_repeat_a_save_after_a_conflict(self):
+        from anchor_parallel import answer, ask, save_again
+        self.batch()
+        calls = []
+
+        def question(record):
+            calls.append(record["generation"])
+            if len(calls) == 1:
+                self.other_window("other")
+            return ask(self.store, record, ["T3"], "Is the T3 test right?", "mark")
+
+        saved = save_again(self.store, question)
+        self.assertEqual(calls, [calls[0], calls[0] + 1])
+        self.assertEqual(saved, self.store.read())
+        workers = saved["state"]["workers"]
+        self.assertEqual({task: (workers[task]["stage"], workers[task]["scope"]) for task in ("T3", "T8")},
+                         {"T3": ("waiting", "mark"), "T8": ("waiting", "other")})
+
+        # An answer refuses a changed record with another message than a save.
+        calls.clear()
+
+        def reply(record):
+            calls.append(record["generation"])
+            if len(calls) == 1:
+                answer(self.store, record, {"T8": ("other", "approve")})
+            return answer(self.store, record, {"T3": ("mark", "approve")})
+
+        saved = save_again(self.store, reply)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual({task: saved["state"]["workers"][task]["answers"] for task in ("T3", "T8")},
+                         {"T3": {"mark": "approve"}, "T8": {"other": "approve"}})
+
+    def test_repeat_stops(self):
+        from anchor_parallel import answer, save_again
+        record = self.batch()
+        calls = []
+
+        def refused(current):
+            calls.append(current)
+            return answer(self.store, current, {"T3": ("unknown", "approve")})
+
+        with self.assertRaisesRegex(ValueError, "Missing or changed decision scope"):
+            save_again(self.store, refused)
+        self.assertEqual(calls, [record])
+        self.assertEqual(self.store.read(), record)
+
+        calls.clear()
+
+        def always_late(current):
+            calls.append(current)
+            self.store.save(current, current["binding"], dict(current["state"], note=len(calls)))
+            return self.store.save(current, current["binding"], dict(current["state"], lost=True))
+
+        with self.assertRaisesRegex(ValueError, "five times"):
+            save_again(self.store, always_late)
+        self.assertEqual(len(calls), 5)
+        kept = self.store.read()
+        self.assertEqual(kept["state"], dict(record["state"], note=5))
+
+        self.store.path.unlink()
+        calls.clear()
+        with self.assertRaisesRegex(ValueError, "No saved batch"):
+            save_again(self.store, always_late)
+        self.assertEqual(calls, [])
+
+    def check_original_folders(self, companion):
+        from anchor_parallel import worker_batch
+        record = self.batch(companion)
+        workers = record["state"]["workers"]
+        for task in ("T3", "T8"):
+            folder = Path(workers[task]["checkout"]["project"])
+            for place in (folder, folder / "specs"):
+                with self.subTest(task=task, place=place.name):
+                    store, found = worker_batch(self.home, place)
+                    self.assertEqual((store.project, store.team, found), (self.repo, self.team, task))
+                    self.assertEqual(store.read(), record)
+
+        unrelated = self.root / "unrelated"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(unrelated))
+        no_repository = self.root / "plain"
+        no_repository.mkdir()
+        outside = [self.repo, unrelated, no_repository, self.root / "missing"]
+        if companion:
+            # The session of a companion worker starts in the companion copy.
+            outside += [self.team, Path(workers["T3"]["checkout"]["code"])]
+        for place in outside:
+            with self.subTest(place=place.name), self.assertRaisesRegex(ValueError, "not a worker folder"):
+                worker_batch(self.home, place)
+        folder = workers["T3"]["checkout"]["project"]
+        with self.assertRaisesRegex(ValueError, "not a worker folder"):
+            worker_batch(self.root / "other records", folder)
+        self.assertEqual(self.store.read(), record)
+
+        live = [str(self.repo), str(self.team)]
+        for roots in (None, [], live[:1], [str(unrelated), live[1]], [live[0], str(unrelated)]):
+            with self.subTest(roots=roots):
+                current = self.store.read()
+                changed = self.store.save(current, dict(current["binding"], live_roots=roots), current["state"])
+                with self.assertRaisesRegex(ValueError, "original folders"):
+                    worker_batch(self.home, folder)
+                self.assertEqual(self.store.read(), changed)
+
+    def test_original_folders_of_a_worker(self):
+        self.check_original_folders(False)
+
+    def test_original_folders_of_a_companion_worker(self):
+        self.check_original_folders(True)
+
+
 if __name__ == "__main__":
     unittest.main()

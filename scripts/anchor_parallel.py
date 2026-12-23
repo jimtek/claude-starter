@@ -2056,6 +2056,14 @@ def typed_replies(projects, session, mark):
             if role == "user" and origin == "human"] if asked else []
 
 
+def write_window_files(store, checkout, folder, task, name, feature):
+    raise NotImplementedError("write_window_files")
+
+
+def remove_window_files(checkout, folder, *, live):
+    raise NotImplementedError("remove_window_files")
+
+
 def parse_request(request):
     """Validate the entire action before calling a host or touching Git."""
     words = request.split()

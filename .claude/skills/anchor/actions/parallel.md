@@ -31,6 +31,8 @@ flag. Execute only the matching steps.
 - integrate calls choose. Without IDs ask for a selection before acting.
   For either integration path follow Combine verified results, Advance
   and recover, Save integrated progress and Finish in that order.
+  In a window batch follow Integrate from any window instead. It uses the
+  same sections.
 
 ## Discover available work
 
@@ -149,7 +151,9 @@ cause and the exact next command.
    and runs the start again.
 2. Show the selected tasks. If unclear_rules returned rules, list each of them.
    Say that they stay as they are written and can miss the folders of the
-   workers. If it returned none, say nothing about rules. Say that this
+   workers. If it returned none, say nothing about rules. In a companion also
+   list the protected test paths of the code repository, from "Test paths:" in
+   CLAUDE.md. Say that `ok` confirms them for the integration. Say that this
    conversation must be in "Ask before edits" or "Edit automatically". Ask the
    user to type only `ok`. End the answer with a new mark, `start-` and four
    random hex digits. The user does not type the mark. End the turn. Reserve
@@ -162,7 +166,10 @@ cause and the exact next command.
 5. Call start_batch with the request ID `window:` and a new UUID. This ID marks
    the batch as a window batch for each later command. Add `live_roots` to the
    binding, a list with the full paths of the original project and the code
-   repository. A worker compares its own folders with them.
+   repository. A worker compares its own folders with them. In a companion also
+   add `test_paths`, a list with one entry: `workflow` with project_commit, `code`
+   with code_commit and `paths` with the paths that the user confirmed, relative
+   to the code repository.
 
 ### Open the windows
 
@@ -257,6 +264,49 @@ If a decision affects other tasks, name all of them in the same ask call. Answer
 only for this task. If one of them has no worker in the record yet, stop and tell
 the user. If the record shows a question of another window for this task, check the
 task against that decision, then save the answer for this task and continue.
+
+### Integrate from any window
+
+The coordinator does these steps when all tasks are ready. A worker window does
+them itself when the user asks for integration there. Never send the user to
+another window. Use only the saved record, Git and the session records. Do not
+trust a report of a worker or an earlier report of this window. In the sections
+that these steps name, the main agent is the window that integrates.
+
+1. Find the original folders. A worker window calls worker_batch. Call
+   claim_integration with the store, the `sessions` folder,
+   `CLAUDE_CODE_SESSION_ID` and the name of this window: its task, or
+   `coordinator`. On a refusal show it, change nothing and stop.
+2. If the record has a pending operation, start with reconcile, as Advance and
+   recover says. Finish only the missing steps and never merge again. If all tasks
+   are integrated, report that result.
+3. Without task IDs call choose with automatic=True. If it selects nothing, name
+   each blocked task and its reason and integrate nothing. In manual mode or with
+   task IDs follow Select results.
+4. Call typed_approvals with the record, the `projects` folder and this session.
+   Decide from the meaning of each reply that it is an approval or the saved
+   answer. Before you combine, quote the accepted reply of each task word for word
+   in this window. `/anchor parallel integrate` is not an approval of a test. If a
+   selected task is in `missing`, or no reply fits, integrate nothing. Name the
+   task, show its test and ask the user here. End the answer with the saved mark,
+   or with a new mark if the record has none. After the reply start again with
+   step 1. For a new mark read the reply with typed_replies.
+5. For each task run its failing test again in a temporary copy of the test
+   commit, and the required checks at its last commit. Compare the failure with
+   the saved Red fields. Build `ANCHOR_REQUIRED_CHECKS` only from these runs, with
+   `red` and `primary` for each task. In the check callback add a `merges` entry
+   for each task and combined revision. In a companion set `ANCHOR_TEST_APPROVAL`
+   to JSON with `roots`, the paths in `live_roots`, and `versions`, the saved
+   `test_paths`. Do not ask for these paths again. If they are missing, or differ
+   from CLAUDE.md now, ask.
+6. Note the session of each worker from the owners. Then follow Combine verified
+   results, Advance and recover and Save integrated progress. Use a new folder
+   inside the batch folder for the combined copy.
+7. Call release_integration, also after a refusal, a failed check or a question.
+   Send one update to the other windows. A failed update stops nothing.
+8. Follow Finish only if window_session returns `closed` for each worker session.
+   Otherwise remove nothing, because an open window still uses its folders. Name
+   each folder that you keep.
 
 
 ## Collect results

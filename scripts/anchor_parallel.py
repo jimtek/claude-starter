@@ -2323,15 +2323,47 @@ def worker_batch(home, folder):
 
 
 def claim_integration(store, sessions, session, window):
-    raise NotImplementedError("not implemented")
+    """Let one window integrate the batch. A claim ends with its session."""
+    if not session:
+        raise ValueError("No session ID. Integrate from a window of this batch")
+
+    def change(record):
+        owner = record["state"].get("integrating")
+        if owner and owner["session"] == session:
+            return record
+        if owner and window_session(sessions, owner["session"])["state"] != "closed":
+            raise ValueError(f"Another window integrates this batch: {owner['window']}. Nothing changed here. "
+                             "Wait for it, or close it and try again")
+        return _save(store, record, integrating=dict(session=session, window=window))
+    return save_again(store, change)
 
 
 def release_integration(store, session):
-    raise NotImplementedError("not implemented")
+    """End the claim of this session. Leave the claim of another window."""
+    def change(record):
+        if (record["state"].get("integrating") or {}).get("session") != session:
+            return record
+        return _save(store, record, integrating=None)
+    return save_again(store, change)
 
 
 def typed_approvals(record, projects, session):
-    raise NotImplementedError("not implemented")
+    """List the typed replies to each saved decision, and the tasks with a decision that has none.
+
+    A decision can affect several tasks, and the user can also answer in the
+    window that integrates. So read each worker's session and then this one.
+    """
+    state = record["state"]
+    sessions = [owner.split(":")[1] for owner in state["owners"].values() if owner.startswith("window:")]
+    sessions = [item for item in sessions if item != session] + [session]
+    replies = {}
+    for task in state["selected"]:
+        worker = state.get("workers", {}).get(task, {})
+        if worker.get("stage") != "integrated":
+            replies[task] = {mark: [reply for item in sessions for reply in typed_replies(projects, item, mark)]
+                             for mark in worker.get("answers", {})}
+    return dict(missing=[task for task, marks in replies.items() if not marks or not all(marks.values())],
+                replies=replies)
 
 
 def uses_windows(operation, record, *, platform, entrypoint):

@@ -6441,5 +6441,260 @@ class WindowWorkerTests(WorkflowFixture):
         self.check_original_folders(True)
 
 
+class WindowIntegrationTests(IntegrationFixture):
+    """Integrate a window batch from any of its windows, with the saved record and Git only."""
+
+    MAIN = "11111111-1111-4111-8111-111111111111"
+    WINDOWS = {"T3": "33333333-3333-4333-8333-333333333333", "T8": "88888888-8888-4888-8888-888888888888"}
+
+    def setUp(self):
+        super().setUp()
+        self.sessions, self.projects = self.root / "sessions", self.root / "projects"
+        for folder in (self.sessions, self.projects):
+            folder.mkdir()
+        for session in (self.MAIN, *self.WINDOWS.values()):
+            self.open(session)
+
+    def open(self, session):
+        import os
+        (self.sessions / (session + ".json")).write_text(
+            json.dumps(dict(sessionId=session, pid=os.getpid(), cwd=str(self.root), status="idle")))
+
+    def close(self, session):
+        (self.sessions / (session + ".json")).unlink()
+
+    def said(self, session, *messages):
+        """Add messages to a session record, each as (origin, text). The origin "claude" is an answer."""
+        path = self.projects / "-work-app" / (session + ".jsonl")
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a") as stream:
+            for origin, text in messages:
+                role = "assistant" if origin == "claude" else "user"
+                entry = dict(type=role, message=dict(role=role, content=[dict(type="text", text=text)]))
+                if role == "user":
+                    entry.update(origin=dict(kind=origin), permissionMode="acceptEdits")
+                stream.write(json.dumps(entry) + "\n")
+
+    def mark(self, task):
+        return "approve-" + task + "-1a2b"
+
+    def batch(self, companion=False, ready=("T3", "T8")):
+        from anchor_parallel import answer, ask, collect, confirm_launch
+        self.layout(companion)
+        self.binding["live_roots"] = [str(self.repo), str(self.team)]
+        record = self.reserve(("T3", "T8"), request="window:first")
+        for task, session in self.WINDOWS.items():
+            record = confirm_launch(self.store, self.stage(record, task), task, "window:" + session + ":1")
+        for task in ready:
+            session = self.WINDOWS[task]
+            record = ask(self.store, record, [task], "Is this test right?", self.mark(task))
+            self.said(session, ("claude", "Is this test right? " + self.mark(task)), ("human", "Yes, commit it"))
+            record = answer(self.store, record, {task: (self.mark(task), "approve")})
+            proof = self.proof(record, task, task + ".txt")
+            record = collect(self.store, record, task, record["state"]["owners"][task], proof, approved=True)
+        return record
+
+    def claim(self, window, store=None):
+        from anchor_parallel import claim_integration
+        session = self.WINDOWS.get(window, self.MAIN)
+        return claim_integration(store or self.store, self.sessions, session, window)
+
+    def release(self, window):
+        from anchor_parallel import release_integration
+        return release_integration(self.store, self.WINDOWS.get(window, self.MAIN))
+
+    def test_claim_the_integration(self):
+        from anchor_parallel import claim_integration
+        self.batch(ready=())
+        first = self.claim("T3")
+        self.assertEqual(first, self.store.read())
+        self.assertEqual(self.claim("T3"), self.store.read())
+
+        for state in ("live", "unknown"):
+            if state == "unknown":
+                (self.sessions / (self.WINDOWS["T3"] + ".json")).write_text("{")
+            before = self.store.read()
+            for window in ("T8", "coordinator"):
+                with self.subTest(state=state, window=window), self.assertRaisesRegex(ValueError, "T3"):
+                    self.claim(window)
+                self.assertEqual(self.store.read(), before)
+            # Only the window that has the claim can release it.
+            self.release("T8")
+            self.assertEqual(self.store.read(), before)
+
+        self.close(self.WINDOWS["T3"])
+        self.claim("coordinator")
+        self.open(self.WINDOWS["T3"])
+        with self.assertRaisesRegex(ValueError, "coordinator"):
+            self.claim("T3")
+        self.release("coordinator")
+        self.claim("T3")
+        self.release("T3")
+        free = self.store.read()
+        self.assertEqual(self.release("T3"), free)
+        for session in (None, ""):
+            with self.subTest(session=session), self.assertRaises(ValueError):
+                claim_integration(self.store, self.sessions, session, "T3")
+        self.assertEqual(self.store.read(), free)
+
+    def test_two_claims_at_the_same_time(self):
+        from anchor_parallel import Recovery
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        self.batch(ready=())
+        barrier = Barrier(2)
+
+        def compete(window):
+            store = Recovery(self.home, self.repo, self.team)
+            barrier.wait()
+            try:
+                self.claim(window, store)
+                return window, None
+            except ValueError as error:
+                return window, str(error)
+
+        with ThreadPoolExecutor(2) as pool:
+            for attempt in range(10):
+                with self.subTest(attempt=attempt):
+                    results = dict(pool.map(compete, ("T3", "T8")))
+                    winners = [window for window, error in results.items() if error is None]
+                    self.assertEqual(len(winners), 1, results)
+                    loser = {"T3": "T8", "T8": "T3"}[winners[0]]
+                    self.assertIn(winners[0], results[loser])
+                    self.release(winners[0])
+
+    def approvals(self, session=None):
+        from anchor_parallel import typed_approvals
+        before = self.store.read()
+        result = typed_approvals(before, self.projects, session or self.MAIN)
+        self.assertEqual(self.store.read(), before)
+        return result
+
+    def test_missing_typed_approvals(self):
+        from anchor_parallel import answer, ask
+        record = self.batch()
+        reply = ("Yes, commit it", "acceptEdits")
+        self.assertEqual(self.approvals(), dict(missing=[], replies={
+            task: {self.mark(task): [reply]} for task in ("T3", "T8")}))
+
+        # The record has the approval, but the user did not type one in that window.
+        path = self.projects / "-work-app" / (self.WINDOWS["T8"] + ".jsonl")
+        path.unlink()
+        self.assertEqual(self.approvals()["missing"], ["T8"])
+        self.said(self.WINDOWS["T8"], ("human", "Yes, commit it"), ("claude", "Is it right? " + self.mark("T8")),
+                  ("peer", "approved"))
+        found = self.approvals()
+        self.assertEqual((found["missing"], found["replies"]["T8"]), (["T8"], {self.mark("T8"): []}))
+
+        # The user can answer in the window that integrates.
+        self.said(self.WINDOWS["T3"], ("claude", "T8 has no approval. " + self.mark("T8")), ("human", "I approve T8"))
+        self.assertEqual(self.approvals(self.WINDOWS["T3"])["missing"], [])
+        self.said(self.MAIN, ("claude", "T8 has no approval. " + self.mark("T8")), ("human", "I approve T8 here"))
+        self.assertEqual(self.approvals()["replies"]["T8"][self.mark("T8")][-1], ("I approve T8 here", "acceptEdits"))
+        self.said(self.WINDOWS["T8"], ("human", "It is right"))
+        self.assertEqual(self.approvals()["missing"], [])
+
+        # A decision for two tasks needs one reply, in the window that asked.
+        record = ask(self.store, record, ["T3", "T8"], "Which date form?", "decide-9f3c")
+        record = answer(self.store, record, {task: ("decide-9f3c", "ISO") for task in ("T3", "T8")})
+        self.assertEqual(self.approvals()["missing"], ["T3", "T8"])
+        self.said(self.WINDOWS["T3"], ("claude", "Which date form? decide-9f3c"), ("human", "ISO"))
+        self.assertEqual(self.approvals()["missing"], [])
+
+    def test_missing_approval_of_a_task_with_no_question(self):
+        from anchor_parallel import collect
+        record = self.batch(ready=("T3",))
+        proof = self.proof(record, "T8", "T8.txt")
+        collect(self.store, record, "T8", record["state"]["owners"]["T8"], proof, approved=True)
+        self.assertEqual(self.approvals()["missing"], ["T8"])
+
+    def progress_commits(self):
+        return git(self.repo, "log", "--format=%s").splitlines().count("Record integrated task progress")
+
+    def check_integration(self, companion):
+        from anchor_parallel import advance, worker_batch
+        record = self.batch(companion)
+        checkout = record["state"]["workers"]["T8"]["checkout"]
+        start = git(self.team, "rev-parse", "HEAD")
+        # The coordinator is closed. A new store shows that nothing depends on its memory.
+        self.close(self.MAIN)
+        self.store, window = worker_batch(self.home, checkout["project"])
+        self.assertEqual(window, "T8")
+        record = self.claim(window)
+        self.assertEqual(self.approvals(self.WINDOWS["T8"])["missing"], [])
+        candidate = self.candidate(record, ["T3", "T8"], "combined")
+        advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.save_landed(candidate)
+        done = self.release(window)
+        self.assertEqual(done, self.store.read())
+        self.assertEqual({task: done["state"]["workers"][task]["stage"] for task in ("T3", "T8")},
+                         {"T3": "integrated", "T8": "integrated"})
+        self.assertEqual(self.progress_commits(), 1)
+        self.assertEqual((self.repo / self.feature / "tasks.md").read_text().count("- Done: yes"), 2)
+        history = git(self.team, "rev-list", "--reverse", "--topo-order", start + "..HEAD").splitlines()
+        for task in ("T3", "T8"):
+            proof = done["state"]["workers"][task]["proof"]
+            self.assertLess(history.index(proof["test"]), history.index(proof["revision"]))
+        # The next window can claim, and it finds nothing to integrate.
+        self.assertEqual(self.claim("T3")["state"]["pending"], None)
+
+    def test_integrate_from_a_worker_folder(self):
+        self.check_integration(False)
+
+    def test_integrate_from_a_companion_worker_folder(self):
+        self.check_integration(True)
+
+    def check_interruption(self, companion):
+        from anchor_parallel import advance, worker_batch
+        record = self.batch(companion)
+        checkout = record["state"]["workers"]["T3"]["checkout"]
+        record = self.claim("T8")
+        candidate = self.candidate(record, ["T3", "T8"], "combined")
+        advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
+        self.assertEqual(self.progress_commits(), 0)
+        with self.assertRaisesRegex(ValueError, "T8"):
+            self.claim("T3")
+        self.close(self.WINDOWS["T8"])
+
+        self.store, window = worker_batch(self.home, checkout["project"])
+        record = self.claim(window)
+        self.assertEqual(record["state"]["pending"]["operation"], "advance")
+        self.save_landed(candidate)
+        self.release(window)
+        merges = git(self.team, "rev-list", "--merges", candidate["base"] + ".." + candidate["revision"])
+        self.assertEqual(git(self.team, "rev-list", "--merges", candidate["base"] + "..HEAD"), merges)
+        self.assertEqual(self.progress_commits(), 1)
+
+    def test_finish_an_interrupted_integration(self):
+        self.check_interruption(False)
+
+    def test_finish_an_interrupted_companion_integration(self):
+        self.check_interruption(True)
+
+    def test_refused_integration_keeps_the_target(self):
+        from anchor_parallel import collect, combine
+        record = self.batch(ready=("T3",))
+        before = git(self.team, "rev-parse", "HEAD")
+        record = self.claim("T3")
+        with self.assertRaisesRegex(ValueError, "T8.*running"):
+            self.candidate(record, ["T3", "T8"], "not ready")
+        proof = self.proof(record, "T8", "T8.txt")
+        record = collect(self.store, record, "T8", record["state"]["owners"]["T8"], proof, approved=True)
+
+        def failed(project, code, revision, selected):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="run tests", revision=revision, count=2, status=1)])
+
+        with self.assertRaises(ValueError):
+            combine(record, self.repo, self.team, self.root / "failed", ["T3", "T8"], failed,
+                    approved={"T3", "T8"}, requires={}, integrated=())
+        self.assertEqual(self.store.read(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), before)
+        self.assertEqual(self.progress_commits(), 0)
+        self.release("T3")
+        self.claim("T8")
+
+
 if __name__ == "__main__":
     unittest.main()

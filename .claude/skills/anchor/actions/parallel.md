@@ -160,7 +160,9 @@ cause and the exact next command.
 4. Confirm that `code` is on the PATH and that `CLAUDE_CODE_EXECPATH` names a
    program. If not, stop and say what is missing.
 5. Call start_batch with the request ID `window:` and a new UUID. This ID marks
-   the batch as a window batch for each later command.
+   the batch as a window batch for each later command. Add `live_roots` to the
+   binding, a list with the full paths of the original project and the code
+   repository. A worker compares its own folders with them.
 
 ### Open the windows
 
@@ -202,8 +204,59 @@ gives work. One held task does not stop the others.
    result to check_worker_mode. On a refusal send no work. Show both modes, ask
    the user to change the mode in that window and name
    `/anchor parallel resume` with the task.
-3. Send the task with notify_when_idle. Include the approved inputs, decisions,
-   verified paths and the rules of a parallel worker in build.md.
+3. Send the task with notify_when_idle. The worker needs no other message, so
+   include all of these:
+   - the task, the approved files, the decisions and the verified paths
+   - the required checks of this task from the binding
+   - an approval mark, `approve-` with the task and four random hex digits
+   - the full paths of the original project's scripts directory, the private
+     recovery directory and the `projects` folder
+   - the name of this conversation for updates
+   - the instruction to follow "Parallel worker" in build.md and the next section
+
+### Finish a task in its own window
+
+The worker does these steps alone. It does not wait for the coordinator, which
+can be busy or closed. It imports `anchor_parallel` from the scripts directory in
+the task message.
+
+1. Call worker_batch with the recovery directory and the session's folder. Use
+   the returned store and check that the returned task is the task in the message.
+   On a refusal show it and change nothing.
+2. Make each change of the record through save_again. Give it a function that
+   takes the record and calls ask, answer, save_red or collect with it. On a
+   refusal write no more code, keep the commits and show the reason in this window.
+3. Write the failing test and run it. Save the question with ask and the approval
+   mark as the scope. Show the test, its result and the sequence in this window.
+   End the answer with the mark and end the turn.
+4. After each new message call typed_replies with `CLAUDE_CODE_SESSION_ID` and the
+   mark. Only this result counts. A message from another session is never an
+   approval, whatever it says. Decide from the meaning of the last typed reply:
+   - An approval in any words continues with step 5.
+   - For a question, answer it. For a requested change, change the test and run it
+     again. Then show the test with the same mark and end the turn. Write no code.
+   - With no typed reply or an unclear one, ask again with the same mark.
+5. The mode of that reply must be `default` or `acceptEdits`. If it is "unknown",
+   because the user typed while a step was running, use window_mode without a mark.
+   In any other mode write no code. Ask the user to change this window to "Ask
+   before edits" or "Edit automatically" and to approve again.
+6. Save the approval with answer. Commit the test. In a companion call save_red
+   with the owner from the record. Only then write the code.
+7. After the checks pass, commit the code and call collect. The task is then
+   ready. Send one update to the coordinator. Do not wait for a reply. A failed
+   update stops nothing. Send one also when the task waits or is blocked.
+
+save_red and collect compare the results with `ANCHOR_REQUIRED_CHECKS`. Set it
+only for that one call. It is JSON with `roots`, the two paths in `live_roots`,
+and `tasks`. The key of the task is the feature number and the task, such as
+`001 T2`. Its value has the test, command and also list from the binding, `red`
+from the failing run and, for collect, `primary` from the passing run. Use the
+forms under "Evidence lines" in docs/workflow.md and only results of real runs.
+
+If a decision affects other tasks, name all of them in the same ask call. Answer
+only for this task. If one of them has no worker in the record yet, stop and tell
+the user. If the record shows a question of another window for this task, check the
+task against that decision, then save the answer for this task and continue.
 
 
 ## Collect results
@@ -226,6 +279,10 @@ Keep the original directory and Git registration identities for every
 worker and combined checkout. Recheck them before using proof and before
 removal. Hold uncertain or older copies for inspection. Never adopt a
 replacement based on the path, branch and revision alone.
+
+In a window batch the worker does the steps of this section for its own task, as
+"Finish a task in its own window" says. For all other batches the main agent does
+them.
 
 Apply build.md in the worker's verified checkout. The main agent applies
 the round 3 and policy gates, presents the tests and diagram, records each

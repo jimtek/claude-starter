@@ -2287,11 +2287,39 @@ def remove_window_files(checkout, folder, *, live):
 
 
 def save_again(store, change):
-    raise NotImplementedError("not implemented")
+    """Call change with the current record. Repeat it if another window saved the record first."""
+    for _ in range(5):
+        record = store.read()
+        if record is None:
+            raise ValueError("No saved batch. Check the original folders")
+        try:
+            return change(record)
+        except ValueError:
+            # The text of a conflict differs between the operations, so compare the record.
+            if store.read() == record:
+                raise
+    raise ValueError("Other windows changed the record five times. Nothing was saved. Try again")
 
 
 def worker_batch(home, folder):
-    raise NotImplementedError("not implemented")
+    """Return the store of the original folders and the task of the worker that uses this folder."""
+    from pr_candidate import team_repo
+    refused = f"This is not a worker folder of a saved batch: {folder}"
+    try:
+        root = Path(_git(folder, "rev-parse", "--show-toplevel"))
+        # Git lists the original folder first.
+        project = Path(_git(root, "worktree", "list", "--porcelain").splitlines()[0].removeprefix("worktree "))
+        store = Recovery(home, project, team_repo(project))
+        record = store.read()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(refused) from error
+    tasks = [task for task, worker in (record["state"].get("workers", {}) if record else {}).items()
+             if worker["checkout"]["project"] == str(root)]
+    if len(tasks) != 1:
+        raise ValueError(refused)
+    if record["binding"].get("live_roots") != [str(store.project), str(store.team)]:
+        raise ValueError(f"The original folders differ from the saved batch: {store.project}, {store.team}")
+    return store, tasks[0]
 
 
 def uses_windows(operation, record, *, platform, entrypoint):

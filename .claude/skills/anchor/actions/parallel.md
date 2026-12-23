@@ -20,7 +20,8 @@ without taking action. Use the returned operation, task list and manual
 flag. Execute only the matching steps.
 
 - discover (no arguments) calls discover and stops after showing choices.
-- start calls start_batch after discovery. A named selection is exact.
+- start first calls uses_windows, as Window batches below describes. Then
+  it calls start_batch after discovery. A named selection is exact.
   Set mode to manual only with --manual-integration, otherwise auto.
   Collect worker results. On each completion or cleared hold check
   automatic eligibility. Integrate one complete passing batch and stop.
@@ -102,7 +103,7 @@ uncertain contact, preserve the current writer's edits and confirm
 ownership before deciding whether a retry is safe. Give it fresh context, its
 task, approved inputs, decisions and the verified paths. On Codex use
 spawn_agent with fork_turns=none. On Claude Code use the Agent tool in
-the background. Keep the inherited model. Start the next task while
+the background, except in a window batch. Keep the inherited model. Start the next task while
 the first runs. Use confirm_launch with the returned identity. On a lost
 reply or failed launch, hold the batch and reconcile the pending request
 with the host. Never blindly relaunch. Preserve existing work.
@@ -126,6 +127,77 @@ host inspected. Recheck protections before passing protected=True.
 
 On refusal or a lost reply, inspect the latest pending attempt with the
 host again. Never reuse an earlier reply or restart the other workers.
+
+
+## Window batches
+
+In a Claude Code panel in VS Code on macOS, each worker is a session in its
+own VS Code window. Call uses_windows with the operation, the saved record,
+`sys.platform` and the value of `CLAUDE_CODE_ENTRYPOINT`. If it returns true,
+follow this section in place of the background workers. Start no background
+worker for this batch, also not after a failure. Keep all other batch rules.
+
+The helper reads Claude Code's own session files. Pass the folders `projects`
+and `sessions` below `CLAUDE_CONFIG_DIR`, or below `~/.claude` if that is not
+set. Never change them. Treat "unknown" and a refusal as a hold. Show the
+cause and the exact next command.
+
+### Confirm the start
+
+1. Show the selected tasks. Say that this conversation must be in "Ask before
+   edits" or "Edit automatically". Ask the user to type `ok`. Put a new unique
+   mark in the same answer, such as `start-7f31`, and end the turn. Reserve
+   nothing yet.
+2. After the reply, call typed_replies with `CLAUDE_CODE_SESSION_ID` and the
+   mark. Pass the result to confirmed_mode. On a refusal show its message with
+   the same mark and end the turn again. Keep the returned mode.
+3. Confirm that `code` is on the PATH and that `CLAUDE_CODE_EXECPATH` names a
+   program. If not, stop and say what is missing.
+4. Call start_batch with the request ID `window:` and a new UUID. This ID marks
+   the batch as a window batch for each later command.
+
+### Open the windows
+
+Ask the user not to change windows until all of them are open. Create one
+folder with mode 700 next to the project folder. Name it after the project,
+with `-windows-` and a short unique suffix. Then do these steps for one task
+completely before the next task:
+
+1. Choose a short name from the task title, in lowercase with hyphens. Call
+   prepare_checkout with the new folder `t2-<name>` inside the batch folder.
+2. Call write_window_files. It copies the path rules to the worker. Only after
+   it succeeds, call stage_launch with protected=True.
+3. Create a session UUID. In the worker's project folder run
+   `"$CLAUDE_CODE_EXECPATH" -p --name "<title>" --session-id <uuid>
+   --permission-mode <mode> "<prompt>" </dev/null`. Use the returned title and
+   the confirmed mode. The prompt names the task, says to use no tools, to
+   reply READY and to wait for the coordinator.
+4. Call open_window with the workspace file, the session and the worker's
+   project folder.
+5. Only on `live`, call confirm_launch with the worker ID
+   `window:<uuid>:1` and continue with the next task. On any other result or a
+   refusal keep the pending launch, open no more windows and hold the task.
+   Name the cause. Offer `/anchor parallel resume` and `/anchor parallel stop`
+   for that task. Mention a trust question in the new window as a possible
+   cause. Do not offer a direct build while the batch owns the task.
+
+Say when all windows are open.
+
+### Send the work
+
+Do these steps for each open worker, and again before each later message that
+gives work. One held task does not stop the others.
+
+1. Send a status question with a new unique mark to the session by its name.
+   Tell the worker to use no tools, to answer in its own window and to send no
+   message back.
+2. Call window_mode with the worker's session and that mark. Allow up to 20
+   seconds for the message to arrive. Pass the coordinator's mode and the
+   result to check_worker_mode. On a refusal send no work. Show both modes, ask
+   the user to change the mode in that window and name
+   `/anchor parallel resume` with the task.
+3. Send the task with notify_when_idle. Include the approved inputs, decisions,
+   verified paths and the rules of a parallel worker in build.md.
 
 
 ## Collect results

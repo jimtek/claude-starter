@@ -8,6 +8,7 @@ import re
 import json
 import os
 import subprocess
+import time
 
 from anchor_git import command as protected_git, protected_branch
 from anchor_local import atomic_save, digest, read_reference
@@ -2197,23 +2198,108 @@ def remove_window_files(checkout, folder, *, live):
 
 
 def uses_windows(operation, record, *, platform, entrypoint):
-    raise NotImplementedError("uses_windows")
+    """A start depends on the host. For an open batch its saved request decides."""
+    if operation == "start":
+        return platform == "darwin" and entrypoint == "claude-vscode"
+    return bool(record) and record["state"]["intent"]["request"].startswith("window:")
+
+
+WINDOW_MODES = {"default": "Ask before edits", "acceptEdits": "Edit automatically"}
 
 
 def confirmed_mode(replies):
-    raise NotImplementedError("confirmed_mode")
+    """Return the coordinator's mode from the user's last typed reply, given as (text, mode)."""
+    if not replies or replies[-1][0].strip().rstrip(".!").casefold() != "ok":
+        raise ValueError("Nothing started. Type ok to start these tasks.")
+    mode = replies[-1][1]
+    if mode not in WINDOW_MODES:
+        raise ValueError(f"Nothing started. The permission mode is {mode}. Change it to "
+                         + " or ".join(f'"{name}"' for name in WINDOW_MODES.values()) + " and type ok again.")
+    return mode
 
 
 def check_worker_mode(expected, found):
-    raise NotImplementedError("check_worker_mode")
+    if found != expected or expected not in WINDOW_MODES:
+        raise ValueError(f"Hold this task. Its window has the permission mode {found}, and this "
+                         f"conversation has {expected}. Both need the same permitted mode.")
 
 
 def window_session(sessions, session):
-    raise NotImplementedError("window_session")
+    """Report whether a session is live, from the files that Claude Code keeps for running sessions."""
+    found, readable, unreadable = [], 0, False
+    for path in Path(sessions).glob("*.json"):
+        try:
+            entry = json.loads(path.read_text())
+            name = entry["sessionId"]
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            unreadable = True
+            continue
+        readable += 1
+        if name != session:
+            continue
+        pid = entry.get("pid")
+        if type(pid) is not int or pid < 1:
+            return dict(state="unknown")
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        found.append(entry)
+    # The coordinator has a file too. With none, the format or the place changed.
+    if len(found) > 1 or not found and (unreadable or not readable):
+        return dict(state="unknown")
+    if not found:
+        return dict(state="closed")
+    folder, status = found[0].get("cwd"), found[0].get("status")
+    if not isinstance(folder, str) or not isinstance(status, str):
+        return dict(state="unknown")
+    return dict(state="live", status=status, waiting=found[0].get("waitingFor"), folder=folder)
 
 
-def open_window(sessions, workspace, session, folder, *, run=subprocess.run, sleep=None):
-    raise NotImplementedError("open_window")
+def open_window(sessions, workspace, session, folder, *, run=subprocess.run, sleep=time.sleep):
+    """Show one worker window with its session. Return live, closed, unknown or wrong folder.
+
+    The session link goes to the window in front, and VS Code can drop it.
+    Check for a live session before each link, so that none opens twice.
+    """
+    def show(*command):
+        try:
+            failed = run(command, stdin=subprocess.DEVNULL).returncode
+        except OSError as error:
+            raise ValueError(f"Cannot run {command[0]}: {error}") from error
+        if failed:
+            raise ValueError(f"The command {command[0]} failed with exit code {failed}")
+
+    def state(seconds):
+        unclear = 0
+        while True:
+            current = window_session(sessions, session)
+            # A new session file has no status for about half a second.
+            unclear += current["state"] == "unknown"
+            seconds -= current["state"] == "closed"
+            if current["state"] == "live" or unclear == 5 or not seconds:
+                break
+            sleep(1)
+        if current["state"] == "live" and Path(current["folder"]).resolve() != Path(folder).resolve():
+            return "wrong folder"
+        return current["state"]
+
+    link = ("open", "vscode://anthropic.claude-code/open?session=" + session)
+    result = state(1)
+    if result == "live":
+        show("code", str(workspace))
+    if result != "closed":
+        return result
+    for command, seconds in ((("code", "-n", str(workspace)), 8), (link, 20), (("code", str(workspace)), 4), (link, 20)):
+        show(*command)
+        result = state(seconds)
+        if result != "closed":
+            break
+    return result
 
 
 def parse_request(request):

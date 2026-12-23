@@ -1,6 +1,7 @@
 """Coordinate approved tasks, their private records and local integration."""
 
 from contextlib import contextmanager, nullcontext
+from fnmatch import fnmatchcase
 from itertools import combinations
 from pathlib import Path
 import re
@@ -2056,12 +2057,143 @@ def typed_replies(projects, session, mark):
             if role == "user" and origin == "human"] if asked else []
 
 
+def _worker_rule(rule, roots):
+    """Move one permission rule to the worker's copy. Return None if it does not depend on a root.
+
+    Refuse a rule that reaches a root in another form. Without it the worker
+    would lose a protection that the original project has.
+    """
+    refused = ValueError(f"Cannot convert this rule for a worker, so its files would lose protection: {rule}")
+    match = re.fullmatch(r"(\w+)\((//|~/)(.*)\)", rule)
+    if not match:
+        names = [str(root) for root, _ in roots]
+        names += ["~/" + str(root.relative_to(Path.home())) for root, _ in roots if within(root, Path.home())]
+        if any(re.search(re.escape(name) + r"(?![\w.-])", rule) for name in names):
+            raise refused
+        return None
+    parts = (Path.home() if match[2] == "~/" else Path("/")).joinpath(match[3]).parts
+    fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?[]", part)), len(parts))
+    parts = Path(os.path.realpath(Path(*parts[:fixed]))).parts + parts[fixed:]
+    for root, copy in roots:
+        wild = False
+        for i, name in enumerate(root.parts):
+            if i == len(parts) or parts[i] == "**":
+                # The rule covers all that is below this folder.
+                if not within(copy, Path(*root.parts[:i])):
+                    raise refused
+                break
+            if not fnmatchcase(name, parts[i]):
+                break
+            wild = wild or parts[i] != name
+        else:
+            if wild:
+                raise refused
+            return f"{match[1]}(/{copy.joinpath(*parts[len(root.parts):])})"
+    return None
+
+
+def _permission_rules(path):
+    try:
+        permissions = json.loads(path.read_text()).get("permissions", {})
+        rules = {kind: permissions.get(kind, []) for kind in ("ask", "deny")}
+        if not all(isinstance(value, list) and all(isinstance(rule, str) for rule in value)
+                   for value in rules.values()):
+            raise ValueError
+        return rules
+    except FileNotFoundError:
+        return dict(ask=[], deny=[])
+    except (OSError, ValueError, AttributeError) as error:
+        raise ValueError(f"Cannot read the permission rules in {path}") from error
+
+
+LOCAL_SETTINGS = ".claude/settings.local.json"
+
+
 def write_window_files(store, checkout, folder, task, name, feature):
-    raise NotImplementedError("write_window_files")
+    """Write the path rules and the workspace file of one worker. On a refusal write nothing."""
+    if (not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
+            or not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+/?", feature)):
+        raise ValueError("Use a short task name and the full feature path")
+    folder, worker, code = Path(folder), Path(checkout["project"]), Path(checkout["code"])
+    roots = sorted({(store.team, code), (store.project, worker)}, key=lambda pair: -len(pair[0].parts))
+    present = _permission_rules(worker / ".claude/settings.json")
+    rules = dict(ask=[], deny=[])
+    for source in (".claude/settings.json", LOCAL_SETTINGS):
+        for kind, originals in _permission_rules(store.project / source).items():
+            for rule in originals:
+                moved = _worker_rule(rule, roots)
+                if moved is None and (source == LOCAL_SETTINGS or rule not in present[kind]):
+                    moved = rule
+                if moved and moved not in rules[kind]:
+                    rules[kind].append(moved)
+
+    label, short = f"{task.lower()} {name}", feature.strip("/").partition("-")[2]
+    title = f"{short} / {label}"
+    names = [(label, code)] if worker == code else [(label + " - companion", worker), (label + " - code", code)]
+    settings, workspace = worker / LOCAL_SETTINGS, folder / (label.replace(" ", "-") + ".code-workspace")
+    texts = {settings: json.dumps(dict(permissions=rules), indent=2) + "\n",
+             workspace: json.dumps(dict(folders=[dict(name=key, path=str(path.relative_to(folder))) for key, path in names],
+                                        settings={"window.title": title}), indent=2) + "\n"}
+    # Removal compares these digests, so an edit by the user is never deleted.
+    texts[folder / "window.json"] = json.dumps(dict(settings=digest(texts[settings]), workspace=digest(texts[workspace]),
+                                                    name=workspace.name))
+    for path in texts:
+        if path.exists() or path.is_symlink():
+            raise ValueError(f"Inspect the existing file {path}")
+    if subprocess.run(protected_git(worker, "check-ignore", "-q", LOCAL_SETTINGS)).returncode:
+        raise ValueError(f"Git must ignore {LOCAL_SETTINGS} before a worker starts")
+    try:
+        for path, text in texts.items():
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text)
+    except OSError:
+        for path in texts:
+            path.unlink(missing_ok=True)
+        raise
+    return dict(workspace=str(workspace), title=title)
 
 
 def remove_window_files(checkout, folder, *, live):
-    raise NotImplementedError("remove_window_files")
+    """Call this before and after the worktrees are removed. Return False if anything must stay."""
+    folder, worker = Path(folder), Path(checkout["project"])
+    if live is not False:
+        return False
+    if not folder.exists():
+        return True
+    manifest, settings = folder / "window.json", worker / LOCAL_SETTINGS
+    try:
+        saved = json.loads(manifest.read_text())
+        workspace = folder / Path(saved["name"]).name
+        for path, expected in ((settings, saved["settings"]), (workspace, saved["workspace"])):
+            if path.is_symlink() or path.exists() and digest(path.read_text()) != expected:
+                return False
+        trees = [root for root in {worker, Path(checkout["code"])} if root.exists()]
+        for root in trees:
+            entries = _git(root, "--no-optional-locks", "status", "--porcelain", "--ignored=matching",
+                           "--untracked-files=all").splitlines()
+            if entries and (root != worker or entries != ["!! " + LOCAL_SETTINGS]):
+                return False
+        if trees:
+            settings.unlink(missing_ok=True)
+            return True
+        folders = []
+        for path in folder.rglob("*"):
+            if path.is_dir() and not path.is_symlink():
+                folders.append(path)
+            elif path not in (workspace, manifest):
+                return False
+        workspace.unlink(missing_ok=True)
+        manifest.unlink()
+        for path in [*sorted(folders, reverse=True), folder]:
+            path.rmdir()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+        return False
+    try:
+        # The batch folder goes with its last task.
+        folder.parent.rmdir()
+    except OSError:
+        pass
+    return True
 
 
 def parse_request(request):

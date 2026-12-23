@@ -1503,8 +1503,7 @@ else
     [ "$(git -C "$code" cat-file -t "$oid")" = commit ] || return 1
     printf '%s\n' "$oid"
   }
-  # The globs of the "Test paths" line, relative to the code repo. In a case
-  # pattern one star also matches a slash.
+  # The "Test paths" patterns, relative to the code repo.
   paths=$(listed_test_paths) || paths=
   if [ "$protected" = yes ] && [ "$code" != . ] && [ -n "${ANCHOR_TEAM_TEST_PATHS-}" ]; then
     paths=$ANCHOR_TEAM_TEST_PATHS
@@ -1513,7 +1512,6 @@ else
     {
       if (top != "//" && index($0, top) == 1) $0 = substr($0, length(top) + 1)
       if (top != "//" && ($0 ~ /^\// || $0 ~ /(^|\/)\.\.?($|\/)/)) exit 1
-      gsub(/[*][*]/, "*")
       print
     }'); then
     refuse "test path mapping: cannot resolve companion tests" \
@@ -1647,7 +1645,7 @@ PY
     exit 1
   }
   is_test_path() {
-    active_globs=$test_globs
+    patterns=$test_globs
     if [ -n "$versions" ]; then
       patterns=
       while read -r boundary entry_patterns; do
@@ -1666,16 +1664,16 @@ EOF
           path_history_failure "no earlier approval" "$2"
         fi
       fi
-      active_globs=$(printf '%s\n' "$patterns" | tr ',' '\n')
     fi
-    while IFS= read -r glob; do
-      [ -n "$glob" ] || continue
-      # shellcheck disable=SC2254
-      case $1 in $glob) return 0 ;; esac
-    done <<EOF
-$active_globs
-EOF
-    return 1
+    # Git's ignore rules decide, not personal settings.
+    rules=$inputs/rules
+    if { [ -d "$rules" ] || git init -q --bare --template= "$rules"; } &&
+      printf '%s\n' "$patterns" | tr ',' '\n' > "$rules/paths"; then
+      git --git-dir="$rules" --work-tree="$rules/refs" -c core.ignoreCase=false \
+        -c core.excludesFile="$rules/paths" check-ignore -q --no-index -- "./$1" && return 0
+      [ "$?" -ne 1 ] || return 1
+    fi
+    path_history_failure "cannot read the paths" "$2"
   }
   # Check the workflow approval before treating a stub as open or complete.
   approved_stub() {

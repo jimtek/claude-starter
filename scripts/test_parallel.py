@@ -5786,5 +5786,163 @@ class PairedWindowFileTests(WindowFileTests):
     companion = True
 
 
+class WindowStartTests(unittest.TestCase):
+    """Choose the kind of worker, check the modes and open one window with its session."""
+
+    SESSION = "4ea72d58-9a13-47a3-b4f6-817ffc8e2529"
+    LINK = "vscode://anthropic.claude-code/open?session=" + SESSION
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.sessions = self.root / "sessions"
+        self.sessions.mkdir()
+        self.folder = self.root / "work files" / "app"
+        self.folder.mkdir(parents=True)
+        self.workspace = self.root / "work files" / "t3-filter-rows.code-workspace"
+        self.save("own", sessionId="11111111-1111-4111-8111-111111111111")
+
+    def save(self, name, **fields):
+        import os
+        entry = dict(dict(sessionId=self.SESSION, pid=os.getpid(), cwd=str(self.folder), status="idle"), **fields)
+        (self.sessions / (name + ".json")).write_text(json.dumps(entry))
+
+    def state(self):
+        from anchor_parallel import window_session
+        return window_session(self.sessions, self.SESSION)
+
+    def test_kind_of_worker(self):
+        from anchor_parallel import uses_windows
+        def record(request):
+            return dict(state=dict(intent=dict(request=request)))
+        window, background = record("window:7f31"), record("batch-7f31")
+        panel = dict(platform="darwin", entrypoint="claude-vscode")
+        others = (dict(platform="linux", entrypoint="claude-vscode"), dict(platform="win32", entrypoint="claude-vscode"),
+                  dict(platform="darwin", entrypoint="cli"), dict(platform="darwin", entrypoint="claude-desktop"),
+                  dict(platform="darwin", entrypoint=None))
+        for old in (None, window, background):
+            self.assertIs(uses_windows("start", old, **panel), True)
+            for host in others:
+                with self.subTest(host=host):
+                    self.assertIs(uses_windows("start", old, **host), False)
+        for operation in ("status", "resume", "stop", "takeover", "focus", "unfocus", "integrate"):
+            for host in (panel, *others):
+                with self.subTest(operation=operation, host=host):
+                    self.assertIs(uses_windows(operation, window, **host), True)
+                    self.assertIs(uses_windows(operation, background, **host), False)
+                    self.assertIs(uses_windows(operation, None, **host), False)
+
+    def test_window_start_refusals(self):
+        from anchor_parallel import confirmed_mode
+        for mode in ("default", "acceptEdits"):
+            for text in ("ok", "OK", " Ok. ", "ok\n"):
+                with self.subTest(mode=mode, text=text):
+                    self.assertEqual(confirmed_mode([(text, mode)]), mode)
+        self.assertEqual(confirmed_mode([("Which tasks?", "auto"), ("ok", "acceptEdits")]), "acceptEdits")
+        for replies in ([], [("no", "acceptEdits")], [("ok, but only T2", "acceptEdits")], [("", "default")],
+                        [("ok", "acceptEdits"), ("wait", "acceptEdits")], [("not ok", "default")]):
+            with self.subTest(replies=replies), self.assertRaisesRegex(ValueError, "ok"):
+                confirmed_mode(replies)
+        for mode in ("auto", "plan", "dontAsk", "bypassPermissions", "unknown"):
+            with self.subTest(mode=mode), self.assertRaises(ValueError) as error:
+                confirmed_mode([("ok", mode)])
+            for part in (mode, "Ask before edits", "Edit automatically"):
+                self.assertIn(part, str(error.exception))
+
+    def test_worker_mode_matches(self):
+        from anchor_parallel import check_worker_mode
+        modes = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions", "unknown")
+        for expected, found in itertools.product(modes, modes):
+            with self.subTest(expected=expected, found=found):
+                if expected == found and expected in ("default", "acceptEdits"):
+                    check_worker_mode(expected, found)
+                    continue
+                with self.assertRaises(ValueError) as error:
+                    check_worker_mode(expected, found)
+                self.assertIn(expected, str(error.exception))
+                self.assertIn(found, str(error.exception))
+
+    def test_window_session_state(self):
+        self.assertEqual(self.state(), dict(state="closed"))
+        self.save("worker", status="waiting", waitingFor="permission prompt")
+        live = dict(state="live", status="waiting", waiting="permission prompt", folder=str(self.folder))
+        self.assertEqual(self.state(), live)
+        (self.sessions / "other.json").write_text("{")
+        self.assertEqual(self.state(), live)
+        self.save("worker")
+        self.assertEqual(self.state(), dict(live, status="idle", waiting=None))
+
+    def test_window_session_of_a_stopped_process(self):
+        process = subprocess.Popen(["true"])
+        process.wait()
+        self.save("worker", pid=process.pid)
+        self.assertEqual(self.state(), dict(state="closed"))
+
+    def test_window_session_unknown(self):
+        unknown = dict(state="unknown")
+        (self.sessions / "other.json").write_text("{")
+        self.assertEqual(self.state(), unknown)
+        (self.sessions / "other.json").unlink()
+        self.save("worker")
+        self.save("second")
+        self.assertEqual(self.state(), unknown)
+        (self.sessions / "second.json").unlink()
+        for fields in (dict(pid=None), dict(pid="1"), dict(cwd=None), dict(status=None)):
+            with self.subTest(fields=fields):
+                self.save("worker", **fields)
+                self.assertEqual(self.state(), unknown)
+        # A new format can hide each session, so an empty list proves nothing.
+        for path in self.sessions.iterdir():
+            path.unlink()
+        self.assertEqual(self.state(), unknown)
+        self.sessions.rmdir()
+        self.assertEqual(self.state(), unknown)
+
+    def open(self, live_after=None, fields=None, fail=None):
+        """Run open_window on a host whose session starts with one command of the list."""
+        from anchor_parallel import open_window
+        commands, waited = [], []
+        def run(command, **options):
+            commands.append([str(part) for part in command])
+            if len(commands) == live_after:
+                self.save("worker", **fields or {})
+            return subprocess.CompletedProcess(command, int(len(commands) == fail))
+        result = open_window(self.sessions, self.workspace, self.SESSION, self.folder, run=run, sleep=waited.append)
+        self.assertLess(sum(waited), 90)
+        return result, commands
+
+    def test_open_window(self):
+        new, link, front = ["code", "-n", str(self.workspace)], ["open", self.LINK], ["code", str(self.workspace)]
+        for live_after, expected in ((1, [new]), (2, [new, link]), (3, [new, link, front]),
+                                     (4, [new, link, front, link])):
+            with self.subTest(live_after=live_after):
+                self.assertEqual(self.open(live_after), ("live", expected))
+                (self.sessions / "worker.json").unlink()
+        self.assertEqual(self.open(), ("closed", [new, link, front, link]))
+
+    def test_open_window_of_a_live_session(self):
+        self.save("worker")
+        self.assertEqual(self.open(), ("live", [["code", str(self.workspace)]]))
+
+    def test_open_window_problems(self):
+        new, link = ["code", "-n", str(self.workspace)], ["open", self.LINK]
+        self.assertEqual(self.open(2, dict(cwd=str(self.root))), ("wrong folder", [new, link]))
+        self.assertEqual(self.open(), ("wrong folder", []))
+        (self.sessions / "worker.json").unlink()
+        self.assertEqual(self.open(1, dict(cwd=None)), ("unknown", [new]))
+        self.save("worker", cwd=None)
+        self.assertEqual(self.open(), ("unknown", []))
+        (self.sessions / "worker.json").unlink()
+        for fail in (1, 2, 3, 4):
+            with self.subTest(fail=fail), self.assertRaisesRegex(ValueError, "code|open"):
+                self.open(fail=fail)
+        from anchor_parallel import open_window
+        def missing(command, **options):
+            raise FileNotFoundError(command[0])
+        with self.assertRaisesRegex(ValueError, "code"):
+            open_window(self.sessions, self.workspace, self.SESSION, self.folder, run=missing, sleep=lambda _: None)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,15 @@ the value that the table prints, unless that is `unchanged`. If an earlier setup
 stopped partway, SPEC.md is still a draft: check which steps below are done and
 continue from the first that isn't.
 
+Repair after the approval: the checker refuses a separate commit that changes a
+project file after the commit that approved SPEC.md. Show me the repair, then:
+- Before the merge, put the setup and the repair in one commit on a new branch from
+  `main`. Keep the old branch. If its PR is open, ask me before you open a new PR
+  and close the old one.
+- After the merge, make the repair a setup task in the next feature, with
+  `Tests: scripts/run-checks.sh` and no criteria. Record its proof as “Evidence
+  lines” in docs/workflow.md says.
+
 Before the interview:
 - Run `python3 scripts/setup_status.py --early`, with `--image` and the approved
   image ID if there is one. Show me each red part and its repair. I repair it now,
@@ -153,18 +162,19 @@ Read `docs/interviews.md` and follow it. The parts are:
     installed, add the approved values with `--image` and `--context`. Show me what
     changed, the output of the checker and the whole table, and stop. If a part is
     red, say "Setup incomplete" and name each repair.
-11. After I approve, set `Status: approved` in SPEC.md and set "Next:" in CLAUDE.md
-    to the value that the table printed: `/anchor brief`, or `/anchor setup` if a
-    part is red. Add no feature name. The project checks on this computer must pass,
-    and the repo must exist. Other red parts don't stop the commit. Commit on this
-    branch, then run `scripts/check-starter.sh`. It reads the approval from the
-    commit, so it cannot pass before. If it fails, correct the setup and commit
-    again before any push. Offer to push and open a PR, and name each red part in
-    its text. If there's a `checks.yml`, wait for its run on the PR to finish; "no
-    checks reported" isn't a pass. If it fails, show me why and fix the setup. Once
-    it passes, give me the link and tell me the next step is to merge the PR on
-    GitHub, then run `/anchor brief <first feature>` on a new branch from `main`. If
-    a part is red, the next step is its repair and `/anchor setup`.
+11. After I approve, set `Status: approved` in SPEC.md and set "Next:" in
+    CLAUDE.md to the value that the table printed: `/anchor brief`, or `/anchor
+    setup` if a part is red. Add no feature name. The project checks on this
+    computer must pass, and the repo must exist. Other red parts don't stop the
+    commit. Commit on this branch, then run `scripts/check-starter.sh`. It reads
+    the approval from the commit, so it cannot pass before. If it fails, follow
+    “Repair after the approval” before any push. Offer to push and open a PR, and
+    name each red part in its text. If there's a `checks.yml`, wait for its run on
+    the PR to finish; "no checks reported" isn't a pass. If it fails, show me why
+    and follow “Repair after the approval”. Once it passes, give me the link and
+    tell me the next step is to merge the PR on GitHub, then run `/anchor brief
+    <first feature>` on a new branch from `main`. If a part is red, the next step
+    is its repair and `/anchor setup`.
 
 At setup handoff, explain the project’s workflow approval settings, medium-risk
 evidence and high-risk stops. Name any host or team permissions that can still

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the setup checks: the proof for the controller's own tests."""
+import contextlib
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import anchor_local as local
+import setup_status
 import test_anchor_local
 from test_pr_candidate import commit, git, init
 
@@ -416,6 +418,140 @@ class InstallerTests(unittest.TestCase):
                          *map(str, (home, self.project, team))], capture_output=True, text=True)
                     self.assertEqual(json.loads(result.stdout or "{}").get("pin"), self.pin, result.stderr)
                     self.assertFalse(local.proof_path(home, "x").parent.exists())
+
+
+IMAGE = "sha256:" + "a" * 64
+# STATE holds the condition of the fake tools: contexts, engines, images and a login.
+DOCKER = """#!/bin/sh
+state='STATE'
+echo "$*" >> "$state/docker.log"
+engine=$(cat "$state/active")
+case $1 in
+  --context) engine=$2; shift 2 ;;
+  -H) engine=$(basename "$2"); shift 2 ;;
+esac
+[ ! -e "$state/hang" ] || exec sleep 30
+case "$1 $2" in
+  "context ls") cat "$state/contexts"; exit ;;
+esac
+[ -e "$state/engine-$engine" ] || exit 1
+case "$1 $2" in
+  "version "*) echo 29 ;;
+  "image inspect") grep -x "$5" "$state/images" ;;
+  *) exit 1 ;;
+esac
+"""
+GH = """#!/bin/sh
+[ -e 'STATE/login' ]
+"""
+
+
+class StatusTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.state, tools = self.root / "state", self.root / "tools"
+        self.temporary = self.root / "temporary"
+        self.temporary.mkdir()
+        self.state.mkdir()
+        tools.mkdir()
+        for name, text in (("docker", DOCKER), ("gh", GH)):
+            (tools / name).write_text(text.replace("STATE", str(self.state)))
+            (tools / name).chmod(0o755)
+        self.tools = tools
+        (self.state / "active").write_text("default\n")
+        (self.state / "contexts").write_text("default\nother\n")
+        (self.state / "images").write_text(IMAGE + "\n")
+        for name in ("engine-default", "login"):
+            (self.state / name).touch()
+        self.project = self.repo("project")
+        for change in (patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", HOME=str(self.root / "user")),
+                       patch.object(tempfile, "tempdir", str(self.temporary)),
+                       patch.object(setup_status, "PROJECT", self.project)):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def repo(self, name):
+        path = self.root / name
+        init(path)
+        git(path, "remote", "add", "origin", "https://github.com/acme/app.git")
+        (path / "CLAUDE.md").write_text("## Current work\n- Next: /anchor setup\n")
+        commit(path)
+        return path
+
+    def show(self, *argv):
+        """Return the exit code, the status of each part and the complete output."""
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = setup_status.main(list(argv))
+        parts = {}
+        for line in output.getvalue().splitlines():
+            if line and line[0] in "🟢🔴⚪":
+                name, _, rest = line[2:].partition(": ")
+                parts[name] = rest.partition(".")[0], rest.partition(". ")[2]
+        return code, parts, output.getvalue()
+
+    def colors(self, parts):
+        return {name: status for name, (status, _) in parts.items()}
+
+    def early(self, *argv):
+        return self.show("--early", "--image", IMAGE, *argv)
+
+    def test_early_missing_parts(self):
+        # AC1: each missing part is red with its repair, and the others stay green.
+        green = {"Docker": "green", "GitHub login": "green", "Worker image": "green"}
+        code, parts, _ = self.early()
+        self.assertEqual((code, self.colors(parts)), (0, green))
+
+        (self.state / "login").unlink()
+        code, parts, _ = self.early()
+        self.assertEqual((code, self.colors(parts)), (1, dict(green, **{"GitHub login": "red"})))
+        self.assertIn("gh auth login", parts["GitHub login"][1])
+        (self.state / "login").touch()
+
+        (self.state / "images").write_text("")
+        for argv in (["--early", "--image", IMAGE], ["--early"], ["--early", "--image", "worker:latest"]):
+            with self.subTest(argv=argv):
+                code, parts, _ = self.show(*argv)
+                self.assertEqual((code, self.colors(parts)), (1, dict(green, **{"Worker image": "red"})))
+                self.assertIn("docs/workflow.md", parts["Worker image"][1])
+
+        (self.state / "engine-default").unlink()
+        code, parts, _ = self.early()
+        self.assertEqual((code, self.colors(parts)), (1, dict(green, Docker="red", **{"Worker image": "red"})))
+        self.assertIn("Start it", parts["Docker"][1])
+        self.assertIn("Docker", parts["Worker image"][1])
+
+        with patch.dict(os.environ, PATH="/usr/bin:/bin"):
+            code, parts, _ = self.early()
+        self.assertEqual((code, self.colors(parts)), (1, dict.fromkeys(green, "red")))
+        self.assertIn("Install", parts["Docker"][1])
+
+    def test_other_docker_context_is_named(self):
+        # AC1: the user approves the working context. The active one stays selected.
+        (self.state / "engine-default").rename(self.state / "engine-other")
+        code, parts, _ = self.early()
+        self.assertEqual((code, parts["Docker"][0]), (1, "red"))
+        self.assertIn("--context other", parts["Docker"][1])
+        code, parts, _ = self.early("--context", "other")
+        self.assertEqual((code, parts["Docker"][0], parts["Worker image"][0]), (0, "green", "green"))
+        self.assertNotIn("context use", (self.state / "docker.log").read_text())
+
+    def test_tool_without_an_answer(self):
+        # AC1: a tool that hangs is red, and the other parts still appear.
+        (self.state / "hang").touch()
+        with patch.object(setup_status, "LIMIT", 0.5):
+            code, parts, _ = self.early()
+        self.assertEqual((code, parts["Docker"][0], parts["GitHub login"][0]), (1, "red", "green"))
+
+    def test_early_check_changes_nothing(self):
+        # AC1: the check reads the project and the tools only.
+        def state():
+            return {path: path.read_bytes() for path in self.root.rglob("*")
+                    if path.is_file() and path.name != "docker.log"}
+        before = state()
+        self.early()
+        self.assertEqual(state(), before)
 
 
 if __name__ == "__main__":

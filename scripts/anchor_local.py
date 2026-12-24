@@ -1631,6 +1631,11 @@ def prove(home, source, pin, *, run=False):
     return save_proof(home, dict(version=1, tree=tree, tested=tested, groups=groups, source="github"))
 
 
+def require_proof(home, source, pin):
+    """Stop an installation when no saved proof covers the content of the approved revision."""
+    raise NotImplementedError("require the proof")
+
+
 def configure(home, project, team, source, pin, *, operation, runtimes, mode=None, github=None):
     """Run only from the approved distribution. The application supplies its runtime profile."""
     args = home, project, team

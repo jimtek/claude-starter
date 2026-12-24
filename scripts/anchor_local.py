@@ -1633,7 +1633,9 @@ def prove(home, source, pin, *, run=False):
 
 def require_proof(home, source, pin):
     """Stop an installation when no saved proof covers the content of the approved revision."""
-    raise NotImplementedError("require the proof")
+    tree = distribution_git(source, "rev-parse", "--verify", pin + "^{tree}").decode().strip()
+    if not saved_proof(home, tree):
+        raise ValueError(f"no proof that the controller tests passed for {pin}. Use prove, then retry")
 
 
 def configure(home, project, team, source, pin, *, operation, runtimes, mode=None, github=None):
@@ -1834,6 +1836,7 @@ def command_line():
                     raise ValueError("restore the private worker profile")
                 profile["runtimes"] = json.loads(record.read_bytes())
             profile = local_profile(profile, roots(*args))
+        require_proof(opts.home, opts.source, opts.pin)
         return configure(*args, opts.source, opts.pin, operation=opts.action, mode=opts.mode,
                          runtimes=profile.get("runtimes", []), github=profile.get("github"))
     if opts.action == "prove":

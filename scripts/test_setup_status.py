@@ -433,6 +433,7 @@ esac
 [ ! -e "$state/hang" ] || exec sleep 30
 case "$1 $2" in
   "context ls") cat "$state/contexts"; exit ;;
+  "context inspect") case $3 in --*) ;; *) engine=$3 ;; esac; echo "unix://$state/$engine"; exit ;;
 esac
 [ -e "$state/engine-$engine" ] || exit 1
 case "$1 $2" in
@@ -452,7 +453,7 @@ GH = """#!/bin/sh
 """
 
 
-class StatusTests(unittest.TestCase):
+class Fixture:
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -521,6 +522,8 @@ class StatusTests(unittest.TestCase):
     def early(self, *argv):
         return self.show("--early", "--image", IMAGE, *argv)
 
+
+class StatusTests(Fixture, unittest.TestCase):
     def test_early_missing_parts(self):
         # AC1: each missing part is red with its repair, and the others stay green.
         green = {"Docker": "green", "GitHub login": "green", "Worker image": "green"}
@@ -645,6 +648,172 @@ class StatusTests(unittest.TestCase):
         setup_status.check_container(self.project, self.runtime())
         log, = [path for path in self.temporary.rglob("*") if path.is_file()]
         self.assertEqual(log.name, "container.log")
+
+
+PARTS = ("Project checks on this computer", "Project checks in the review container", "Repo", "GitHub login",
+         "Docker", "Worker image", "Proof for the controller's own tests", "Installed controller")
+
+
+class TableTests(Fixture, unittest.TestCase):
+    """Run the complete table on an installed project."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = self.root / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", self.remote], check=True)
+        rewrite = f"url.{self.remote}.insteadOf"
+        for repo in (self.project, self.companion()):
+            git(repo, "config", rewrite, "https://github.com/acme/app.git")
+            (repo / "scripts").mkdir()
+            (repo / "scripts/run-checks.sh").write_text("#!/bin/sh\n[ ! -e '%s/broken' ]\n" % self.state)
+            (repo / "scripts/run-checks.sh").chmod(0o755)
+            commit(repo)
+        self.adopted = (self.project / "docs/adopted-repo.md").read_text()
+        self.source, self.pin = test_anchor_local.LocalTests.distribution(self)
+        github = patch.object(local, "github_groups", side_effect=ValueError("no pass"))
+        self.github = github.start()
+        self.addCleanup(github.stop)
+
+    def layout(self, companion, *, mode="local", proof=True):
+        """Install the controller for a standalone project or a companion."""
+        record = self.project / "docs/adopted-repo.md"
+        if companion:
+            record.write_text(self.adopted)
+        else:
+            record.unlink(missing_ok=True)
+        team = self.root / "team" if companion else self.project
+        home = self.root / f"user/.local/share/anchor/projects/{team.name}-{mode}"
+        local.configure(home, self.project, team, self.source, self.pin, operation="adopt" if companion else "setup",
+                        runtimes=[self.runtime()], mode=mode,
+                        github=dict(gh=str(self.tools / "gh"), destination="https://github.com/acme/app.git"))
+        if proof:
+            tree = git(self.source, "rev-parse", self.pin + "^{tree}")
+            local.save_proof(home, dict(version=1, tree=tree, tested=self.pin, groups=["one"], source="local"))
+        return home, team
+
+    def table(self, *argv):
+        code, parts, text = self.show(*argv)
+        self.assertEqual(tuple(parts), PARTS)
+        for name, (status, repair) in parts.items():
+            self.assertTrue(repair, name)
+        red = {name for name, (status, _) in parts.items() if status == "red"}
+        self.assertEqual(code, 1 if red else 0)
+        self.assertIn("Setup incomplete" if red else "Setup complete", text)
+        return red, parts, text.splitlines()[-1]
+
+    def test_each_part_red(self):
+        # AC4: one part is missing or failed at a time. A part that depends on it names it.
+        computer, container, repo, login, docker, image, proof, controller = PARTS
+        home, _ = self.layout(False)
+        self.assertEqual(self.table()[0], set())
+
+        def moved(path):
+            path.rename(path.with_name("moved"))
+            return lambda: path.with_name("moved").rename(path)
+
+        def written(path, text):
+            before = path.read_bytes() if path.exists() else None
+            path.write_text(text)
+            return lambda: path.unlink() if before is None else path.write_bytes(before)
+
+        def origin(url):
+            git(self.project, "remote", "set-url", "origin", url)
+            return lambda: git(self.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+
+        tree = git(self.source, "rev-parse", self.pin + "^{tree}")
+        tools = json.loads((home / "github.json").read_text())
+        cases = {
+            "broken check": (lambda: written(self.state / "broken", ""), {computer}, "run-checks.sh"),
+            "container": (lambda: written(self.state / "fail", ""), {container}, "by name"),
+            "repo is gone": (lambda: moved(self.remote), {repo}, "access"),
+            "starter": (lambda: origin("https://github.com/jimtek/claude-starter.git"), {repo}, "own repo"),
+            "login": (lambda: moved(self.state / "login"), {login}, "gh auth login"),
+            "docker": (lambda: moved(self.state / "engine-default"), {docker, image, container}, "Docker"),
+            "image": (lambda: written(self.state / "images", ""), {image, container}, "worker image"),
+            "proof": (lambda: moved(local.proof_path(home, tree)), {proof}, "prove --run"),
+            "controller": (lambda: written(home / "current", "{}"), {controller, proof}, "controller"),
+            "moved tool": (lambda: written(home / "github.json", json.dumps(dict(tools, gh="/missing/gh"))),
+                           {controller}, "/missing/gh"),
+        }
+        for name, (damage, expected, repair) in cases.items():
+            with self.subTest(name):
+                restore = damage()
+                red, parts, _ = self.table()
+                self.assertEqual(red, expected)
+                for part in red:
+                    self.assertRegex(parts[part][1].lower(), "(?i)" + repair.replace("worker image", "image"))
+                restore()
+        # The same part was green before, so an earlier result does not count.
+        self.assertEqual(self.table()[0], set())
+        git(self.project, "remote", "remove", "origin")
+        self.assertEqual(self.table()[0], {repo})
+
+    def test_project_without_a_controller(self):
+        # AC4: before the installation, the approved image and context come from the command.
+        (self.project / "docs/adopted-repo.md").unlink()
+        red, _, _ = self.table("--image", IMAGE)
+        self.assertEqual(red, set(PARTS[6:]))
+        (self.state / "engine-default").rename(self.state / "engine-other")
+        red, _, _ = self.table("--image", IMAGE, "--context", "other")
+        self.assertEqual(red, set(PARTS[6:]))
+
+    def test_proof_on_github_counts(self):
+        # AC4, AC6: an older installation has no saved proof. The table looks and saves nothing.
+        home, _ = self.layout(True, proof=False)
+        self.assertEqual(self.table()[0], {PARTS[6]})
+        self.github.side_effect = None
+        self.assertEqual(self.table()[0], set())
+        self.assertEqual(self.github.call_args.args[2], "https://github.com/jimtek/claude-starter.git")
+        self.assertFalse(local.proof_path(home, "x").parent.exists())
+
+    def test_parts_not_used(self):
+        # AC4: only these parts can be "not used", and they do not make the setup incomplete.
+        self.layout(False, mode="authenticated")
+        (self.state / "engine-default").unlink()
+        red, parts, _ = self.table()
+        self.assertEqual(red, set())
+        self.assertEqual({name for name, (status, _) in parts.items() if status == "not used"},
+                         {PARTS[1], PARTS[4], PARTS[5]})
+        (self.state / "engine-default").touch()
+        self.layout(True)
+        team = self.root / "team"
+        git(team, "remote", "set-url", "origin", "https://gitlab.com/acme/app.git")
+        git(team, "config", f"url.{self.remote}.insteadOf", "https://gitlab.com/acme/app.git")
+        (self.state / "login").unlink()
+        red, parts, _ = self.table()
+        self.assertEqual(red, set())
+        self.assertEqual({name for name, (status, _) in parts.items() if status == "not used"}, {PARTS[3]})
+
+    def test_result_and_next_line(self):
+        # AC5: the value agrees with the table and keeps work in progress.
+        self.layout(False)
+        guide = self.project / "CLAUDE.md"
+        cases = [("/anchor setup", (), "/anchor brief", "/anchor setup"),
+                 ("/anchor setup ../team", (), "/anchor brief", "/anchor setup"),
+                 ("/anchor build T2", (), "unchanged", "unchanged"),
+                 ("/anchor build T2", ("--upgrade",), "unchanged", "unchanged"),
+                 ("/anchor setup", ("--upgrade",), "unchanged", "unchanged")]
+        for line, argv, green, red in cases:
+            guide.write_text(f"## Current work\n- Next: {line}\n")
+            with self.subTest(line=line, argv=argv):
+                self.assertEqual(self.table(*argv)[2], "Next: " + green)
+                (self.state / "login").unlink()
+                self.assertEqual(self.table(*argv)[2], "Next: " + red)
+                (self.state / "login").touch()
+
+    def test_table_changes_no_project_file(self):
+        # AC4: in both layouts, after a pass and after a failure.
+        for companion in (False, True):
+            _, team = self.layout(companion)
+            with self.subTest(companion=companion):
+                before = self.state_of(self.project, team)
+                self.table()
+                (self.state / "fail").touch()
+                (self.state / "broken").touch()
+                self.table()
+                (self.state / "fail").unlink()
+                (self.state / "broken").unlink()
+                self.assertEqual(self.state_of(self.project, team), before)
 
 
 if __name__ == "__main__":

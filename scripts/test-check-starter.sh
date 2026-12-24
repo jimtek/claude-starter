@@ -1113,6 +1113,14 @@ run_case "upgrade commit with application code" pass \
 run_case "upgrade commit with starter paths only" pass \
   'project && upgrade docs/workflow.md .claude/skills/anchor/help.md specs/_template/spec.md &&
    verified'
+run_case "upgrade commit with every distributed script" pass \
+  'project && upgrade scripts/run-checks.sh scripts/check-risk.sh scripts/test-check-starter.sh \
+     scripts/anchor_git.py scripts/anchor_local.py scripts/anchor_parallel.py scripts/anchor_worker.py \
+     scripts/pr_candidate.py scripts/merge_check.py scripts/setup_status.py scripts/test_anchor_local.py \
+     scripts/test_parallel.py scripts/test_pr_candidate.py scripts/test_risk.py scripts/test_merge_check.py \
+     scripts/test_setup_status.py && verified && git reset -q --hard HEAD~1 &&
+   upgrade scripts/setup_status_local.py &&
+   refused "commit coverage: $(short) is uncovered: scripts/setup_status_local.py"'
 run_case "default branch advanced" pass \
   'project && advanced_main && verified && change src/app.txt &&
    refused "commit coverage: $(short) is uncovered: src/app.txt" &&
@@ -2246,6 +2254,10 @@ run_case "a free-form next command is not progress" pass \
   'project && planned_feature && edit CLAUDE.md "s|^- Next: .*|- Next: /anchor review then change the rules|" &&
    commit_all "Edit the command" && refused "commit coverage: $(short) is uncovered" &&
    git reset -q --hard HEAD~1 && verified'
+run_case "a brief with its folder follows a bare brief" pass \
+  'project && edit CLAUDE.md "s|^- Next: .*|- Next: /anchor brief|" && commit_all "Finish the setup" &&
+   both_bases verified && edit CLAUDE.md "s|^- Next: .*|- Next: /anchor brief specs/001-export|" &&
+   commit_all "Start the brief" && both_bases verified'
 run_case "handoff and nested loaded notes need review without a proof claim" pass \
   'project && echo "@docs/decisions/demo.md" >> docs/handoff.md &&
    commit_all "Load a decision" && base_here && change docs/decisions/demo.md &&

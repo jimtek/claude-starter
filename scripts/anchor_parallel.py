@@ -2120,16 +2120,6 @@ def _reaches_only_root(pattern, folder, root, copy):
         for start in (*(pattern[:i] for i in range(1, len(pattern) + 1)), (*pattern, "**")))
 
 
-def _rule_path(match, project):
-    """Return the fixed folder of a path rule and the pattern parts below it. A relative rule has none."""
-    base = {"//": Path("/"), "~/": Path.home(), "/": project}.get(match[2])
-    if base is None:
-        return None, []
-    parts = [part for part in match[3].rstrip().split("/") if part]
-    fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?[]", part)), len(parts))
-    return Path(os.path.normpath(base.joinpath(*parts[:fixed]))), parts[fixed:]
-
-
 def _worker_rule(rule, roots, project=None):
     """List the rules that protect the copies as this rule protects the roots. An empty list means no change.
 
@@ -2145,9 +2135,12 @@ def _worker_rule(rule, roots, project=None):
                             if full else "without the project folder") + f": {rule}")
     if full and "\\" in rule or not full and any(_misses_copy(rule, root, copy) for root, copy in roots):
         raise refused
-    written, rest = _rule_path(match, project) if match else (None, [])
-    if written is None:
+    base = {"//": Path("/"), "~/": Path.home(), "/": project}.get(start)
+    if base is None:
         return []
+    parts = [part for part in match[3].rstrip().split("/") if part]
+    fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?[]", part)), len(parts))
+    written, rest = Path(os.path.normpath(base.joinpath(*parts[:fixed]))), parts[fixed:]
     # The copy has the same project folder, so a rule from there needs only the real folder behind a link.
     paths = dict.fromkeys((written, Path(os.path.realpath(written))))
     if not full:
@@ -2192,6 +2185,18 @@ def _converted_rules(project, team, worker, code):
                 yield source, kind, rule, _worker_rule(rule, roots, project)
 
 
+def _original_rule(rule, project):
+    """Write a rule for the project folder with its full path, so that it holds in a worker's window too."""
+    match = re.fullmatch(FILE_RULE, rule)
+    if not match or match[2] in ("//", "~/") or match[3].startswith("!"):
+        return []
+    path = match[3] if match[2] else match[3].removeprefix("./")
+    # A relative rule for one name, such as .env or secrets/**, covers each folder below the project.
+    deep = "" if match[2] or "/" in re.sub(r"(/(\*\*)?)*\s*$", "", path) else "**/"
+    folder = re.sub(r"[\\\[\]*]", r"\\\g<0>", str(project))
+    return [f"{match[1]}(/{folder}/{deep}{path})"]
+
+
 def unclear_rules(project, team):
     """List the rules that the user must see before a start. Refuse a rule that would stop it later.
 
@@ -2205,15 +2210,7 @@ def unclear_rules(project, team):
     names, shown = {project.name.casefold(), team.name.casefold()}, []
     for _, _, rule, _ in _converted_rules(project, team, *copies):
         match = re.fullmatch(FILE_RULE, rule)
-        if rule in shown:
-            continue
-        path = _rule_path(match, project)[0] if match else None
-        if (path and any(_below(path, root) is not None for root in (project, team))
-                and all(_below(Path(os.path.realpath(path)), root) is None for root in (project, team))):
-            # The rule also protects a folder behind a link. A worker's copy can lack that link.
-            shown.append(rule)
-            continue
-        if match and match[2] in ("//", "~/"):
+        if rule in shown or match and match[2] in ("//", "~/"):
             continue
         # A relative path is normal in a rule for files.
         if (re.search(r"[~$\\]|\.\." if match else r"[/~$\\]", rule)
@@ -2231,9 +2228,10 @@ def write_window_files(store, checkout, folder, task, name, feature):
     present = _permission_rules(worker / ".claude/settings.json")
     rules = dict(ask=[], deny=[])
     for source, kind, rule, moved in _converted_rules(store.project, store.team, worker, code):
-        if not moved and (source == LOCAL_SETTINGS or rule not in present[kind]):
-            moved = [rule]
-        rules[kind] += [new for new in moved if new not in rules[kind]]
+        # The worker also needs the original rule: a file that Git ignores, such as .env, is only in the original folder.
+        copied = [rule] if source == LOCAL_SETTINGS or rule not in present[kind] else []
+        rules[kind] += [new for new in dict.fromkeys((*copied, *moved, *_original_rule(rule, store.project)))
+                        if new not in rules[kind]]
 
     label, short = f"{task.lower()} {name}", feature.strip("/").partition("-")[2]
     title = f"{short} / {label}"
@@ -2378,7 +2376,8 @@ def typed_approvals(record, projects, session):
     for task in state["selected"]:
         worker = state.get("workers", {}).get(task, {})
         if worker.get("stage") != "integrated":
-            replies[task] = {mark: [reply for item in sessions for reply in typed_replies(projects, item, mark)]
+            replies[task] = {mark: [(text, mode) for item in sessions for text, mode in typed_replies(projects, item, mark)
+                                    if mode in (*WINDOW_MODES, "unknown") and not text.lstrip().startswith("<command-")]
                              for mark in worker.get("answers", {})}
     return dict(missing=[task for task, marks in replies.items() if not marks or not all(marks.values())],
                 replies=replies)

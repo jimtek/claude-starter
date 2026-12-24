@@ -48,18 +48,19 @@ a sequential build. Keep private recovery files outside the repositories
 and separate from review evidence. Workers cannot approve or publish work.
 
 A worker window in VS Code gets a copy of the `ask` and `deny` rules for file
-paths. Anchor changes the paths in them to the folders of the worker. It writes the
-copy to `.claude/settings.local.json` in the worker's folder. The copy has limits:
+paths. Each rule holds for the folders of the worker and also for your original
+folder, so a worker does not get more access to a file such as `.env` there. Anchor
+writes the copy to `.claude/settings.local.json` in the worker's folder. The copy has
+limits:
 - Anchor reads only the two settings files of the project. A rule in your own
   `~/.claude/settings.json` that names the code folder does not cover the worker
   folders. Put such a rule in the project settings.
 - Anchor does not move a rule for commands, such as `Bash(...)`. If a command rule
   has the path of an original folder, the start stops. If it has another path or
   only the folder name, the start message shows it. It can miss the worker folders.
-- A path rule can go through a link in the project to a folder outside it. A worker
-  can lack that link, and the outside folder then has no rule. The start message
-  shows such a rule. To protect the folder for each worker, add a rule with its own
-  full path.
+- Only the `ask` and `deny` rules of `.claude/settings.local.json` reach a worker. Its
+  other settings, such as hooks, do not. Put them in `.claude/settings.json`, which
+  Git gives to each worker.
 - The start message does not show a command rule that has only a part of a folder
   name and no path sign. Check such rules yourself.
 

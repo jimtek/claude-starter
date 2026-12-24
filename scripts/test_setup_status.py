@@ -425,7 +425,7 @@ IMAGE = "sha256:" + "a" * 64
 DOCKER = """#!/bin/sh
 state='STATE'
 echo "$*" >> "$state/docker.log"
-engine=$(cat "$state/active")
+engine=$(basename "${DOCKER_HOST:-$(cat "$state/active")}")
 case $1 in
   --context) engine=$2; shift 2 ;;
   -H) engine=$(basename "$2"); shift 2 ;;
@@ -438,6 +438,12 @@ esac
 case "$1 $2" in
   "version "*) echo 29 ;;
   "image inspect") grep -x "$5" "$state/images" ;;
+  "run --name")
+    case "$*" in
+      *" load") rm -rf "$state/copy" && mkdir "$state/copy" && tar -xf - -C "$state/copy" ;;
+      *) echo "checks ran" >&2; [ ! -e "$state/fail" ] ;;
+    esac ;;
+  "rm -f" | "volume create" | "volume rm") ;;
   *) exit 1 ;;
 esac
 """
@@ -493,6 +499,24 @@ class StatusTests(unittest.TestCase):
 
     def colors(self, parts):
         return {name: status for name, (status, _) in parts.items()}
+
+    def companion(self):
+        """Give the project a separate code repo, as an adopted project has."""
+        team = self.repo("team")
+        (self.project / "docs").mkdir()
+        (self.project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n- Default branch: `main`.\n")
+        commit(self.project)
+        return team
+
+    def state_of(self, *repos):
+        """Return everything that Git and the disk hold for these repos."""
+        return [(git(repo, "status", "--porcelain", "--ignored"), git(repo, "for-each-ref"),
+                 (repo / ".git/index").read_bytes(), (repo / ".git/HEAD").read_text(),
+                 {path: path.read_bytes() for path in repo.rglob("*") if path.is_file() and ".git" not in path.parts})
+                for repo in repos]
+
+    def runtime(self):
+        return dict(docker=str(self.tools / "docker"), socket=str(self.state / "default"), image=IMAGE)
 
     def early(self, *argv):
         return self.show("--early", "--image", IMAGE, *argv)
@@ -552,6 +576,75 @@ class StatusTests(unittest.TestCase):
         before = state()
         self.early()
         self.assertEqual(state(), before)
+
+    def test_clean_copy_contents(self):
+        # AC3: the copy has what a commit of everything would hold, and nothing else.
+        for repo in (self.project, self.companion()):
+            with self.subTest(repo=repo.name):
+                for name in ("changed", "deleted", "removed"):
+                    (repo / name).write_text("old")
+                (repo / ".gitignore").write_text(".venv/\n")
+                commit(repo)
+                git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+                (repo / "changed").write_text("new")
+                (repo / "deleted").unlink()
+                git(repo, "rm", "-q", "--cached", "removed")
+                (repo / "removed").unlink()
+                (repo / "folder with space").mkdir()
+                script = repo / "folder with space/new"
+                script.write_text("new")
+                script.chmod(0o755)
+                (repo / "link").symlink_to("changed")
+                (repo / ".venv/bin").mkdir(parents=True)
+                (repo / ".venv/bin/tool").touch()
+                before = self.state_of(repo)
+                copy = self.root / ("copy-" + repo.name)
+                setup_status.clean_copy(repo, copy)
+                expected = {".gitignore", "CLAUDE.md", "changed", "folder with space/new", "link"}
+                found = {str(path.relative_to(copy)) for path in copy.rglob("*")
+                         if not path.is_dir() and ".git" not in path.relative_to(copy).parts}
+                self.assertEqual(found - {"docs/adopted-repo.md"}, expected)
+                self.assertEqual((copy / "changed").read_text(), "new")
+                self.assertTrue((copy / "link").is_symlink())
+                self.assertTrue(os.access(copy / "folder with space/new", os.X_OK))
+                self.assertEqual(git(copy, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD"))
+                self.assertEqual(git(copy, "rev-parse", "refs/remotes/origin/main"), git(repo, "rev-parse", "HEAD"))
+                self.assertEqual(self.state_of(repo), before)
+
+    def test_container_check_result(self):
+        # AC3: the exit code of the project checks in the container decides.
+        for team in (self.project, self.companion()):
+            with self.subTest(team=team.name):
+                (team / "open edit").write_text("new")
+                before = self.state_of(self.project, team)
+                (self.state / "docker.log").write_text("")
+                self.assertEqual(setup_status.check_container(team, self.runtime())[0], "green")
+                log = (self.state / "docker.log").read_text().splitlines()
+                checks, = [line for line in log if "run-checks.sh" in line]
+                self.assertIn("--network=none", checks)
+                self.assertIn(IMAGE, checks)
+                copy = self.state / "copy/tree"
+                where = checks.split("-w /work/tree/")[1].split(" ")[0]
+                self.assertTrue((copy / where / "CLAUDE.md").is_file())
+                if team != self.project:
+                    self.assertTrue((copy / where / "../team/open edit").resolve().is_file())
+                (self.state / "fail").touch()
+                status, text = setup_status.check_container(team, self.runtime())
+                self.assertEqual(status, "red")
+                self.assertIn("by name", text)
+                report = Path(text.split("Read ")[1].split(".log")[0] + ".log")
+                self.assertIn("checks ran", report.read_text())
+                (self.state / "fail").unlink()
+                self.assertEqual(self.state_of(self.project, team), before)
+
+    def test_container_check_removes_its_copy(self):
+        # AC3: a pass and a failure leave no copy of the project behind.
+        setup_status.check_container(self.project, self.runtime())
+        self.assertEqual(list(self.temporary.iterdir()), [])
+        (self.state / "fail").touch()
+        setup_status.check_container(self.project, self.runtime())
+        log, = [path for path in self.temporary.rglob("*") if path.is_file()]
+        self.assertEqual(log.name, "container.log")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the setup checks: the proof for the controller's own tests."""
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -137,6 +138,17 @@ class ProofTests(unittest.TestCase):
             self.assertNotIn("authorization", {name.lower() for name in headers})
         self.assertTrue(self.requests)
 
+    def test_proof_folders_are_private(self):
+        # AC6: the proof is the first file of a new computer. Folders that exist keep their permissions.
+        before = os.umask(0o022)
+        self.addCleanup(os.umask, before)
+        existing = self.root / "private"
+        existing.mkdir(mode=0o755)
+        self.saved()
+        self.assertEqual(existing.stat().st_mode & 0o777, 0o755)
+        for folder in (self.home.parent, self.home.parent / ".proofs"):
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700, folder)
+
     def test_github_proof_refusals(self):
         # AC6: anything other than a pass of every group for this content saves nothing.
         one, two = passed("controller_1"), passed("controller_2")
@@ -151,6 +163,7 @@ class ProofTests(unittest.TestCase):
             "no network": urllib.error.URLError("offline"),
             "time limit": TimeoutError("slow"),
             "request limit": urllib.error.HTTPError("https://api.github.com", 403, "limit", {}, None),
+            "cut answer": http.client.IncompleteRead(b"{"),
             "not JSON": b"<html>",
             "other format": [one, two],
             "other fields": dict(total_count=2, check_runs=["controller_1", "controller_2"]),
@@ -302,7 +315,8 @@ class ProofTests(unittest.TestCase):
         (shared / "wait").touch()
         command = [sys.executable, "-IS", str(ROOT / "scripts/anchor_local.py"), "prove", str(self.home),
                    str(self.project), str(self.project), "--source", str(self.source), "--pin", pin, "--run"]
-        for number in (signal.SIGTERM, signal.SIGINT):
+        # A closed terminal sends SIGHUP. The groups have their own sessions, so only the command can stop them.
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             with self.subTest(signal=number.name):
                 child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
                 limit = time.monotonic() + 10

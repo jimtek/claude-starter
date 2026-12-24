@@ -6,6 +6,7 @@
 """
 import argparse
 import contextlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,6 @@ import tempfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import anchor_local as local
-import anchor_worker
 from pr_candidate import snapshot_roots
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -142,7 +142,20 @@ def log_file(name):
     return Path(tempfile.mkdtemp(prefix="anchor-setup-")) / (name + ".log")
 
 
-def check_container(team, runtime):
+def review_worker(home, team):
+    """Load the installed worker, so the limits are those of a review. Without one, load the project's copy."""
+    path = Path(__file__).with_name("anchor_worker.py")
+    if home:
+        # The controller line reports a damaged installation.
+        with contextlib.suppress(OSError, ValueError):
+            path = local.installation(home, PROJECT, team).worker
+    spec = importlib.util.spec_from_file_location("review_worker", path)
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    return worker
+
+
+def check_container(team, runtime, home=None):
     """Run the project checks in the review container, with only the files that Git has or would get."""
     log = log_file("container")
     try:
@@ -153,9 +166,9 @@ def check_container(team, runtime):
                 clean_copy(repo, target)
             (folder / "client").mkdir()
             tree = folder / "copy/tree"
-            anchor_worker.run_container(dict(runtime, client=str(folder / "client")), tree,
-                                        str(copies[0].relative_to(tree)),
-                                        [*runtime.get("setup", []), ["./scripts/run-checks.sh"]])
+            review_worker(home, team).run_container(dict(runtime, client=str(folder / "client")), tree,
+                                                    str(copies[0].relative_to(tree)),
+                                                    [*runtime.get("setup", []), ["./scripts/run-checks.sh"]])
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         with log.open("a") as stream:
             print(type(error).__name__, getattr(error, "returncode", error), file=stream)
@@ -282,7 +295,8 @@ def main(argv=None):
         container = "red", f"It needs {'Docker' if docker[0] == 'red' else 'the worker image'}. Repair that part first."
     else:
         found = runtime or engine(command, opts.context)
-        container = (check_container(team, dict(found, docker=str(Path(command[0]).resolve()), image=image)) if found
+        docker_file = str(Path(command[0]).resolve())
+        container = (check_container(team, dict(found, docker=docker_file, image=image), home) if found
                      else ("red", "The Docker context is not a local socket. Select a local one."))
     parts = [("Docker", *docker), ("GitHub login", *login), ("Worker image", *worker)]
     if not opts.early:

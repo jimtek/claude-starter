@@ -969,6 +969,18 @@ class InstructionTests(unittest.TestCase):
         for heading in ("### Setup status", "### Build a worker image"):
             self.assertIn("\n" + heading + "\n", guide)
 
+    def test_setup_says_how_to_commit_a_repair(self):
+        # AC3, AC5: the checker refuses a separate repair commit after the approval of SPEC.md.
+        setup = " ".join(self.read("actions/setup.md").split())
+        self.assertIn("Repair after the approval", setup)
+        rule = setup.split("Repair after the approval", 1)[1].split("Before the interview:")[0]
+        before, after = rule.split("After the merge", 1)
+        self.assertRegex(before, "Before the merge.* one commit on a new branch from `main`")
+        self.assertRegex(after, "setup task .*`Tests: scripts/run-checks.sh`")
+        last = setup.split(" 11. ")[1]
+        self.assertNotIn("correct the setup and commit again", last)
+        self.assertEqual(last.count("“Repair after the approval”"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -174,7 +174,7 @@ cause and the exact next command.
 
 ### Open the windows
 
-Ask the user not to change windows until all of them are open. Create one
+Ask the user not to change or close windows until all are open. Create one
 folder with mode 700 next to the project folder. Name it after the project,
 with `-windows-` and a short unique suffix. Then do these steps for one task
 completely before the next task:

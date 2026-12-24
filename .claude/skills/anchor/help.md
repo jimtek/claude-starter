@@ -136,7 +136,7 @@ worker folders go into a new folder next to your project.
    just before the start, because new windows use the mode that you picked last.
    No other mode is permitted.
 2. Run `/anchor parallel start T2 T3`. Anchor shows the tasks. Type `ok`. Do
-   not change windows until Anchor says that all windows are open.
+   not change or close windows until Anchor says that all windows are open.
 3. Run `/anchor parallel status` to see who needs you.
 4. Click the task in the status table, then click "Open Workspace" in the
    lower right corner. The window of that task comes to the front. If you

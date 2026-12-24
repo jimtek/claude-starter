@@ -1551,6 +1551,13 @@ def save_proof(home, proof):
     return proof
 
 
+def github_name(url):
+    """Return OWNER/NAME in lowercase for each form of an address on github.com, or None."""
+    found = re.fullmatch(r"(?:[a-z+]+://)?(?:[^/@]*@)?(?:www[.]|ssh[.])?github[.]com(?::[0-9]+/|[:/])"
+                         r"([\w.-]+/[\w.-]+?)(?:[.]git)?/?", (url or "").lower())
+    return found and found[1]
+
+
 def controller_groups(source, pin):
     workflow = distribution_git(source, "show", pin + ":.github/workflows/starter-checks.yml").decode()
     groups = re.findall(r"^  (controller_[0-9]+):$", workflow, re.M)
@@ -1568,16 +1575,15 @@ def github_groups(source, pin, url=None):
         return distribution_git(source, *args).decode().strip()
 
     groups = controller_groups(source, pin)
-    url = re.fullmatch(r"https://github[.]com/([\w.-]+/[\w.-]+?)(?:[.]git)?",
-                       url or read("remote", "get-url", "origin"))
+    name = github_name(url or read("remote", "get-url", "origin"))
     try:
         tested = read("rev-parse", "--verify", pin + "^2")
         same = read("rev-parse", tested + "^{tree}") == read("rev-parse", pin + "^{tree}")
     except ValueError:
         same = False
-    if not url or not same:
+    if not name or not same:
         raise ValueError("no tested pull request has this content")
-    request = f"https://api.github.com/repos/{url[1]}/commits/{tested}/check-runs?per_page=100"
+    request = f"https://api.github.com/repos/{name}/commits/{tested}/check-runs?per_page=100"
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             answer = json.load(response)

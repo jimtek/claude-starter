@@ -33,7 +33,7 @@ def ask(*command, cwd=None):
     try:
         return subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=LIMIT, check=True, text=True).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
@@ -65,7 +65,8 @@ def saved(home, name):
 
 def check_docker(runtime, context):
     """Return the result and the command that reaches the engine."""
-    docker = runtime["docker"] if runtime else shutil.which("docker")
+    # An upgrade can remove the saved tool. The controller line reports that. Any Docker can ask the saved engine.
+    docker = shutil.which(runtime["docker"] if runtime else "docker") or shutil.which("docker")
     if not docker:
         return ("red", "Docker is not installed. Install it, start it and retry."), None
 
@@ -99,7 +100,7 @@ def check_image(command, image):
 
 
 def check_login(origin):
-    if origin and not re.match(r"(https://|ssh://git@|git@)github[.]com[/:]", origin):
+    if origin and not local.github_name(origin):
         return "not used", "The project is on another Git host."
     if ask("gh", "auth", "status", "--hostname", "github.com") is None:
         return "red", "There is no working GitHub login. Install gh, run gh auth login and retry."
@@ -165,10 +166,10 @@ def check_container(team, runtime):
 
 
 def engine(command, context):
-    """Return the runtime that the approved context names, for a check before the installation."""
+    """Return the local engine that the approved context names, for a check before the installation."""
     found = ask(command[0], "context", "inspect", *([context] if context else []),
                 "--format", "{{.Endpoints.docker.Host}}") or ""
-    return dict(docker=str(Path(command[0]).resolve()), socket=found[7:]) if found.startswith("unix:///") else None
+    return dict(socket=found[7:]) if found.startswith("unix:///") else None
 
 
 def check_computer():
@@ -187,23 +188,24 @@ def check_computer():
     return "green", "scripts/run-checks.sh passes here."
 
 
-def github_name(url):
-    found = re.search(r"github[.]com[/:]([^/]+/[^/]+?)(?:[.]git)?/?$", url or "")
-    return found and found[1].lower()
-
-
 def starter_url():
     return (saved(PROJECT / ".anchor", "starter.json") or {}).get("source") or STARTER
 
 
 def check_repo(team, origin):
+    """The address can hold a token, so never show it."""
+    if not team.is_dir():
+        return "red", f"The team's repo is not at {team}. Run /anchor setup with its path."
+    if not origin and team != PROJECT:
+        return "red", "The team's repo has no remote named origin. Add the address that your team uses."
     if not origin:
         return "red", "The project has no origin. Create its repo with /anchor setup."
     # A companion can work on the starter itself. A new project cannot use the starter as its own repo.
-    if team == PROJECT and github_name(origin) == github_name(starter_url()):
+    starter = starter_url()
+    if team == PROJECT and (local.github_name(origin) or origin) == (local.github_name(starter) or starter):
         return "red", "origin is the starter itself. Create the project's own repo with /anchor setup."
     if ask("git", "ls-remote", "origin", "HEAD", cwd=team) is None:
-        return "red", f"The repo {origin} does not answer. Check that it exists and that you have access."
+        return "red", "The repo at origin does not answer. Check that it exists and that you have access."
     return "green", "The repo exists, and the project uses it as origin."
 
 
@@ -262,11 +264,13 @@ def main(argv=None):
 
     team = team_repo()
     home = private_home(team, opts.home)
+    # shortcut: checks the first saved engine only, extend it when a project saves several.
     runtime = (saved(home, "runtimes.json") or [None])[0]
-    if opts.image or opts.context:
-        runtime = None
-    docker, command = check_docker(runtime, opts.context)
     image = runtime["image"] if runtime else opts.image
+    # The table shows what the installed controller uses. Only an early check can try other approved values.
+    if opts.early and (opts.image or opts.context):
+        runtime, image = None, opts.image or image
+    docker, command = check_docker(runtime, opts.context)
     origin = ask("git", "config", "--get", "remote.origin.url", cwd=team)
     login = check_login(origin)
     worker = check_image(command, image)
@@ -278,7 +282,7 @@ def main(argv=None):
         container = "red", f"It needs {'Docker' if docker[0] == 'red' else 'the worker image'}. Repair that part first."
     else:
         found = runtime or engine(command, opts.context)
-        container = (check_container(team, dict(found, image=image)) if found
+        container = (check_container(team, dict(found, docker=str(Path(command[0]).resolve()), image=image)) if found
                      else ("red", "The Docker context is not a local socket. Select a local one."))
     parts = [("Docker", *docker), ("GitHub login", *login), ("Worker image", *worker)]
     if not opts.early:

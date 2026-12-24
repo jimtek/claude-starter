@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Show which parts of the setup work. Changes no project file.
 
+    python3 scripts/setup_status.py            every part, the result and the "Next:" value
     python3 scripts/setup_status.py --early    Docker, the GitHub login and the worker image
 """
 import argparse
@@ -22,6 +23,7 @@ from pr_candidate import snapshot_roots
 
 PROJECT = Path(__file__).resolve().parents[1]
 LIMIT = 15  # Seconds for a tool to answer.
+STARTER = "https://github.com/jimtek/claude-starter.git"
 MARKS = {"green": "🟢", "red": "🔴", "not used": "⚪"}
 
 
@@ -162,12 +164,100 @@ def check_container(team, runtime):
     return "green", "The checks pass on a clean copy in the container."
 
 
+def engine(command, context):
+    """Return the runtime that the approved context names, for a check before the installation."""
+    found = ask(command[0], "context", "inspect", *([context] if context else []),
+                "--format", "{{.Endpoints.docker.Host}}") or ""
+    return dict(docker=str(Path(command[0]).resolve()), socket=found[7:]) if found.startswith("unix:///") else None
+
+
+def check_computer():
+    log = log_file("computer")
+    with log.open("w") as stream:
+        try:
+            passed = subprocess.run([PROJECT / "scripts/run-checks.sh"], cwd=PROJECT, stdin=subprocess.DEVNULL,
+                                    stdout=stream, stderr=stream,
+                                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1")).returncode == 0
+        except OSError as error:
+            print(error, file=stream)
+            passed = False
+    if not passed:
+        return "red", f"scripts/run-checks.sh does not pass here. Read {log}, correct the cause and retry."
+    shutil.rmtree(log.parent)
+    return "green", "scripts/run-checks.sh passes here."
+
+
+def github_name(url):
+    found = re.search(r"github[.]com[/:]([^/]+/[^/]+?)(?:[.]git)?/?$", url or "")
+    return found and found[1].lower()
+
+
+def starter_url():
+    return (saved(PROJECT / ".anchor", "starter.json") or {}).get("source") or STARTER
+
+
+def check_repo(team, origin):
+    if not origin:
+        return "red", "The project has no origin. Create its repo with /anchor setup."
+    # A companion can work on the starter itself. A new project cannot use the starter as its own repo.
+    if team == PROJECT and github_name(origin) == github_name(starter_url()):
+        return "red", "origin is the starter itself. Create the project's own repo with /anchor setup."
+    if ask("git", "ls-remote", "origin", "HEAD", cwd=team) is None:
+        return "red", f"The repo {origin} does not answer. Check that it exists and that you have access."
+    return "green", "The repo exists, and the project uses it as origin."
+
+
+def check_proof(home):
+    try:
+        release, pin = saved(home, "current")
+        source = home / release / "source"
+        tree = local.distribution_git(source, "rev-parse", "--verify", pin + "^{tree}").decode().strip()
+    except (OSError, TypeError, ValueError):
+        return "red", "No controller is installed, so there is no proof to check. Run /anchor setup."
+    if local.saved_proof(home, tree):
+        return "green", "The controller tests passed for this content."
+    try:
+        local.github_groups(source, pin, starter_url())
+        return "green", "The controller tests passed on GitHub for this content."
+    except (OSError, ValueError, KeyError, TypeError):
+        return "red", (f"There is no proof for the installed content {pin}. Run the six test groups with "
+                       "prove --run, as described in docs/workflow.md. The controller continues to work.")
+
+
+def check_controller(home, team):
+    if not home:
+        return "red", "No controller is installed. Run /anchor setup."
+    try:
+        controller = local.status(home, PROJECT, team)["controller"]
+    except (OSError, ValueError) as error:
+        return "red", f"The installed controller does not pass its check: {error}."
+    if ask(sys.executable, "-IS", controller, "status", home, PROJECT, team) is None:
+        return "red", "The installed controller does not start. Restore the approved installation."
+    paths = [runtime["docker"] for runtime in saved(home, "runtimes.json") or []]
+    paths += [(saved(home, "github.json") or {}).get("gh")]
+    for path in paths:
+        if path and not os.access(path, os.X_OK):
+            return "red", (f"The controller uses {path}, which no longer exists. An upgrade of the tool can move it. "
+                           "Correct the saved path after you approve the change.")
+    return "green", "The controller is installed and passes its check."
+
+
+def next_line(red, upgrade):
+    """Return the value for “Next:”, or None when the line must stay."""
+    found = re.search(r"(?m)^- Next: (.*)$", (PROJECT / "CLAUDE.md").read_text())
+    if upgrade or not found or not re.match(r"/anchor (setup|adopt|kickoff)\b", found[1]):
+        return None
+    return "/anchor setup" if red else "/anchor brief"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Show which parts of the setup work.")
     parser.add_argument("--early", action="store_true", help="check only Docker, the GitHub login and the image")
     parser.add_argument("--image", help="the approved image ID, before the controller is installed")
     parser.add_argument("--context", help="the approved Docker context, before the controller is installed")
     parser.add_argument("--home", type=Path, help="the private installation, if it is not in the usual place")
+    parser.add_argument("--upgrade", action="store_true", help="keep the “Next:” line after an upgrade")
+    parser.add_argument("--mode", choices=("local", "authenticated"), help="the review mode, before the installation")
     opts = parser.parse_args(argv)
 
     team = team_repo()
@@ -177,12 +267,33 @@ def main(argv=None):
         runtime = None
     docker, command = check_docker(runtime, opts.context)
     image = runtime["image"] if runtime else opts.image
-    parts = [("Docker", *docker),
-             ("GitHub login", *check_login(ask("git", "config", "--get", "remote.origin.url", cwd=team))),
-             ("Worker image", *check_image(command, image))]
+    origin = ask("git", "config", "--get", "remote.origin.url", cwd=team)
+    login = check_login(origin)
+    worker = check_image(command, image)
+    if (local.policy(home, PROJECT, team) if home else opts.mode) == "authenticated":
+        docker = worker = container = "not used", "The project uses the authenticated review mode."
+    elif opts.early:
+        container = None
+    elif docker[0] == "red" or worker[0] == "red":
+        container = "red", f"It needs {'Docker' if docker[0] == 'red' else 'the worker image'}. Repair that part first."
+    else:
+        found = runtime or engine(command, opts.context)
+        container = (check_container(team, dict(found, image=image)) if found
+                     else ("red", "The Docker context is not a local socket. Select a local one."))
+    parts = [("Docker", *docker), ("GitHub login", *login), ("Worker image", *worker)]
+    if not opts.early:
+        parts = [("Project checks on this computer", *check_computer()),
+                 ("Project checks in the review container", *container),
+                 ("Repo", *check_repo(team, origin)), ("GitHub login", *login), ("Docker", *docker),
+                 ("Worker image", *worker), ("Proof for the controller's own tests", *check_proof(home)),
+                 ("Installed controller", *check_controller(home, team))]
     for name, status, text in parts:
         print(f"{MARKS[status]} {name}: {status}. {text}")
-    return int(any(status == "red" for _, status, _ in parts))
+    red = any(status == "red" for _, status, _ in parts)
+    if not opts.early:
+        print("\nSetup incomplete" if red else "\nSetup complete")
+        print(f"Next: {next_line(red, opts.upgrade) or 'unchanged'}")
+    return int(red)
 
 
 if __name__ == "__main__":

@@ -1557,7 +1557,7 @@ def controller_groups(source, pin):
     return groups
 
 
-def github_groups(source, pin):
+def github_groups(source, pin, url=None):
     """Return the tested commit and its groups, or raise when GitHub does not prove this content."""
     import urllib.request
 
@@ -1565,7 +1565,8 @@ def github_groups(source, pin):
         return distribution_git(source, *args).decode().strip()
 
     groups = controller_groups(source, pin)
-    url = re.fullmatch(r"https://github[.]com/([\w.-]+/[\w.-]+?)(?:[.]git)?", read("remote", "get-url", "origin"))
+    url = re.fullmatch(r"https://github[.]com/([\w.-]+/[\w.-]+?)(?:[.]git)?",
+                       url or read("remote", "get-url", "origin"))
     try:
         tested = read("rev-parse", "--verify", pin + "^2")
         same = read("rev-parse", tested + "^{tree}") == read("rev-parse", pin + "^{tree}")

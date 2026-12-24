@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1517,14 +1518,77 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         return found
 
 
+def proof_path(home, tree):
+    """Projects on this computer share a proof. Its name is the content that it covers."""
+    return home.parent / ".proofs" / (tree + ".json")
+
+
 def saved_proof(home, tree):
     """Return the saved proof for exactly this content, or None."""
-    raise NotImplementedError("read the saved proof")
+    path = proof_path(home, tree)
+    try:
+        folder = path.parent.lstat()
+        if (not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.getuid() or folder.st_mode & 0o077
+                or not stat.S_ISREG(path.lstat().st_mode)):
+            return None
+        proof = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    valid = isinstance(proof, dict) and proof.get("version") == 1 and proof.get("tree") == tree and proof.get("groups")
+    return proof if valid else None
+
+
+def save_proof(home, proof):
+    path = proof_path(home, proof["tree"])
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    prior = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+    atomic_save(path, json.dumps(proof).encode(), prior)
+    if saved_proof(home, proof["tree"]) != proof:
+        raise ValueError(f"make {path.parent} private to your account and retry")
+    return proof
+
+
+def github_groups(source, pin):
+    """Return the tested commit and its groups, or raise when GitHub does not prove this content."""
+    import urllib.request
+
+    def read(*args):
+        return distribution_git(source, *args).decode().strip()
+
+    workflow = read("show", pin + ":.github/workflows/starter-checks.yml")
+    groups = re.findall(r"^  (controller_[0-9]+):$", workflow, re.M)
+    url = re.fullmatch(r"https://github[.]com/([\w.-]+/[\w.-]+?)(?:[.]git)?", read("remote", "get-url", "origin"))
+    try:
+        base, tested = read("rev-parse", "--verify", pin + "^1"), read("rev-parse", "--verify", pin + "^2")
+        # GitHub tests the head merged with its base. Only a head that has the base gives this exact content.
+        read("merge-base", "--is-ancestor", base, tested)
+        same = read("rev-parse", tested + "^{tree}") == read("rev-parse", pin + "^{tree}")
+    except ValueError:
+        same = False
+    if not groups or not url or not same:
+        raise ValueError("no tested pull request has this content")
+    request = f"https://api.github.com/repos/{url[1]}/commits/{tested}/check-runs?per_page=100"
+    with urllib.request.urlopen(request, timeout=30) as response:
+        answer = json.load(response)
+    runs = [run for run in answer["check_runs"] if run["name"] in groups]
+    if (answer["total_count"] != len(answer["check_runs"]) or {run["name"] for run in runs} != set(groups)
+            or any(run["conclusion"] != "success" or run["app"]["slug"] != "github-actions" for run in runs)):
+        raise ValueError("a controller group has no pass on GitHub")
+    return tested, groups
 
 
 def prove(home, source, pin):
     """Find a pass of every controller group for the content of the approved revision."""
-    raise NotImplementedError("find the proof on GitHub")
+    tree = distribution_git(source, "rev-parse", "--verify", pin + "^{tree}").decode().strip()
+    proof = saved_proof(home, tree)
+    if proof:
+        return proof
+    try:
+        tested, groups = github_groups(source, pin)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"no proof on GitHub for {pin}: {error}. "
+                         "Retry, or run the tests here with prove --run") from error
+    return save_proof(home, dict(version=1, tree=tree, tested=tested, groups=groups, source="github"))
 
 
 def configure(home, project, team, source, pin, *, operation, runtimes, mode=None, github=None):
@@ -1702,7 +1766,7 @@ def command_line():
     import argparse
     parser = argparse.ArgumentParser()
     setup = ("setup", "adopt", "upgrade", "migrate")
-    parser.add_argument("action", choices=(*setup, "status", "review", "pr", "decide", "readiness"))
+    parser.add_argument("action", choices=(*setup, "prove", "status", "review", "pr", "decide", "readiness"))
     for root in ("home", "project", "team"):
         parser.add_argument(root, type=Path)
     parser.add_argument("--source", type=Path)
@@ -1726,6 +1790,11 @@ def command_line():
             profile = local_profile(profile, roots(*args))
         return configure(*args, opts.source, opts.pin, operation=opts.action, mode=opts.mode,
                          runtimes=profile.get("runtimes", []), github=profile.get("github"))
+    if opts.action == "prove":
+        roots(*args)
+        if not opts.source or not opts.pin:
+            raise ValueError("require an independent checkout and approved revision")
+        return prove(opts.home, opts.source, opts.pin)
     info = status(*args)
     if Path(info["controller"]) != Path(__file__).resolve():
         raise ValueError("restart with the active installed controller")

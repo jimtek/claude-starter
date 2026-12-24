@@ -5372,5 +5372,1939 @@ class RedEvidenceTests(IntegrationFixture):
             self.assertIn(f"Green 001 {task}: Test: test_{task}", log)
 
 
+class WindowTests(unittest.TestCase):
+    """Read the session records that Claude Code writes, in the forms that it uses."""
+
+    SESSION = "4ea72d58-9a13-47a3-b4f6-817ffc8e2529"
+    MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.projects = Path(temporary.name) / "projects"
+        self.path = self.projects / "-work-app" / (self.SESSION + ".jsonl")
+        self.path.parent.mkdir(parents=True)
+
+    def message(self, text, mode="acceptEdits", origin="human", **fields):
+        entry = dict(type="user", isSidechain=False, sessionId=self.SESSION,
+                     message=dict(role="user", content=text), **fields)
+        if mode:
+            entry["permissionMode"] = mode
+        if origin:
+            entry["origin"] = dict(kind=origin)
+        return entry
+
+    def answer(self, text, **fields):
+        return dict(dict(type="assistant", isSidechain=False, sessionId=self.SESSION,
+                         message=dict(role="assistant", content=[dict(type="text", text=text)])), **fields)
+
+    def queued(self, text, origin="human"):
+        """Text that arrives while the session is busy has its own entry type and no mode."""
+        prompt = [dict(type="text", text=text)] if origin == "human" else text
+        return dict(type="attachment", isSidechain=False, sessionId=self.SESSION,
+                    attachment=dict(type="queued_command", commandMode="prompt",
+                                    origin=dict(kind=origin), prompt=prompt))
+
+    def tool_result(self, text):
+        return self.message([dict(type="tool_result", content=text)], mode=None, origin=None)
+
+    def write(self, *entries, path=None):
+        lines = [entry if isinstance(entry, str) else json.dumps(entry, ensure_ascii=False) for entry in entries]
+        (path or self.path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def mode(self, *mark):
+        from anchor_parallel import window_mode
+        before = self.files()
+        result = window_mode(self.projects, self.SESSION, *mark)
+        self.assertEqual(self.files(), before)
+        return result
+
+    def replies(self, mark="q-1"):
+        from anchor_parallel import typed_replies
+        before = self.files()
+        result = typed_replies(self.projects, self.SESSION, mark)
+        self.assertEqual(self.files(), before)
+        return result
+
+    def files(self):
+        return {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                for path in self.projects.rglob("*") if path.is_file()}
+
+    def test_window_mode_of_marked_message(self):
+        for mode, other in zip(self.MODES, self.MODES[1:] + self.MODES[:1]):
+            for origin in ("peer", "human"):
+                with self.subTest(mode=mode, origin=origin):
+                    self.write(self.message("Start", other, None),
+                               self.message("Status question, mark q-1", mode, origin),
+                               self.answer("OK q-1"),
+                               self.message("Another message", other))
+                    self.assertEqual(self.mode("q-1"), mode)
+
+    def test_window_mode_of_repeated_mark(self):
+        self.write(self.message("Question q-1", "auto", "peer"), self.message("Question q-1", "default", "peer"))
+        self.assertEqual(self.mode("q-1"), "default")
+
+    def test_window_mode_unknown(self):
+        good = self.message("Question q-1", "acceptEdits", "peer")
+        cases = {
+            "no message with the mark": [self.message("Question q-2", "auto", "peer")],
+            "mark only in an answer": [self.message("Start"), self.answer("OK q-1")],
+            "mark only in a tool result": [self.message("Start"), self.tool_result("q-1")],
+            "mark only in a side conversation": [dict(good, isSidechain=True)],
+            "no mode": [self.message("Question q-1", None, "peer")],
+            "unknown mode name": [self.message("Question q-1", "newMode", "peer")],
+            "mode of another type": [dict(good, permissionMode=["auto"])],
+            "arrived while busy": [self.message("Start"), self.queued("Question q-1", "peer")],
+            "unreadable line": [good, '{"type": "user", "mess'],
+            "line that is not an object": [good, "[1]"],
+        }
+        for name, entries in cases.items():
+            with self.subTest(name):
+                self.write(*entries)
+                self.assertEqual(self.mode("q-1"), "unknown")
+        self.write(good)
+        self.assertEqual(self.mode("q-1"), "acceptEdits")
+        second = self.projects / "-other" / self.path.name
+        second.parent.mkdir()
+        self.write(good, path=second)
+        self.assertEqual(self.mode("q-1"), "unknown")
+        second.unlink()
+        self.path.unlink()
+        self.assertEqual(self.mode("q-1"), "unknown")
+
+    def test_window_mode_refuses_other_session_names(self):
+        from anchor_parallel import typed_replies, window_mode
+        self.write(self.message("Question q-1", "acceptEdits", "peer"), self.answer("q-1"), self.message("Yes"))
+        for session in ("*", "", "../" + self.SESSION, self.SESSION[:-1] + "?", None):
+            with self.subTest(session=session):
+                self.assertEqual(window_mode(self.projects, session, "q-1"), "unknown")
+                self.assertEqual(typed_replies(self.projects, session, "q-1"), [])
+
+    def test_newest_window_mode(self):
+        command = "<command-message>anchor</command-message>\n<command-name>/anchor</command-name>"
+        self.write(self.message("First", "auto"), self.answer("Done"),
+                   self.message("Second", "acceptEdits"), self.tool_result("Result"),
+                   self.message(command, None), self.answer("Working"))
+        self.assertEqual(self.mode(), "acceptEdits")
+        self.write(self.message("First", "acceptEdits"), self.message("Second", "newMode"))
+        self.assertEqual(self.mode(), "unknown")
+        self.write(self.message(command, None))
+        self.assertEqual(self.mode(), "unknown")
+
+    def test_typed_replies_after_mark(self):
+        self.write(self.message("Typed before"), self.answer("Is the test correct? q-1"),
+                   self.message("Yes, I approve", "acceptEdits"),
+                   self.message([dict(type="image", source={}), dict(type="text", text="See this")], "default"),
+                   self.answer("I commit the test"), self.queued("And rename it"))
+        self.assertEqual(self.replies(), [("Yes, I approve", "acceptEdits"), ("See this", "default"),
+                                          ("And rename it", "unknown")])
+
+    def test_typed_replies_use_the_last_question(self):
+        self.write(self.answer("First version q-1"), self.message("No, change it"),
+                   self.answer("Second version q-1"), self.message("Approved"))
+        self.assertEqual(self.replies(), [("Approved", "acceptEdits")])
+
+    def test_typed_replies_keep_a_line_separator(self):
+        self.write(self.answer("Correct? q-1"), self.message("Yes\u2028I approve"))
+        self.assertEqual(self.replies(), [("Yes\u2028I approve", "acceptEdits")])
+
+    def test_reply_not_confirmed(self):
+        question = self.answer("Is the test correct? q-1")
+        cases = {
+            "typed before the question": [self.message("Approved"), question],
+            "sent by another session": [question, self.message("Approved", origin="peer")],
+            "sent by another session while busy": [question, self.queued("Approved", "peer")],
+            "sent by a task": [question, self.message("Approved", origin="task-notification")],
+            "no origin": [question, self.message("Approved", origin=None)],
+            "tool result": [question, self.tool_result("Approved")],
+            "side conversation": [question, self.message("Approved") | dict(isSidechain=True)],
+            "no question with the mark": [self.answer("Correct? q-2"), self.message("Approved")],
+            "mark only in a typed message": [self.message("What is q-1?"), self.message("Approved")],
+            "question in a side conversation": [dict(question, isSidechain=True), self.message("Approved")],
+            "unreadable line": [question, self.message("Approved"), "{"],
+            "message in another format": [question, dict(self.message("Approved"), message="Approved")],
+        }
+        for name, entries in cases.items():
+            with self.subTest(name):
+                self.write(*entries)
+                self.assertEqual(self.replies(), [])
+        self.write(question, self.message("Approved"))
+        self.assertEqual(self.replies(), [("Approved", "acceptEdits")])
+        self.path.unlink()
+        self.assertEqual(self.replies(), [])
+
+
+    def test_typed_text_without_panel_parts(self):
+        from anchor_parallel import confirmed_mode
+        def part(text):
+            return dict(type="text", text=text)
+        question, image = self.answer("Start these tasks? q-1"), dict(type="image", source={})
+        extras = {
+            "open file": "<ide_opened_file>The user opened the file /work/ok.md in the IDE.</ide_opened_file>",
+            "selection": "<ide_selection>The user selected the lines 1 to 2:\nok\n</ide_selection>",
+            "selection with an end tag": "<ide_selection>a </ide_selection> ok\n</ide_selection>",
+            "selection with the mark": "<ide_selection>q-1 ok</ide_selection>",
+            "list of problems": "<ide_diagnostics>[]</ide_diagnostics>",
+        }
+        for name, extra in extras.items():
+            for typed in ("ok", "no", "ok, but only T2", "Approve the T2 test, commit it"):
+                for parts in ([part(extra), part(typed)], [part(typed), part(extra)],
+                              [part(extra), image, part(typed)]):
+                    with self.subTest(name, typed=typed, first=parts[0]["type"]):
+                        self.write(question, self.message(parts))
+                        self.assertEqual(self.replies(), [(typed, "acceptEdits")])
+                        busy = self.queued("")
+                        busy["attachment"]["prompt"] = parts
+                        self.write(question, busy)
+                        self.assertEqual(self.replies(), [(typed, "unknown")])
+                with self.subTest(name, typed=typed, reader="confirmed_mode"):
+                    self.write(question, self.message([part(extra), part(typed)], "default"))
+                    if typed == "ok":
+                        self.assertEqual(confirmed_mode(self.replies()), "default")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Nothing started"):
+                            confirmed_mode(self.replies())
+            with self.subTest(name, typed="nothing"):
+                self.write(question, self.message([part(extra)]))
+                self.assertEqual(self.replies(), [("", "acceptEdits")])
+        # The mode of a status question is not the mode of a message that only selects its mark.
+        with self.subTest("mode of a mark in a selection"):
+            self.write(self.message("Which mode? q-1", "default", origin="peer"),
+                       self.message([part(extras["selection with the mark"]), part("See this")], "acceptEdits"))
+            self.assertEqual(self.mode("q-1"), "default")
+        # Text that the user typed around a tag stays.
+        self.write(question, self.message([part("ok <ide_selection>a</ide_selection>")]))
+        self.assertEqual(self.replies(), [("ok <ide_selection>a</ide_selection>", "acceptEdits")])
+
+
+def rules_for_the_copy(rules, rule, project):
+    """Leave out what protects the original folder. test_original_folder_stays_protected checks that part."""
+    folder = re.sub(r"[\\[\]]", r"\\\g<0>", str(project))
+    if re.match(r"\w+\((//|~/)", rule):
+        rest = [item for item in rules if item != rule]
+    else:
+        rest = [item for item in rules if f"(/{folder}/" not in item]
+    return rest or [rule]
+
+
+class WindowFileTests(BatchFixture):
+    """Write the workspace file and path rules of one worker, and remove only unchanged files."""
+
+    LOCAL = ".claude/settings.local.json"
+    companion = False
+
+    def setUp(self):
+        from unittest.mock import patch
+        from anchor_parallel import Recovery, prepare_checkout
+        super().setUp()
+        home = patch.dict("os.environ", HOME=str(self.root))
+        home.start()
+        self.addCleanup(home.stop)
+        self.team = self.repo
+        if self.companion:
+            self.team = self.root / "team"
+            git(self.root, "init", "-q", "-b", "feat/sample", str(self.team))
+            (self.team / "app.txt").write_text("code")
+            git(self.team, "add", ".")
+            git(self.team, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Code")
+            (self.repo / "docs").mkdir()
+            (self.repo / "docs/adopted-repo.md").write_text("- Code repo: ../team\n")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text("{}")
+        (self.repo / ".gitignore").write_text(self.LOCAL + "\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Settings")
+        self.binding.update(project_commit=git(self.repo, "rev-parse", "HEAD"),
+                            code_commit=git(self.team, "rev-parse", "HEAD"))
+        self.store = Recovery(self.home, self.repo, self.team)
+        self.record = self.reserve()
+        self.batch = self.root / "work files"
+        self.batch.mkdir()
+        self.folder = self.batch / "t3-filter-rows"
+        self.info = prepare_checkout(self.store, self.record, "T3", self.repo, self.team, self.folder)
+        self.worker, self.code = Path(self.info["project"]), Path(self.info["code"])
+
+    def rules(self, shared=None, local=None):
+        """Save the rules of the original project. The worker has the shared file from Git."""
+        (self.repo / ".claude/settings.json").write_text(json.dumps(dict(permissions=shared or {})))
+        (self.repo / self.LOCAL).write_text(json.dumps(dict(permissions=local or {})))
+
+    def write(self, name="filter-rows", feature="specs/001-export"):
+        from anchor_parallel import write_window_files
+        return write_window_files(self.store, self.info, self.folder, "T3", name, feature)
+
+    def remove(self, live=False):
+        from anchor_parallel import remove_window_files
+        return remove_window_files(self.info, self.folder, live=live)
+
+    def retire(self):
+        """Use the existing removal with the values that complete supplies."""
+        from anchor_parallel import _retire_checkout
+        pairs = [(self.team, self.code, self.info["base"], self.info["branch"], 1)]
+        if self.team != self.repo:
+            pairs.append((self.repo, self.worker, self.info["project_commit"], "", 0))
+        return [_retire_checkout(root, path, tip, branch, registration=(
+                    self.record["roots"][index], self.info["registrations"][str(path)]))
+                for root, path, tip, branch, index in pairs]
+
+    def files(self):
+        return {path: path.read_bytes() for path in self.root.rglob("*")
+                if path.is_file() and ".git" not in path.relative_to(self.root).parts}
+
+    def test_workspace_file_layouts(self):
+        from anchor_parallel import stage_launch
+        self.rules()
+        result = self.write()
+        workspace = Path(result["workspace"])
+        self.assertEqual(workspace, self.folder / "t3-filter-rows.code-workspace")
+        self.assertEqual(result["title"], "export / t3 filter-rows")
+        saved = json.loads(workspace.read_text())
+        self.assertEqual(saved["settings"], {"window.title": "export / t3 filter-rows"})
+        self.assertEqual([(self.folder / item["path"]).resolve() for item in saved["folders"]],
+                         [self.worker, self.code] if self.companion else [self.code])
+        self.assertFalse(any(Path(item["path"]).is_absolute() for item in saved["folders"]))
+        for root in {self.worker, self.code}:
+            self.assertEqual(git(root, "status", "--porcelain"), "")
+        staged = stage_launch(self.store, self.record, "T3", self.info, True)
+        self.assertEqual(staged["state"]["pending"]["task"], "T3")
+
+    def test_worker_path_rules(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        root, name = self.team, self.team.name
+        ask = [f"Edit(/{root}/tests/**)", f"Edit(~/{name}/spec/*.py)", f"Edit(/{alias}/{name}/checks/**)",
+               f"Edit(/{self.repo}/docs/**)"]
+        deny = [f"Read(/{root}/secrets/**)", f"Read(/{root})"]
+        other = ["Edit(tests/**)", "Edit(/scripts/run-checks.sh)", "Bash(git push *)",
+                 f"Edit(/{root}-old/tests/**)", f"Read(/{self.root}/**/.env)", f"Read(/{self.root}/*-other/x)"]
+        self.rules(shared=dict(ask=ask + other, deny=deny, allow=[f"Edit(/{root}/free/**)"]),
+                   local=dict(ask=["Edit(local/**)", ask[0]], deny=[f"Edit(/{root}-old/x)", f"Read(/{root}/keys/**)"],
+                              allow=["Bash(rm *)", f"Edit(/{root}/**)"]))
+        # The worker has the committed shared file. One rule is not committed yet.
+        shared = json.loads((self.repo / ".claude/settings.json").read_text())
+        shared["permissions"]["ask"].remove("Edit(/scripts/run-checks.sh)")
+        (self.worker / ".claude/settings.json").write_text(json.dumps(shared))
+        self.write()
+        saved = json.loads((self.worker / self.LOCAL).read_text())
+        self.assertEqual(saved, dict(permissions=dict(
+            ask=[f"Edit(/{self.code}/tests/**)", f"Edit(/{self.code}/spec/*.py)", f"Edit(/{self.code}/checks/**)",
+                 f"Edit(/{self.worker}/docs/**)", f"Edit(/{self.repo}/**/tests/**)", "Edit(/scripts/run-checks.sh)",
+                 f"Edit(/{self.repo}/scripts/run-checks.sh)", "Edit(local/**)", f"Edit(/{self.repo}/**/local/**)", ask[0]],
+            deny=[f"Read(/{self.code}/secrets/**)", f"Read(/{self.code})",
+                  f"Edit(/{root}-old/x)", f"Read(/{root}/keys/**)", f"Read(/{self.code}/keys/**)"])))
+
+    def test_rules_that_cannot_be_converted(self):
+        root = self.team
+        for rule in (f"Edit({root}/tests/**)", f"Bash(git -C {root} push*)", f"Edit(/{root}*/tests/**)",
+                     f"Edit(/{self.root}/*/tests/**)", f"Edit(/{self.root}/{root.name[:2]}*/tests/**)",
+                     f"Read(!/{root}/.env.example)"):
+            for source in ("shared", "local"):
+                for kind in ("ask", "deny"):
+                    with self.subTest(rule=rule, source=source, kind=kind):
+                        self.rules(**{source: {kind: ["Edit(tests/**)", rule]}})
+                        before = self.files()
+                        with self.assertRaises(ValueError) as error:
+                            self.write()
+                        self.assertIn(rule, str(error.exception))
+                        self.assertEqual(self.files(), before)
+        self.rules()
+        self.write()
+
+    def pairs(self):
+        return {self.repo: self.worker, self.team: self.code}.items()
+
+    def spellings(self, root):
+        """Name one folder in each form that the disk accepts. Linux has no second letter case."""
+        def other_case(path):
+            return path.with_name(path.name.swapcase())
+        alias, link = self.root / "alias", self.root / ("link to " + root.name)
+        for path, target in ((alias, self.root), (link, root)):
+            if not path.is_symlink():
+                path.symlink_to(target, target_is_directory=True)
+        forms = {"exact": root, "link": link, "link to the parent": alias / root.name,
+                 "other case": other_case(root), "parent in other case": other_case(self.root) / root.name,
+                 "link in other case": other_case(link),
+                 "second system path": Path("/System/Volumes/Data" + str(root))}
+        return {name: path for name, path in forms.items() if path.exists() and path.samefile(root)}
+
+    def saved_rule(self, rule):
+        """Put one rule into both settings files. Return what the worker gets for each, or the refusal."""
+        self.rules(shared=dict(ask=[rule]), local=dict(deny=[rule]))
+        before = self.files()
+        try:
+            self.write()
+        except ValueError as error:
+            self.assertIn(rule, str(error))
+            self.assertEqual(self.files(), before)
+            return "refused"
+        saved = json.loads((self.worker / self.LOCAL).read_text())["permissions"]
+        for path in self.files().keys() - before.keys():
+            path.unlink()
+        return [item for kind in ("ask", "deny") for item in rules_for_the_copy(saved[kind], rule, self.repo)]
+
+    def window_rules(self, **files):
+        """Return each rule that holds in the worker's window. Git gives the worker the shared file."""
+        self.rules(**files)
+        shared = self.worker / ".claude/settings.json"
+        before = shared.read_text()
+        shared.write_text((self.repo / ".claude/settings.json").read_text())
+        old = self.files().keys()
+        self.write()
+        found = [rule for path in (shared, self.worker / self.LOCAL)
+                 for kind in ("ask", "deny") for rule in json.loads(path.read_text())["permissions"].get(kind, [])]
+        for path in self.files().keys() - old:
+            path.unlink()
+        shared.write_text(before)
+        return found
+
+    def test_original_folder_stays_protected(self):
+        """A file that Git ignores, such as .env, is only in the original folder. The worker must not read it."""
+        # A rule for one name covers each folder below the project. A rule with a longer path starts at the project.
+        forms = {".env": "**/.env", "./.env": "**/.env", "*.pem": "**/*.pem", "secrets/**": "**/secrets/**",
+                 "secrets/": "**/secrets/", "./secrets/**": "**/secrets/**", "**/.env": "**/.env",
+                 "config/*.yml": "config/*.yml", "sub/keys/**": "sub/keys/**", "/ideas/**": "ideas/**", "/.env": ".env",
+                 "/sub/*.pem": "sub/*.pem"}
+        for kind, tool in (("ask", "Edit"), ("deny", "Read")):
+            for source in ("shared", "local"):
+                for form, path in forms.items():
+                    rule, full = f"{tool}({form})", f"{tool}(/{self.repo}/{path})"
+                    with self.subTest(rule=rule, source=source):
+                        found = self.window_rules(**{source: {kind: [rule]}})
+                        self.assertEqual(sorted(found), sorted([rule, full]))
+                for root, copy in self.pairs():
+                    home = f"~/{root.relative_to(self.root)}/.env"
+                    for rule in (f"{tool}(/{root}/.env)", f"{tool}({home})"):
+                        with self.subTest(rule=rule, source=source):
+                            found = self.window_rules(**{source: {kind: [rule]}})
+                            self.assertEqual(sorted(found), sorted([rule, f"{tool}(/{copy}/.env)"]))
+                for rule in (f"{tool}(!.env.example)", "Bash(git push *)", "WebFetch(domain:example.com)",
+                             f"{tool}(~/.ssh/**)", f"{tool}(//etc/hosts)"):
+                    with self.subTest(unchanged=rule, source=source):
+                        self.assertEqual(self.window_rules(**{source: {kind: [rule]}}), [rule])
+
+    def test_worker_rules_by_folder_identity(self):
+        for root, copy in self.pairs():
+            (root / "tests").mkdir()
+            deep = self.root / ("tests of " + root.name)
+            deep.symlink_to(root / "tests", target_is_directory=True)
+            (root / "shared").symlink_to(self.root, target_is_directory=True)
+            cases = {f"Edit(/{deep}/**)": f"Edit(/{copy}/tests/**)",
+                     f"Edit(/{root}/shared/x/**)": f"Edit(/{copy}/shared/x/**)"}
+            for path in (*self.spellings(root).values(), f"{root}/../{root.name}"):
+                for end in ("", "/tests/**", "/**/.env", "/not/there/*.py"):
+                    cases[f"Edit(/{path}{end})"] = f"Edit(/{copy}{end})"
+            for path in self.spellings(root).values():
+                if path.parent == self.root:
+                    cases[f"Read(~/{path.name}/keys/**)"] = f"Read(/{copy}/keys/**)"
+            for rule, moved in cases.items():
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), [moved, moved])
+
+    def test_rules_that_miss_the_worker(self):
+        from anchor_parallel import _worker_rule
+        for root, copy in self.pairs():
+            rules = [f"Edit(/{self.root.parent}/**/{self.root.name}/{root.name}/tests/**)",
+                     f"Edit(/{self.root.parent}/*/{root.name}/tests/**)"]
+            for path in self.spellings(root).values():
+                rules += [f"Bash(git -C {path} push *)", f'Bash(git -C "{path}" push)', f"Bash(rm {path}/build/*)",
+                          "Bash(git -C {} push)".format(str(path).replace(" ", "\\ ")),
+                          f"Bash(git --git-dir={path}/.git *)", f"Bash(cd {path}&&git push)",
+                          f"Edit({path}/tests/**)", f"Read(!/{path}/.env.example)"]
+                if path.parent == self.root:
+                    rules += [f"Bash(git -C {home}/{path.name} push *)" for home in ("~", "$HOME", "${HOME}")]
+                if path.name.casefold() == root.name.casefold():
+                    start = path.parent / path.name[:3]
+                    rules += [f"Edit(/{path}*/tests/**)", f"Edit(/{start}*/tests/**)",
+                              f"Edit(/{path.parent}/*/tests/**)",
+                              f"Bash(git -C {path}* push)", f"Bash(git -C {start}* push)"]
+            for rule in rules:
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), "refused")
+            # The code repository can have another parent folder than the project and its workers.
+            for rule in (f"Read(/{self.root})", f"Read(/{self.root}/**/.env)", f"Bash(ls {self.root}/*)"):
+                with self.subTest(rule=rule, worker="elsewhere"), self.assertRaisesRegex(ValueError, re.escape(rule)):
+                    _worker_rule(rule, [(root, Path("/elsewhere") / root.name)])
+            # The worker's folder can have the same name. Then the pattern still covers it.
+            rule = f"Read(/{self.root}/**/{root.name}/keys/**)"
+            self.assertEqual(self.saved_rule(rule), [rule, rule] if copy.name == root.name else "refused")
+
+    def test_rules_for_other_files_stay(self):
+        for root, _ in self.pairs():
+            self.spellings(root)
+            similar = str(root) + "-old"
+            for rule in ("Edit(tests/**)", "Edit(/scripts/run-checks.sh)", "Bash(git push *)",
+                         "WebFetch(domain:example.com)", f"Edit(/{similar}/tests/**)",
+                         f"Edit(/{root.parent}/{root.name.swapcase()}-old/x)", f"Bash(ls {similar} *)",
+                         f"Read(/{self.root}/**/.env)", f"Read(/{self.root})", f"Read(/{self.root}/alias/**/.env)",
+                         f"Read(/{self.root.parent}/{self.root.name.swapcase()}/**/.env)",
+                         f"Read(/{self.root}/*-other/x)",
+                         "Read(~/.ssh/**)", f"Bash(ls {self.root}/*)", f"Bash(cat {self.root}/*/.env)",
+                         f"Bash(git -C ../{root.name} push *)", "Read(//**/.env)", "Bash(cat /etc/hosts)"):
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), [rule, rule])
+
+    def test_unclear_path_rules_stop_the_start(self):
+        from anchor_parallel import unclear_rules
+        for root, copy in self.pairs():
+            self.spellings(root)
+            first, rest = root.name[0], root.name[1:]
+            link = str(self.root / ("link to " + root.name)).replace(" ", "\\ ")
+            for rule in (f"Edit(/{self.root}/\\{root.name}/tests/**)", f"Read(~/\\{root.name}/keys/**)",
+                         f"Edit(/{link}/tests/**)", f"Edit(/{root}/my\\ notes/**)",
+                         f"Edit(/{self.root}/other/my\\ notes/**)", f"Edit(/{self.root}/[{first}]{rest}/tests/**)",
+                         f"Edit(/{self.root}/[^#]{rest}/tests/**)", f"Edit(/{self.root}/[!#]{rest}/tests/**)",
+                         f"Edit(/{self.root}/[[:alpha:]]{rest}/tests/**)", f"Read(/{self.root}/**/[.]env)"):
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), "refused")
+                    # The same check stops the start before the user confirms it, and says how to correct the rule.
+                    with self.assertRaisesRegex(ValueError, "plain full path.*" + re.escape(rule)):
+                        unclear_rules(self.repo, self.team)
+            # A class below a root, or in another folder, does not decide which folder a rule names.
+            for rule, saved in ((f"Edit(/{root}/tests/[a-z]*.py)", f"Edit(/{copy}/tests/[a-z]*.py)"),
+                                (f"Edit(/{self.root}/other/[a-z]*/x)",) * 2):
+                with self.subTest(rule=rule):
+                    self.assertEqual(self.saved_rule(rule), [saved, saved])
+                    self.assertEqual(unclear_rules(self.repo, self.team), [])
+
+    def test_unclear_rules_are_listed(self):
+        from anchor_parallel import unclear_rules
+        for root, _ in self.pairs():
+            name, parent = root.name, self.root
+            commands = (f'git -C "$HOME"/{name} push *', f"git -C '{parent}'/{name} push *",
+                        f'git -C "${{HOME}}"/{name} push', f"git -C ~user/{name} push", f"make -C{root} deploy",
+                        f"git -C */{parent.name}/{name} push*", f"git -C *{name} push*",
+                        f'git -C {parent}/{name[:2]}""{name[2:]} push', f"git -C {parent}/{name[0]}\\{name[1:]} push",
+                        f"git -C $PWD/../{name} push", "git -C $PROJECT push",
+                        "git -C $(git rev-parse --show-toplevel) push", f"git -C ../{name} push *",
+                        f"cd .. && cd {name} && git push", f"git clone file://{root} *",
+                        f"git -C *{name.swapcase()} push*", f"~/{name}/run.sh *", f"/{root}/run.sh *",
+                        f"{root}/run.sh *", "gh api */merges*")
+            rules = [f"Bash({command})" for command in commands]
+            rules += [f"PowerShell(cd {root})", f"mcp__fs__write({root}/tests/*)", f"mcp__fs__write(~/{name}/tests/*)",
+                      f"Edit(~user/{name}/tests/**)", f"Edit($HOME/{name}/tests/**)", f"Edit(../{name}/tests/**)",
+                      f"Edit(**/{name}/tests/**)", f"Edit( /{root}/tests/**)", "Edit(../*/tests/**)", "Read(~)",
+                      "Edit(my\\ notes/**)"]
+            for rule in rules:
+                with self.subTest(rule=rule):
+                    saved = self.saved_rule(rule)
+                    if saved == "refused":
+                        with self.assertRaisesRegex(ValueError, "without the project folder.*" + re.escape(rule)):
+                            unclear_rules(self.repo, self.team)
+                    else:
+                        self.assertEqual(saved, [rule, rule])
+                        self.assertEqual(unclear_rules(self.repo, self.team), [rule])
+            clear = ["Edit(tests/**)", "Edit(/scripts/run-checks.sh)", "Read(**/.env)", "Read(!.env.example)", "Bash",
+                     "Bash(git push *)", "Bash(git *--no-verify*)", "WebFetch(domain:example.com)", "Read(~/.ssh/**)",
+                     f"Edit(/{root}/tests/**)", f"Read(/{parent}/**/.env)"]
+            with self.subTest("no unclear rule"):
+                self.rules(shared=dict(ask=clear), local=dict(deny=clear))
+                self.assertEqual(unclear_rules(self.repo, self.team), [])
+        # Each rule appears once, in the order of the files. A rule that allows something needs no attention.
+        self.rules(shared=dict(ask=["Edit(tests/**)", "Bash(rm ~/x)"], deny=["Bash(cat /etc/hosts)"],
+                               allow=["Bash(ls /tmp)"]),
+                   local=dict(ask=["Bash(cat /etc/hosts)", "Bash(echo $X)"], allow=["Bash(ls ~)"]))
+        before = self.files(), sorted(self.root.iterdir())
+        self.assertEqual(unclear_rules(self.repo, self.team),
+                         ["Bash(rm ~/x)", "Bash(cat /etc/hosts)", "Bash(echo $X)"])
+        self.assertEqual((self.files(), sorted(self.root.iterdir())), before)
+        (self.repo / self.LOCAL).write_text("{")
+        with self.assertRaisesRegex(ValueError, "settings.local.json"):
+            unclear_rules(self.repo, self.team)
+
+    def test_rules_behind_an_outside_link_stay(self):
+        """Claude Code also protects the real folder behind a link. A worker's copy can lack that link."""
+        import os
+        from anchor_parallel import unclear_rules
+        outside = self.root / "vault"
+        (outside / "deep").mkdir(parents=True)
+        (outside / "keys.txt").write_text("")
+        for root, copy in self.pairs():
+            for place in (root, copy):
+                (place / "sub").mkdir()
+                # Git can track these links. The relative one leads to another place from the copy.
+                (place / "relative").symlink_to(os.path.relpath(outside, root))
+                (place / "full path").symlink_to(outside)
+                (place / "inner").symlink_to("sub")
+            for name, target in (("ignored", outside), ("sub/ignored", outside), ("one.txt", outside / "keys.txt"),
+                                 ("chain", "ignored"), ("missing", self.root / "later")):
+                (root / name).symlink_to(target)
+            if self.team != self.repo:
+                (root / "other").symlink_to(self.team if root == self.repo else self.repo)
+            ends = ["ignored/**", "ignored", "ignored/deep/**", "ignored/keys.txt", "ignored/*/b.txt", "relative/**",
+                    "full path/**", "sub/ignored/**", "sub/../ignored/**", "one.txt", "chain/**", "missing/**"]
+            if (root / "IGNORED").exists():
+                ends.append("IGNORED/**")
+
+            def forms(end):
+                """Give the rule for this path and what each settings file of the worker must have."""
+                moved = f"{copy}/{os.path.normpath(end)}"
+                yield f"Read(/{root}/{end})", f"Read(/{moved})"
+                yield f"Edit(~/{root.relative_to(self.root)}/{end})", f"Edit(/{moved})"
+                if root == self.repo:
+                    yield (f"Read(/{end})",) * 2
+
+            for end in ends:
+                for rule, saved in forms(end):
+                    with self.subTest(rule=rule):
+                        self.assertEqual(self.saved_rule(rule), [saved, saved])
+                    for files in (dict(shared=dict(ask=[rule])), dict(shared=dict(deny=[rule])),
+                                  dict(local=dict(ask=[rule])), dict(local=dict(deny=[rule]))):
+                        with self.subTest(rule=rule, files=files):
+                            # The full path of the original link leads to the outside folder from each window.
+                            full = f"Read(/{self.repo}/{end})" if rule.startswith("Read(/") and "(//" not in rule else rule
+                            self.assertIn(full, self.window_rules(**files))
+                            self.assertEqual(unclear_rules(self.repo, self.team), [rule] if ".." in end and full != rule else [])
+            for end in ("sub/**", "inner/**", "new/**", "*/ignored/**", *(["other/**"] if self.team != self.repo else [])):
+                for rule in (*(rule for rule, _ in forms(end)), f"Read({end})", "Read(ignored/**)", f"Read(/{outside}/**)"):
+                    with self.subTest(clear=rule):
+                        self.rules(shared=dict(ask=[rule]), local=dict(deny=[rule]))
+                        self.assertEqual(unclear_rules(self.repo, self.team), [])
+
+    def test_unclear_settings_and_names(self):
+        self.rules()
+        before = self.files()
+        for name, feature in (("../rows", "specs/001-export"), ("", "specs/001-export"),
+                              ("filter-rows", "001-export")):
+            with self.subTest(name=name, feature=feature), self.assertRaises(ValueError):
+                self.write(name, feature)
+        self.assertEqual(self.files(), before)
+        for text in ("{", "[]", '{"permissions": []}', '{"permissions": {"ask": "Edit(x)"}}',
+                     '{"permissions": {"deny": [1]}}'):
+            for source in (".claude/settings.json", self.LOCAL):
+                with self.subTest(text=text, source=source):
+                    self.rules()
+                    (self.repo / source).write_text(text)
+                    before = self.files()
+                    with self.assertRaisesRegex(ValueError, re.escape(Path(source).name)):
+                        self.write()
+                    self.assertEqual(self.files(), before)
+        self.rules()
+        (self.repo / self.LOCAL).unlink()
+        self.write()
+
+    def test_existing_or_tracked_settings_file(self):
+        self.rules()
+        existing = self.worker / self.LOCAL
+        existing.write_text("keep")
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, "settings.local.json"):
+            self.write()
+        self.assertEqual(self.files(), before)
+        existing.unlink()
+        ignore = self.worker / ".gitignore"
+        text = ignore.read_text()
+        ignore.write_text("\n")
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, "ignore"):
+            self.write()
+        self.assertEqual(self.files(), before)
+        ignore.write_text(text)
+        self.write()
+
+    def test_failed_write_leaves_no_window_file(self):
+        from unittest.mock import patch
+        self.rules()
+        before = self.files()
+        original = Path.write_text
+        def fail(path, *args, **options):
+            if path.suffix == ".code-workspace":
+                raise OSError("disk full")
+            return original(path, *args, **options)
+        with patch.object(Path, "write_text", fail), self.assertRaises(OSError):
+            self.write()
+        self.assertEqual(self.files(), before)
+        self.write()
+
+    def test_remove_window_files(self):
+        self.rules(local=dict(ask=["Edit(local/**)"]))
+        self.write()
+        self.assertTrue(self.remove())
+        self.assertFalse((self.worker / self.LOCAL).exists())
+        self.assertTrue((self.folder / "t3-filter-rows.code-workspace").exists())
+        self.assertTrue(self.remove())
+        other = self.batch / "t8-other"
+        other.mkdir()
+        self.assertEqual(set(self.retire()), {True})
+        self.assertTrue(self.remove())
+        self.assertFalse(self.folder.exists())
+        self.assertTrue(other.exists())
+        self.assertTrue(self.remove())
+
+    def test_remove_the_batch_folder_with_its_last_task(self):
+        self.rules()
+        self.write()
+        self.remove()
+        self.retire()
+        self.assertTrue(self.remove())
+        self.assertFalse(self.batch.exists())
+        self.assertTrue(self.repo.exists() and self.team.exists())
+
+    def test_keep_changed_window_files(self):
+        self.rules()
+        self.write()
+        workspace = self.folder / "t3-filter-rows.code-workspace"
+        settings = self.worker / self.LOCAL
+        def refused(live=False):
+            before = self.files()
+            self.assertFalse(self.remove(live))
+            self.assertEqual(self.files(), before)
+        for live in (True, None, "unknown"):
+            with self.subTest(live=live):
+                refused(live)
+        for path in (settings, workspace):
+            with self.subTest(changed=path.name):
+                text = path.read_text()
+                path.write_text(text + " ")
+                refused()
+                path.write_text(text)
+        for root in {self.worker, self.code}:
+            for name in ("new.txt", "cache.tmp"):
+                with self.subTest(root=root.name, extra=name):
+                    exclude = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info/exclude"
+                    exclude.write_text("*.tmp\n")
+                    (root / name).write_text("keep")
+                    refused()
+                    (root / name).unlink()
+        # The settings file alone stops the existing removal of its worktree.
+        self.assertFalse(self.retire()[-1])
+        self.assertTrue(self.worker.is_dir())
+
+    def test_keep_changed_workspace_file_after_the_worktrees(self):
+        self.rules()
+        self.write()
+        workspace = self.folder / "t3-filter-rows.code-workspace"
+        self.assertTrue(self.remove())
+        self.retire()
+        text = workspace.read_text()
+        workspace.write_text(text + " ")
+        self.assertFalse(self.remove())
+        self.assertEqual(workspace.read_text(), text + " ")
+        workspace.write_text(text)
+        (self.folder / "note.txt").write_text("keep")
+        self.assertFalse(self.remove())
+        self.assertEqual((self.folder / "note.txt").read_text(), "keep")
+        self.assertTrue(self.batch.is_dir())
+
+
+class PairedWindowFileTests(WindowFileTests):
+    companion = True
+
+
+class PathRuleTests(unittest.TestCase):
+    """Give a worker the path rules of projects in different places and with unusual folder names."""
+
+    LOCAL = ".claude/settings.local.json"
+    FILES = ("tests/a.py", "tests/deep/b.py", ".env", "docs/x.md")
+
+    def setUp(self):
+        from unittest.mock import patch
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        home = patch.dict("os.environ", HOME=str(self.root))
+        home.start()
+        self.addCleanup(home.stop)
+
+    def place(self, project, team):
+        """Create the project, the code repository and the folders of one worker."""
+        from types import SimpleNamespace
+        from pr_candidate import snapshot_roots
+        project, team = self.root / project, self.root / team
+        for root in (project, team):
+            (root / ".claude").mkdir(parents=True, exist_ok=True)
+        folder = project.parent / (project.name + "-windows") / "t3-rows"
+        worker, code = snapshot_roots((project, team), folder)
+        for root in (worker, code):
+            root.mkdir(parents=True, exist_ok=True)
+        git(self.root, "init", "-q", str(worker))
+        (worker / ".gitignore").write_text(self.LOCAL + "\n")
+        return SimpleNamespace(project=project, team=team, worker=worker, code=code, folder=folder)
+
+    def saved(self, place, rule):
+        """Return the rules that the worker gets for one rule, or None if the start stops."""
+        from anchor_parallel import write_window_files
+        (place.project / self.LOCAL).write_text(json.dumps(dict(permissions=dict(ask=[rule]))))
+        try:
+            write_window_files(place, dict(project=str(place.worker), code=str(place.code)), place.folder,
+                               "T3", "rows", "specs/001-export")
+            saved = json.loads((place.worker / self.LOCAL).read_text())["permissions"]["ask"]
+            return rules_for_the_copy(saved, rule, place.project)
+        except ValueError as error:
+            self.assertIn(rule, str(error))
+            return None
+        finally:
+            for path in (place.worker / self.LOCAL, *place.folder.glob("*.*")):
+                path.unlink(missing_ok=True)
+
+    def test_path_rules_of_unusual_folders(self):
+        import unicodedata
+        names = "my app", "app [2]", unicodedata.normalize("NFD", "\u00c9quipe")
+        for i, name in enumerate(names):
+            for kind, project, team in (("standalone", f"work/{name}", f"work/{name}"),
+                                        ("companion", f"work/{name}-claude", f"work/{name}"),
+                                        ("code elsewhere", f"work/{name}-claude", f"other/{name}")):
+                place = self.place(f"{i} {kind}/{project}", f"{i} {kind}/{team}")
+                to_project, to_team = self.root / f"project {i} {kind}", self.root / f"team {i} {kind}"
+                to_project.symlink_to(place.project)
+                to_team.symlink_to(place.team)
+                (place.project / "code").symlink_to(place.team / "docs")
+                # A bracket is a pattern in a rule, so the path of the copy needs an escape.
+                worker, code = (str(path).replace("[", "\\[").replace("]", "\\]")
+                                for path in (place.worker, place.code))
+                start = unicodedata.normalize("NFC", name)[0]
+                above = f"Read(/{place.team.parent}/** )"
+                cases = {
+                    f"Edit(/{to_team}/tests/**)": [f"Edit(/{code}/tests/**)"],
+                    f"Edit(~//{to_team.name}//tests/**)": [f"Edit(/{code}/tests/**)"],
+                    # Claude Code also protects the real folder behind a link.
+                    "Edit(/code/x/**)": ["Edit(/code/x/**)", f"Edit(/{code}/docs/x/**)"],
+                    f"Edit(/{to_project}/code/x/**)": [f"Edit(/{worker}/code/x/**)", f"Edit(/{code}/docs/x/**)"],
+                    "Edit(/tests/**)": ["Edit(/tests/**)"],
+                    f"Edit(/{place.team.parent}/{start}*/tests/**)": None,
+                    # A space at the end of a rule has no effect.
+                    above: None if kind == "code elsewhere" else [above],
+                }
+                for rule, expected in cases.items():
+                    with self.subTest(name, kind=kind, rule=rule):
+                        self.assertEqual(self.saved(place, rule), expected)
+
+    def random_rule(self, pick, root):
+        """Name one file below the root in a form that a rule permits."""
+        parts, start = list((root / pick(self.FILES)).parts[1:]), len(self.root.parts) - 1
+        for i in range(start, len(parts)):
+            part = parts[i]
+            if pick(range(10)) < 3:
+                parts[i] = pick((part.swapcase(), part[:2] + "*", "*" + part[-2:], "?" + part[1:], "*", "**",
+                                 f"[{part[0]}]{part[1:]}", "[^#]" + part[1:], "[[:alpha:]]" + part[1:], "\\" + part))
+        if pick(range(10)) < 3:
+            i = pick(range(start, len(parts)))
+            parts[i:pick(range(i, len(parts) + 1))] = ["**"]
+        if pick(range(4)) == 0:
+            parts = parts[:pick(range(start, len(parts) + 1))]
+        return f"Edit(//{'/'.join(parts)}{pick(('', '', '/**', '/*', '/'))})"
+
+    def covered(self, name, cases):
+        """Ask Git which files below a folder some rules cover. Each case has its own ignore file."""
+        repo, paths = self.root / name, []
+        git(self.root, "init", "-q", str(repo))
+        for i, (rules, folder) in enumerate(cases):
+            (repo / str(i)).mkdir()
+            (repo / str(i) / ".gitignore").write_text("".join(rule[6:-1] + "\n" for rule in rules))
+            paths += [f"{i}{folder}/{file}" for file in self.FILES]
+        found = subprocess.run(["git", "-C", str(repo), "check-ignore", "--no-index", "-z", "--stdin"],
+                               input="\0".join(paths), capture_output=True, text=True).stdout.split("\0")
+        return [{file for file in self.FILES if f"{i}{folder}/{file}" in found} for i, (_, folder) in enumerate(cases)]
+
+    def test_original_folder_with_unusual_name(self):
+        from anchor_parallel import write_window_files
+        for name in ("my app", "app [2]"):
+            place = self.place(f"{name}/work/{name}", f"{name}/work/{name}")
+            (place.project / self.LOCAL).write_text(json.dumps(dict(permissions=dict(deny=["Read(.env)"]))))
+            write_window_files(place, dict(project=str(place.worker), code=str(place.code)), place.folder,
+                               "T3", "rows", "specs/001-export")
+            saved = json.loads((place.worker / self.LOCAL).read_text())["permissions"]["deny"]
+            folder = str(place.project).replace("[", "\\[").replace("]", "\\]")
+            with self.subTest(name):
+                self.assertEqual(saved, ["Read(.env)", f"Read(/{folder}/**/.env)"])
+
+    def test_random_path_rules_against_git(self):
+        import random
+        number = random.Random(21).random
+        def pick(options):
+            return options[int(number() * len(options))]
+        places = [self.place("1/work/app", "1/work/app"), self.place("2/work/app-claude", "2/work/app"),
+                  self.place("3/work/app-claude", "3/other/app")]
+        rules, before, after = [], [], []
+        for _ in range(300):
+            place = pick(places)
+            root, copy = pick(((place.project, place.worker), (place.team, place.code)))
+            rules.append(self.random_rule(pick, root))
+            before.append((rules[-1:], root))
+            after.append((self.saved(place, rules[-1]), copy))
+        # None means that the start stops and names the rule. That is not a silent loss.
+        protected = self.covered("before", before)
+        kept = self.covered("after", [(saved or [], copy) for saved, copy in after])
+        lost = [rule for rule, (saved, _), old, new in zip(rules, after, protected, kept) if saved and not old <= new]
+        self.assertEqual(lost, [])
+        # The set must be useful: many rules protect a file, and most of them do not stop the start.
+        useful = [saved for (saved, _), old in zip(after, protected) if old]
+        self.assertGreater(len(useful), 150)
+        self.assertGreater(sum(map(bool, useful)), len(useful) / 2)
+
+
+class WindowStartTests(unittest.TestCase):
+    """Choose the kind of worker, check the modes and open one window with its session."""
+
+    SESSION = "4ea72d58-9a13-47a3-b4f6-817ffc8e2529"
+    LINK = "vscode://anthropic.claude-code/open?session=" + SESSION
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.sessions = self.root / "sessions"
+        self.sessions.mkdir()
+        self.folder = self.root / "work files" / "app"
+        self.folder.mkdir(parents=True)
+        self.workspace = self.root / "work files" / "t3-filter-rows.code-workspace"
+        self.save("own", sessionId="11111111-1111-4111-8111-111111111111")
+
+    def save(self, name, **fields):
+        import os
+        entry = dict(dict(sessionId=self.SESSION, pid=os.getpid(), cwd=str(self.folder), status="idle"), **fields)
+        (self.sessions / (name + ".json")).write_text(json.dumps(entry))
+
+    def state(self):
+        from anchor_parallel import window_session
+        return window_session(self.sessions, self.SESSION)
+
+    def test_kind_of_worker(self):
+        from anchor_parallel import uses_windows
+        def record(request):
+            return dict(state=dict(intent=dict(request=request)))
+        window, background = record("window:7f31"), record("batch-7f31")
+        panel = dict(platform="darwin", entrypoint="claude-vscode")
+        others = (dict(platform="linux", entrypoint="claude-vscode"), dict(platform="win32", entrypoint="claude-vscode"),
+                  dict(platform="darwin", entrypoint="cli"), dict(platform="darwin", entrypoint="claude-desktop"),
+                  dict(platform="darwin", entrypoint=None))
+        for old in (None, window, background):
+            self.assertIs(uses_windows("start", old, **panel), True)
+            for host in others:
+                with self.subTest(host=host):
+                    self.assertIs(uses_windows("start", old, **host), False)
+        for operation in ("status", "resume", "stop", "takeover", "focus", "unfocus", "integrate"):
+            for host in (panel, *others):
+                with self.subTest(operation=operation, host=host):
+                    self.assertIs(uses_windows(operation, window, **host), True)
+                    self.assertIs(uses_windows(operation, background, **host), False)
+                    self.assertIs(uses_windows(operation, None, **host), False)
+
+    def test_window_start_refusals(self):
+        from anchor_parallel import confirmed_mode
+        for mode in ("default", "acceptEdits"):
+            for text in ("ok", "OK", " Ok. ", "ok\n"):
+                with self.subTest(mode=mode, text=text):
+                    self.assertEqual(confirmed_mode([(text, mode)]), mode)
+        self.assertEqual(confirmed_mode([("Which tasks?", "auto"), ("ok", "acceptEdits")]), "acceptEdits")
+        for replies in ([], [("no", "acceptEdits")], [("ok, but only T2", "acceptEdits")], [("", "default")],
+                        [("ok", "acceptEdits"), ("wait", "acceptEdits")], [("not ok", "default")]):
+            with self.subTest(replies=replies), self.assertRaisesRegex(ValueError, "ok"):
+                confirmed_mode(replies)
+        for mode in ("auto", "plan", "dontAsk", "bypassPermissions", "unknown"):
+            with self.subTest(mode=mode), self.assertRaises(ValueError) as error:
+                confirmed_mode([("ok", mode)])
+            for part in (mode, "Ask before edits", "Edit automatically"):
+                self.assertIn(part, str(error.exception))
+
+    def test_worker_mode_matches(self):
+        from anchor_parallel import check_worker_mode
+        modes = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions", "unknown")
+        for expected, found in itertools.product(modes, modes):
+            with self.subTest(expected=expected, found=found):
+                if expected == found and expected in ("default", "acceptEdits"):
+                    check_worker_mode(expected, found)
+                    continue
+                with self.assertRaises(ValueError) as error:
+                    check_worker_mode(expected, found)
+                self.assertIn(expected, str(error.exception))
+                self.assertIn(found, str(error.exception))
+
+    def test_window_session_state(self):
+        self.assertEqual(self.state(), dict(state="closed"))
+        self.save("worker", status="waiting", waitingFor="permission prompt")
+        live = dict(state="live", status="waiting", waiting="permission prompt", folder=str(self.folder))
+        self.assertEqual(self.state(), live)
+        (self.sessions / "other.json").write_text("{")
+        self.assertEqual(self.state(), live)
+        self.save("worker")
+        self.assertEqual(self.state(), dict(live, status="idle", waiting=None))
+
+    def test_window_session_of_a_stopped_process(self):
+        process = subprocess.Popen(["true"])
+        process.wait()
+        self.save("worker", pid=process.pid)
+        self.assertEqual(self.state(), dict(state="closed"))
+
+    def test_window_session_unknown(self):
+        unknown = dict(state="unknown")
+        (self.sessions / "other.json").write_text("{")
+        self.assertEqual(self.state(), unknown)
+        (self.sessions / "other.json").unlink()
+        self.save("worker")
+        self.save("second")
+        self.assertEqual(self.state(), unknown)
+        (self.sessions / "second.json").unlink()
+        for fields in (dict(pid=None), dict(pid="1"), dict(cwd=None), dict(status=None)):
+            with self.subTest(fields=fields):
+                self.save("worker", **fields)
+                self.assertEqual(self.state(), unknown)
+        # A new format can hide each session, so an empty list proves nothing.
+        for path in self.sessions.iterdir():
+            path.unlink()
+        self.assertEqual(self.state(), unknown)
+        self.sessions.rmdir()
+        self.assertEqual(self.state(), unknown)
+
+    def open(self, live_after=None, fields=None, fail=None):
+        """Run open_window on a host whose session starts with one command of the list."""
+        from anchor_parallel import open_window
+        commands, waited = [], []
+        def run(command, **options):
+            commands.append([str(part) for part in command])
+            if len(commands) == live_after:
+                self.save("worker", **fields or {})
+            return subprocess.CompletedProcess(command, int(len(commands) == fail))
+        result = open_window(self.sessions, self.workspace, self.SESSION, self.folder, run=run, sleep=waited.append)
+        self.assertLess(sum(waited), 90)
+        return result, commands
+
+    def test_open_window(self):
+        new, link, front = ["code", "-n", str(self.workspace)], ["open", self.LINK], ["code", str(self.workspace)]
+        for live_after, expected in ((1, [new]), (2, [new, link]), (3, [new, link, front]),
+                                     (4, [new, link, front, link])):
+            with self.subTest(live_after=live_after):
+                self.assertEqual(self.open(live_after), ("live", expected))
+                (self.sessions / "worker.json").unlink()
+        self.assertEqual(self.open(), ("closed", [new, link, front, link]))
+
+    def test_open_window_while_the_session_file_is_incomplete(self):
+        """A new session file has no status at first. Give it time, but send no link meanwhile."""
+        from anchor_parallel import open_window
+        new, link, front = ["code", "-n", str(self.workspace)], ["open", self.LINK], ["code", str(self.workspace)]
+        steps, path = [new, link, front, link], self.sessions / "worker.json"
+        def incomplete(form):
+            self.save("worker", status=None)
+            if form == "unreadable":
+                path.write_text('{"sessionId": "4ea7')
+        for after, form, complete in itertools.product(range(5), ("without status", "unreadable"), (True, False)):
+            with self.subTest(after=after, form=form, complete=complete):
+                commands, checks = [], []
+                path.unlink(missing_ok=True)
+                if after == 0:
+                    incomplete(form)
+                def run(command, **options):
+                    commands.append([str(part) for part in command])
+                    if len(commands) == after:
+                        incomplete(form)
+                    return subprocess.CompletedProcess(command, 0)
+                def sleep(seconds):
+                    if path.exists():
+                        checks.append(seconds)
+                        if complete and len(checks) == 2:
+                            self.save("worker")
+                result = open_window(self.sessions, self.workspace, self.SESSION, self.folder, run=run, sleep=sleep)
+                self.assertEqual(result, "live" if complete else "unknown")
+                self.assertEqual(commands, steps[:after] if after or not complete else [front])
+                self.assertLessEqual(sum(checks), 10)
+
+    def test_open_window_of_a_live_session(self):
+        self.save("worker")
+        self.assertEqual(self.open(), ("live", [["code", str(self.workspace)]]))
+
+    def test_open_window_problems(self):
+        new, link = ["code", "-n", str(self.workspace)], ["open", self.LINK]
+        self.assertEqual(self.open(2, dict(cwd=str(self.root))), ("wrong folder", [new, link]))
+        self.assertEqual(self.open(), ("wrong folder", []))
+        (self.sessions / "worker.json").unlink()
+        self.assertEqual(self.open(1, dict(cwd=None)), ("unknown", [new]))
+        self.save("worker", cwd=None)
+        self.assertEqual(self.open(), ("unknown", []))
+        (self.sessions / "worker.json").unlink()
+        for fail in (1, 2, 3, 4):
+            with self.subTest(fail=fail), self.assertRaisesRegex(ValueError, "code|open"):
+                self.open(fail=fail)
+        from anchor_parallel import open_window
+        def missing(command, **options):
+            raise FileNotFoundError(command[0])
+        with self.assertRaisesRegex(ValueError, "code"):
+            open_window(self.sessions, self.workspace, self.SESSION, self.folder, run=missing, sleep=lambda _: None)
+
+
+class WindowWorkerTests(WorkflowFixture):
+    """Let a worker window save its own results while other windows use the same record."""
+
+    def batch(self, companion=False):
+        from anchor_parallel import confirm_launch
+        self.layout(companion)
+        self.binding["live_roots"] = [str(self.repo), str(self.team)]
+        record = self.reserve(("T3", "T8"))
+        for task in ("T3", "T8"):
+            record = confirm_launch(self.store, self.stage(record, task), task, "window:" + task + ":1")
+        return record
+
+    def other_window(self, scope, task="T8"):
+        """Save a question of another task from a second process."""
+        import sys
+        code = """if True:
+            import sys
+            from anchor_parallel import Recovery, ask
+            home, project, team, task, scope = sys.argv[1:]
+            store = Recovery(home, project, team)
+            ask(store, store.read(), [task], "Is this test right?", scope)
+        """
+        subprocess.run([sys.executable, "-B", "-c", code, str(self.home), str(self.repo), str(self.team), task, scope],
+                       cwd=Path(__file__).parent, check=True)
+
+    def test_repeat_a_save_after_a_conflict(self):
+        from anchor_parallel import answer, ask, save_again
+        self.batch()
+        calls = []
+
+        def question(record):
+            calls.append(record["generation"])
+            if len(calls) == 1:
+                self.other_window("other")
+            return ask(self.store, record, ["T3"], "Is the T3 test right?", "mark")
+
+        saved = save_again(self.store, question)
+        self.assertEqual(calls, [calls[0], calls[0] + 1])
+        self.assertEqual(saved, self.store.read())
+        workers = saved["state"]["workers"]
+        self.assertEqual({task: (workers[task]["stage"], workers[task]["scope"]) for task in ("T3", "T8")},
+                         {"T3": ("waiting", "mark"), "T8": ("waiting", "other")})
+
+        # An answer refuses a changed record with another message than a save.
+        calls.clear()
+
+        def reply(record):
+            calls.append(record["generation"])
+            if len(calls) == 1:
+                answer(self.store, record, {"T8": ("other", "approve")})
+            return answer(self.store, record, {"T3": ("mark", "approve")})
+
+        saved = save_again(self.store, reply)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual({task: saved["state"]["workers"][task]["answers"] for task in ("T3", "T8")},
+                         {"T3": {"mark": "approve"}, "T8": {"other": "approve"}})
+
+    def test_repeat_stops(self):
+        from anchor_parallel import answer, save_again
+        record = self.batch()
+        calls = []
+
+        def refused(current):
+            calls.append(current)
+            return answer(self.store, current, {"T3": ("unknown", "approve")})
+
+        with self.assertRaisesRegex(ValueError, "Missing or changed decision scope"):
+            save_again(self.store, refused)
+        self.assertEqual(calls, [record])
+        self.assertEqual(self.store.read(), record)
+
+        calls.clear()
+
+        def always_late(current):
+            calls.append(current)
+            self.store.save(current, current["binding"], dict(current["state"], note=len(calls)))
+            return self.store.save(current, current["binding"], dict(current["state"], lost=True))
+
+        with self.assertRaisesRegex(ValueError, "five times"):
+            save_again(self.store, always_late)
+        self.assertEqual(len(calls), 5)
+        kept = self.store.read()
+        self.assertEqual(kept["state"], dict(record["state"], note=5))
+
+        self.store.path.unlink()
+        calls.clear()
+        with self.assertRaisesRegex(ValueError, "No saved batch"):
+            save_again(self.store, always_late)
+        self.assertEqual(calls, [])
+
+    def check_original_folders(self, companion):
+        from anchor_parallel import worker_batch
+        record = self.batch(companion)
+        workers = record["state"]["workers"]
+        for task in ("T3", "T8"):
+            folder = Path(workers[task]["checkout"]["project"])
+            for place in (folder, folder / "specs"):
+                with self.subTest(task=task, place=place.name):
+                    store, found = worker_batch(self.home, place)
+                    self.assertEqual((store.project, store.team, found), (self.repo, self.team, task))
+                    self.assertEqual(store.read(), record)
+
+        unrelated = self.root / "unrelated"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(unrelated))
+        no_repository = self.root / "plain"
+        no_repository.mkdir()
+        outside = [self.repo, unrelated, no_repository, self.root / "missing"]
+        if companion:
+            # The session of a companion worker starts in the companion copy.
+            outside += [self.team, Path(workers["T3"]["checkout"]["code"])]
+        for place in outside:
+            with self.subTest(place=place.name), self.assertRaisesRegex(ValueError, "not a worker folder"):
+                worker_batch(self.home, place)
+        folder = workers["T3"]["checkout"]["project"]
+        with self.assertRaisesRegex(ValueError, "not a worker folder"):
+            worker_batch(self.root / "other records", folder)
+        self.assertEqual(self.store.read(), record)
+
+        live = [str(self.repo), str(self.team)]
+        for roots in (None, [], live[:1], [str(unrelated), live[1]], [live[0], str(unrelated)]):
+            with self.subTest(roots=roots):
+                current = self.store.read()
+                changed = self.store.save(current, dict(current["binding"], live_roots=roots), current["state"])
+                with self.assertRaisesRegex(ValueError, "original folders"):
+                    worker_batch(self.home, folder)
+                self.assertEqual(self.store.read(), changed)
+
+    def test_original_folders_of_a_worker(self):
+        self.check_original_folders(False)
+
+    def test_original_folders_of_a_companion_worker(self):
+        self.check_original_folders(True)
+
+
+class WindowIntegrationTests(IntegrationFixture):
+    """Integrate a window batch from any of its windows, with the saved record and Git only."""
+
+    MAIN = "11111111-1111-4111-8111-111111111111"
+    WINDOWS = {"T3": "33333333-3333-4333-8333-333333333333", "T8": "88888888-8888-4888-8888-888888888888"}
+
+    def setUp(self):
+        super().setUp()
+        self.sessions, self.projects = self.root / "sessions", self.root / "projects"
+        for folder in (self.sessions, self.projects):
+            folder.mkdir()
+        for session in (self.MAIN, *self.WINDOWS.values()):
+            self.open(session)
+
+    def open(self, session):
+        import os
+        (self.sessions / (session + ".json")).write_text(
+            json.dumps(dict(sessionId=session, pid=os.getpid(), cwd=str(self.root), status="idle")))
+
+    def close(self, session):
+        (self.sessions / (session + ".json")).unlink()
+
+    def said(self, session, *messages):
+        """Add messages to a session record, each as (origin, text). The origin "claude" is an answer."""
+        path = self.projects / "-work-app" / (session + ".jsonl")
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a") as stream:
+            for origin, text in messages:
+                role = "assistant" if origin == "claude" else "user"
+                entry = dict(type=role, message=dict(role=role, content=[dict(type="text", text=text)]))
+                if role == "user":
+                    entry.update(origin=dict(kind=origin), permissionMode="acceptEdits")
+                stream.write(json.dumps(entry) + "\n")
+
+    def mark(self, task):
+        return "approve-" + task + "-1a2b"
+
+    def batch(self, companion=False, ready=("T3", "T8")):
+        from anchor_parallel import answer, ask, collect, confirm_launch
+        self.layout(companion)
+        self.binding["live_roots"] = [str(self.repo), str(self.team)]
+        record = self.reserve(("T3", "T8"), request="window:first")
+        for task, session in self.WINDOWS.items():
+            record = confirm_launch(self.store, self.stage(record, task), task, "window:" + session + ":1")
+        for task in ready:
+            session = self.WINDOWS[task]
+            record = ask(self.store, record, [task], "Is this test right?", self.mark(task))
+            self.said(session, ("claude", "Is this test right? " + self.mark(task)), ("human", "Yes, commit it"))
+            record = answer(self.store, record, {task: (self.mark(task), "approve")})
+            proof = self.proof(record, task, task + ".txt")
+            record = collect(self.store, record, task, record["state"]["owners"][task], proof, approved=True)
+        return record
+
+    def claim(self, window, store=None):
+        from anchor_parallel import claim_integration
+        session = self.WINDOWS.get(window, self.MAIN)
+        return claim_integration(store or self.store, self.sessions, session, window)
+
+    def release(self, window):
+        from anchor_parallel import release_integration
+        return release_integration(self.store, self.WINDOWS.get(window, self.MAIN))
+
+    def test_claim_the_integration(self):
+        from anchor_parallel import claim_integration
+        self.batch(ready=())
+        first = self.claim("T3")
+        self.assertEqual(first, self.store.read())
+        self.assertEqual(self.claim("T3"), self.store.read())
+
+        for state in ("live", "unknown"):
+            if state == "unknown":
+                (self.sessions / (self.WINDOWS["T3"] + ".json")).write_text("{")
+            before = self.store.read()
+            for window in ("T8", "coordinator"):
+                with self.subTest(state=state, window=window), self.assertRaisesRegex(ValueError, "T3"):
+                    self.claim(window)
+                self.assertEqual(self.store.read(), before)
+            # Only the window that has the claim can release it.
+            self.release("T8")
+            self.assertEqual(self.store.read(), before)
+
+        self.close(self.WINDOWS["T3"])
+        self.claim("coordinator")
+        self.open(self.WINDOWS["T3"])
+        with self.assertRaisesRegex(ValueError, "coordinator"):
+            self.claim("T3")
+        self.release("coordinator")
+        self.claim("T3")
+        self.release("T3")
+        free = self.store.read()
+        self.assertEqual(self.release("T3"), free)
+        for session in (None, ""):
+            with self.subTest(session=session), self.assertRaises(ValueError):
+                claim_integration(self.store, self.sessions, session, "T3")
+        self.assertEqual(self.store.read(), free)
+
+    def test_two_claims_at_the_same_time(self):
+        from anchor_parallel import Recovery
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        self.batch(ready=())
+        barrier = Barrier(2)
+
+        def compete(window):
+            store = Recovery(self.home, self.repo, self.team)
+            barrier.wait()
+            try:
+                self.claim(window, store)
+                return window, None
+            except ValueError as error:
+                return window, str(error)
+
+        with ThreadPoolExecutor(2) as pool:
+            for attempt in range(10):
+                with self.subTest(attempt=attempt):
+                    results = dict(pool.map(compete, ("T3", "T8")))
+                    winners = [window for window, error in results.items() if error is None]
+                    self.assertEqual(len(winners), 1, results)
+                    loser = {"T3": "T8", "T8": "T3"}[winners[0]]
+                    self.assertIn(winners[0], results[loser])
+                    self.release(winners[0])
+
+    def approvals(self, session=None):
+        from anchor_parallel import typed_approvals
+        before = self.store.read()
+        result = typed_approvals(before, self.projects, session or self.MAIN)
+        self.assertEqual(self.store.read(), before)
+        return result
+
+    def test_missing_typed_approvals(self):
+        from anchor_parallel import answer, ask
+        record = self.batch()
+        reply = ("Yes, commit it", "acceptEdits")
+        self.assertEqual(self.approvals(), dict(missing=[], replies={
+            task: {self.mark(task): [reply]} for task in ("T3", "T8")}))
+
+        # The record has the approval, but the user did not type one in that window.
+        path = self.projects / "-work-app" / (self.WINDOWS["T8"] + ".jsonl")
+        path.unlink()
+        self.assertEqual(self.approvals()["missing"], ["T8"])
+        self.said(self.WINDOWS["T8"], ("human", "Yes, commit it"), ("claude", "Is it right? " + self.mark("T8")),
+                  ("peer", "approved"))
+        found = self.approvals()
+        self.assertEqual((found["missing"], found["replies"]["T8"]), (["T8"], {self.mark("T8"): []}))
+
+        # The user can answer in the window that integrates.
+        self.said(self.WINDOWS["T3"], ("claude", "T8 has no approval. " + self.mark("T8")), ("human", "I approve T8"))
+        self.assertEqual(self.approvals(self.WINDOWS["T3"])["missing"], [])
+        self.said(self.MAIN, ("claude", "T8 has no approval. " + self.mark("T8")), ("human", "I approve T8 here"))
+        self.assertEqual(self.approvals()["replies"]["T8"][self.mark("T8")][-1], ("I approve T8 here", "acceptEdits"))
+        self.said(self.WINDOWS["T8"], ("human", "It is right"))
+        self.assertEqual(self.approvals()["missing"], [])
+
+        # A decision for two tasks needs one reply, in the window that asked.
+        record = ask(self.store, record, ["T3", "T8"], "Which date form?", "decide-9f3c")
+        record = answer(self.store, record, {task: ("decide-9f3c", "ISO") for task in ("T3", "T8")})
+        self.assertEqual(self.approvals()["missing"], ["T3", "T8"])
+        self.said(self.WINDOWS["T3"], ("claude", "Which date form? decide-9f3c"), ("human", "ISO"))
+        self.assertEqual(self.approvals()["missing"], [])
+
+    def test_a_command_or_another_mode_is_no_approval(self):
+        self.batch()
+        path = self.projects / "-work-app" / (self.WINDOWS["T8"] + ".jsonl")
+        question = dict(type="assistant", message=dict(content="Is it right? " + self.mark("T8")))
+
+        def found(text, mode):
+            reply = dict(type="user", origin=dict(kind="human"), message=dict(content=text))
+            if mode:
+                reply["permissionMode"] = mode
+            path.write_text(json.dumps(question) + "\n" + json.dumps(reply) + "\n")
+            return self.approvals()["missing"]
+
+        command = ("<command-message>anchor</command-message>\n<command-name>/anchor</command-name>\n"
+                   "<command-args>parallel status</command-args>")
+        for text, mode in ((command, None), (command, "acceptEdits"), ("approve it", "auto"), ("approve it", "plan"),
+                           ("approve it", "dontAsk"), ("approve it", "bypassPermissions")):
+            with self.subTest(text=text[:20], mode=mode):
+                self.assertEqual(found(text, mode), ["T8"])
+        # Text that the user types while a step runs has no mode.
+        for mode in ("default", "acceptEdits", None):
+            with self.subTest(mode=mode):
+                self.assertEqual(found("approve it", mode), [])
+
+    def test_missing_approval_of_a_task_with_no_question(self):
+        from anchor_parallel import collect
+        record = self.batch(ready=("T3",))
+        proof = self.proof(record, "T8", "T8.txt")
+        collect(self.store, record, "T8", record["state"]["owners"]["T8"], proof, approved=True)
+        self.assertEqual(self.approvals()["missing"], ["T8"])
+
+    def progress_commits(self):
+        return git(self.repo, "log", "--format=%s").splitlines().count("Record integrated task progress")
+
+    def check_integration(self, companion):
+        from anchor_parallel import advance, worker_batch
+        record = self.batch(companion)
+        checkout = record["state"]["workers"]["T8"]["checkout"]
+        start = git(self.team, "rev-parse", "HEAD")
+        # The coordinator is closed. A new store shows that nothing depends on its memory.
+        self.close(self.MAIN)
+        self.store, window = worker_batch(self.home, checkout["project"])
+        self.assertEqual(window, "T8")
+        record = self.claim(window)
+        self.assertEqual(self.approvals(self.WINDOWS["T8"])["missing"], [])
+        candidate = self.candidate(record, ["T3", "T8"], "combined")
+        advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.save_landed(candidate)
+        done = self.release(window)
+        self.assertEqual(done, self.store.read())
+        self.assertEqual({task: done["state"]["workers"][task]["stage"] for task in ("T3", "T8")},
+                         {"T3": "integrated", "T8": "integrated"})
+        self.assertEqual(self.progress_commits(), 1)
+        self.assertEqual((self.repo / self.feature / "tasks.md").read_text().count("- Done: yes"), 2)
+        history = git(self.team, "rev-list", "--reverse", "--topo-order", start + "..HEAD").splitlines()
+        for task in ("T3", "T8"):
+            proof = done["state"]["workers"][task]["proof"]
+            self.assertLess(history.index(proof["test"]), history.index(proof["revision"]))
+        # The next window can claim, and it finds nothing to integrate.
+        self.assertEqual(self.claim("T3")["state"]["pending"], None)
+
+    def test_integrate_from_a_worker_folder(self):
+        self.check_integration(False)
+
+    def test_integrate_from_a_companion_worker_folder(self):
+        self.check_integration(True)
+
+    def check_interruption(self, companion):
+        from anchor_parallel import advance, worker_batch
+        record = self.batch(companion)
+        checkout = record["state"]["workers"]["T3"]["checkout"]
+        record = self.claim("T8")
+        candidate = self.candidate(record, ["T3", "T8"], "combined")
+        advance(self.store, record, self.team, candidate, default="main", approved=True)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
+        self.assertEqual(self.progress_commits(), 0)
+        with self.assertRaisesRegex(ValueError, "T8"):
+            self.claim("T3")
+        self.close(self.WINDOWS["T8"])
+
+        self.store, window = worker_batch(self.home, checkout["project"])
+        record = self.claim(window)
+        self.assertEqual(record["state"]["pending"]["operation"], "advance")
+        self.save_landed(candidate)
+        self.release(window)
+        merges = git(self.team, "rev-list", "--merges", candidate["base"] + ".." + candidate["revision"])
+        self.assertEqual(git(self.team, "rev-list", "--merges", candidate["base"] + "..HEAD"), merges)
+        self.assertEqual(self.progress_commits(), 1)
+
+    def test_finish_an_interrupted_integration(self):
+        self.check_interruption(False)
+
+    def test_finish_an_interrupted_companion_integration(self):
+        self.check_interruption(True)
+
+    def test_refused_integration_keeps_the_target(self):
+        from anchor_parallel import collect, combine
+        record = self.batch(ready=("T3",))
+        before = git(self.team, "rev-parse", "HEAD")
+        record = self.claim("T3")
+        with self.assertRaisesRegex(ValueError, "T8.*running"):
+            self.candidate(record, ["T3", "T8"], "not ready")
+        proof = self.proof(record, "T8", "T8.txt")
+        record = collect(self.store, record, "T8", record["state"]["owners"]["T8"], proof, approved=True)
+
+        def failed(project, code, revision, selected):
+            return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                        checks=[dict(command="run tests", revision=revision, count=2, status=1)])
+
+        with self.assertRaises(ValueError):
+            combine(record, self.repo, self.team, self.root / "failed", ["T3", "T8"], failed,
+                    approved={"T3", "T8"}, requires={}, integrated=())
+        self.assertEqual(self.store.read(), record)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), before)
+        self.assertEqual(self.progress_commits(), 0)
+        self.release("T3")
+        self.claim("T8")
+
+
+class WindowStatusTests(IntegrationFixture):
+    """Name the state of each window task, and the next step of each command in that state."""
+
+    MAIN, WINDOWS = WindowIntegrationTests.MAIN, WindowIntegrationTests.WINDOWS
+    mark, close, claim = WindowIntegrationTests.mark, WindowIntegrationTests.close, WindowIntegrationTests.claim
+    COMMANDS = ("resume", "stop", "takeover", "integrate")
+    # One row for each state. The cells have the numbers 1 to 44, from left to right.
+    STEPS = {
+        "On hold, session not open": ("open", "stop", "refuse", "refuse"),
+        "On hold, task not sent or a problem": ("send", "stop", "transfer", "refuse"),
+        "Working": ("nothing", "stop later", "transfer later", "refuse"),
+        "Permission prompt": ("nothing", "stop later", "transfer later", "refuse"),
+        "Waiting for your approval": ("nothing", "stop", "transfer", "refuse"),
+        "Not reachable": ("reopen", "stop", "transfer", "refuse"),
+        "Stopped": ("continue", "nothing", "refuse", "refuse"),
+        "Taken over": ("return", "stop", "nothing", "refuse"),
+        "Ready": ("nothing", "stop", "transfer", "integrate"),
+        "Integrated": ("nothing", "nothing", "refuse", "report"),
+        "Another window integrates": ("nothing", "stop", "refuse", "refuse"),
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.sessions, self.projects = self.root / "sessions", self.root / "projects"
+        for folder in (self.sessions, self.projects):
+            folder.mkdir()
+        for session in (self.MAIN, *self.WINDOWS.values()):
+            self.open(session)
+        self.said(self.MAIN, ("human", "ok"))
+
+    def open(self, session, status="idle", waiting=None):
+        import os
+        entry = dict(sessionId=session, pid=os.getpid(), cwd=str(self.root), status=status)
+        if waiting:
+            entry["waitingFor"] = waiting
+        (self.sessions / (session + ".json")).write_text(json.dumps(entry))
+
+    def said(self, session, *messages, mode="acceptEdits"):
+        path = self.projects / "-work-app" / (session + ".jsonl")
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a") as stream:
+            for origin, text in messages:
+                role = "assistant" if origin == "claude" else "user"
+                entry = dict(type=role, message=dict(role=role, content=[dict(type="text", text=text)]))
+                if role == "user":
+                    entry.update(origin=dict(kind=origin), permissionMode=mode)
+                stream.write(json.dumps(entry) + "\n")
+
+    def owner(self, task):
+        return "window:" + self.WINDOWS[task] + ":1"
+
+    def reserved(self, companion=False):
+        """T3 runs. The window of T8 has a pending launch."""
+        from anchor_parallel import confirm_launch
+        self.layout(companion)
+        self.binding["live_roots"] = [str(self.repo), str(self.team)]
+        record = self.reserve(("T3", "T8"), request="window:first")
+        record = confirm_launch(self.store, self.stage(record, "T3"), "T3", self.owner("T3"))
+        return self.stage(record, "T8")
+
+    def running(self, companion=False):
+        return self.running_from(self.reserved(companion))
+
+    def running_from(self, record):
+        """Both windows are open and answered the status question. They have no work yet."""
+        from anchor_parallel import confirm_launch
+        for session in self.WINDOWS.values():
+            self.said(session, ("peer", "Status question"), ("claude", "READY"))
+        return confirm_launch(self.store, record, "T8", self.owner("T8"))
+
+    def send(self, task="T8"):
+        self.said(self.WINDOWS[task], ("peer", f"Build {task}. Approval mark: {self.mark(task)}."), ("claude", "I start."))
+
+    def finish(self, *tasks):
+        from anchor_parallel import collect
+        for task in tasks:
+            record = self.store.read()
+            proof = self.proof(record, task, task + ".txt")
+            record = collect(self.store, record, task, record["state"]["owners"][task], proof, approved=True)
+        return record
+
+    def integrate(self):
+        from anchor_parallel import advance
+        record = self.store.read()
+        candidate = self.candidate(record, ["T3", "T8"], "combined")
+        advance(self.store, record, self.team, candidate, default="main", approved=True)
+        return self.save_landed(candidate)
+
+    def status(self, task="T8", session=None):
+        from anchor_parallel import window_status
+        return window_status(self.store, self.sessions, self.projects, session or self.MAIN)["tasks"][task]
+
+    def word(self, task="T8"):
+        return self.status(task)["word"]
+
+    def restore(self, record):
+        """Return to an earlier record of this test, so that the next case starts there."""
+        self.store.path.write_text(json.dumps(record, sort_keys=True))
+        self.assertEqual(self.store.read(), record)
+
+    def test_status_words(self):
+        from anchor_parallel import answer, ask, stop, transfer
+        window = self.WINDOWS["T8"]
+        record = self.reserved()
+        self.assertEqual(self.word(), "On hold")
+        self.assertIn("not open", self.status()["reason"])
+
+        record = self.running_from(record)
+        self.assertEqual(self.word(), "On hold")
+        self.assertIn("not sent", self.status()["reason"])
+        self.said(window, ("peer", "Status question"), mode="auto")
+        self.assertEqual(self.word(), "On hold")
+        for mode in ("auto", "acceptEdits"):
+            self.assertIn(mode, self.status()["reason"])
+
+        self.send()
+        self.open(window, "busy")
+        self.assertEqual(self.word(), "Working")
+        self.open(window, "waiting", "permission prompt")
+        self.assertEqual(self.word(), "Permission prompt")
+        # A finished turn with no result in the record.
+        self.open(window)
+        self.assertEqual(self.word(), "Waiting for your approval")
+        record = ask(self.store, record, ["T8"], "Is this test right?", self.mark("T8"))
+        self.assertEqual((self.word(), self.status()["reason"]), ("Waiting for your approval", "Is this test right?"))
+        self.close(window)
+        self.assertEqual(self.word(), "Not reachable")
+        self.open(window)
+        waiting = record
+
+        stop(self.store, record, "T8", inactive={"T8"})
+        self.assertEqual(self.word(), "Stopped")
+        self.restore(waiting)
+        transfer(self.store, waiting, "T8", "developer", inactive=True)
+        self.assertEqual(self.word(), "Taken over")
+        self.restore(waiting)
+        for choice in ("decline", "revise"):
+            with self.subTest(choice=choice):
+                answer(self.store, waiting, {"T8": (self.mark("T8"), choice)})
+                self.assertEqual(self.word(), "On hold")
+                self.assertTrue(self.status()["reason"])
+                self.restore(waiting)
+        answer(self.store, waiting, {"T8": (self.mark("T8"), "approve")})
+        self.finish("T3", "T8")
+        self.assertEqual(self.word(), "Ready")
+        self.integrate()
+        self.assertEqual(self.word(), "Integrated")
+
+    def test_status_of_a_changed_or_unreadable_task(self):
+        record = self.running()
+        self.send()
+        path = self.sessions / (self.WINDOWS["T8"] + ".json")
+        path.write_text("{")
+        self.assertEqual(self.word(), "On hold")
+        self.assertIn("cannot", self.status()["reason"])
+        self.open(self.WINDOWS["T8"])
+        self.finish("T8")
+        self.assertEqual(self.word(), "Ready")
+        # The result does not pass the check any more.
+        (Path(record["state"]["workers"]["T8"]["checkout"]["code"]) / "T8.txt").write_text("changed")
+        self.assertEqual(self.word(), "On hold")
+        self.assertIn("edits", self.status()["reason"])
+
+    def test_status_word_order(self):
+        from anchor_parallel import ask, stop, transfer
+        window = self.WINDOWS["T8"]
+        record = self.running()
+
+        def windows(expected):
+            for status, waiting in (("idle", None), ("busy", None), ("waiting", "permission prompt")):
+                self.open(window, status, waiting)
+                with self.subTest(expected=expected, window=status):
+                    self.assertEqual(self.word(), expected)
+
+        def closed(expected):
+            self.close(window)
+            with self.subTest(expected=expected, window="closed"):
+                self.assertEqual(self.word(), expected)
+            self.open(window)
+
+        # The task was not sent.
+        windows("On hold")
+        closed("Not reachable")
+        stop(self.store, record, "T8", inactive={"T8"})
+        windows("Stopped")
+        self.restore(record)
+
+        self.send()
+        closed("Not reachable")
+        record = ask(self.store, record, ["T8"], "Right?", self.mark("T8"))
+        self.open(window, "busy")
+        self.assertEqual(self.word(), "Waiting for your approval")
+        self.open(window, "waiting", "permission prompt")
+        self.assertEqual(self.word(), "Permission prompt")
+        closed("Not reachable")
+        for inactive in ({"T8"}, set()):
+            stop(self.store, record, "T8", inactive=inactive)
+            windows("Stopped")
+            closed("Stopped")
+            self.restore(record)
+
+        taken = transfer(self.store, record, "T8", "developer", inactive=True)
+        windows("Taken over")
+        closed("Taken over")
+        stop(self.store, taken, "T8", inactive={"T8"})
+        windows("Taken over")
+        self.restore(record)
+        # A takeover that waits for the worker is not done yet.
+        transfer(self.store, record, "T8", "developer", inactive=False)
+        self.assertEqual(self.word(), "On hold")
+        self.restore(record)
+
+        from anchor_parallel import answer
+        answer(self.store, record, {"T8": (self.mark("T8"), "approve")})
+        record = self.finish("T3", "T8")
+        windows("Ready")
+        closed("Ready")
+        stop(self.store, record, "T8", inactive={"T8"})
+        closed("Stopped")
+        self.restore(record)
+        self.integrate()
+        windows("Integrated")
+        closed("Integrated")
+
+    def check_nothing_changes(self, companion):
+        from anchor_parallel import window_status, worker_batch
+        record = self.running(companion)
+        self.send()
+        checkout = record["state"]["workers"]["T8"]["checkout"]
+        (Path(checkout["code"]) / "edit.txt").write_text("keep")
+
+        def files():
+            """Each file of the record, the session files, both repositories and all worktrees."""
+            return {path: path.read_bytes() for path in sorted(self.root.rglob("*")) if path.is_file()}
+
+        before = files()
+        self.assertTrue(any(path.name == "index" for path in before))
+        store, task = worker_batch(self.home, checkout["project"])
+        view = window_status(store, self.sessions, self.projects, self.WINDOWS["T8"])
+        self.assertEqual((task, view["tasks"]["T8"]["word"]), ("T8", "Waiting for your approval"))
+        self.assertEqual(view["tasks"]["T3"]["word"], "On hold")
+        self.assertIsNone(view["integrating"])
+        self.assertEqual({key: value["session"] for key, value in view["tasks"].items()}, self.WINDOWS)
+        self.assertEqual(files(), before)
+
+    def test_status_word_changes_nothing(self):
+        self.check_nothing_changes(False)
+
+    def test_status_word_changes_nothing_in_a_companion(self):
+        self.check_nothing_changes(True)
+
+    def test_window_commands_in_each_state(self):
+        from anchor_parallel import (advance, answer, ask, choose, confirm_launch, next_window_owner,
+                                     recover_launch, resume, stop, transfer, window_step)
+        window, tested = self.WINDOWS["T8"], []
+
+        def cells(state):
+            """Check the row of this state. Without a result to integrate, the helper refuses too."""
+            tested.append(state)
+            self.assertEqual(self.status()["state"], state)
+            for command, step in zip(self.COMMANDS, self.STEPS[state]):
+                with self.subTest(state=state, command=command):
+                    self.assertEqual(window_step(state, command), step)
+            record = self.store.read()
+            if self.STEPS[state][3] == "refuse" and state != "Another window integrates":
+                self.assertEqual(choose(record, automatic=True, approved={"T3", "T8"})["selected"], [])
+                with self.assertRaises(ValueError):
+                    choose(record, ["T8"], approved={"T3", "T8"})
+            return record
+
+        def stage(record):
+            return record["state"]["workers"]["T8"]["stage"]
+
+        def stopped(record, before):
+            """Stop the task, continue it, and find the earlier state in the same session."""
+            held = stop(self.store, record, "T8", inactive={"T8"})
+            self.assertEqual((stage(held), self.word()), ("stopped", "Stopped"))
+            self.assertTrue(Path(held["state"]["workers"]["T8"]["checkout"]["code"]).is_dir())
+            back = resume(self.store, held, self.binding, {"T8": next_window_owner(held, "T8")}, "T8", verified=True)
+            self.assertEqual((stage(back), self.status()["session"]), (before, window))
+            self.restore(record)
+
+        def taken(record, after):
+            """Take the task over, and return it to the same session."""
+            mine = transfer(self.store, record, "T8", "developer", inactive=True)
+            self.assertEqual(self.word(), "Taken over")
+            back = transfer(self.store, mine, "T8", next_window_owner(mine, "T8"), inactive=True)
+            self.assertEqual((stage(back), self.status()["session"]), (after, window))
+            self.restore(record)
+
+        def later(record):
+            """The worker still writes. The command waits until it is inactive."""
+            half = stop(self.store, record, "T8", inactive=set())
+            self.assertEqual((stage(half), self.word()), ("stopping", "Stopped"))
+            with self.assertRaisesRegex(ValueError, "inactivity"):
+                resume(self.store, half, self.binding, {"T8": next_window_owner(half, "T8")}, "T8", verified=True)
+            self.assertEqual(stage(stop(self.store, half, "T8", inactive={"T8"})), "stopped")
+            self.restore(record)
+            half = transfer(self.store, record, "T8", "developer", inactive=False)
+            self.assertEqual(half["state"]["owners"]["T8"], self.owner("T8"))
+            self.assertNotEqual(self.word(), "Taken over")
+            transfer(self.store, half, "T8", "developer", inactive=True)
+            self.assertEqual(self.word(), "Taken over")
+            self.restore(record)
+
+        self.reserved()
+        record = cells("On hold, session not open")
+        held = stop(self.store, record, "T8", inactive=set())
+        free = recover_launch(self.store, held, "window:first", held["state"]["pending"], outcome="absent")
+        self.assertIsNone(free["state"]["pending"])
+        self.assertIn("T8", free["state"]["deferred"])
+        self.restore(record)
+        held = confirm_launch(self.store, record, "T8", None)
+        self.assertEqual(self.status()["state"], "On hold, session not open")
+        record = self.running_from(held)
+        self.assertEqual((stage(record), record["state"]["pending"], record["state"]["hold"]), ("running", None, None))
+
+        cells("On hold, task not sent or a problem")
+        stopped(record, "running")
+        taken(record, "running")
+
+        self.send()
+        self.open(window, "busy")
+        later(cells("Working"))
+        self.open(window, "waiting", "permission prompt")
+        later(cells("Permission prompt"))
+
+        self.open(window)
+        record = ask(self.store, record, ["T8"], "Right?", self.mark("T8"))
+        cells("Waiting for your approval")
+        stopped(record, "waiting")
+        taken(record, "waiting")
+        self.close(window)
+        cells("Not reachable")
+        stopped(record, "waiting")
+        taken(record, "waiting")
+        self.open(window)
+
+        held = stop(self.store, record, "T8", inactive={"T8"})
+        cells("Stopped")
+        with self.assertRaises(ValueError):
+            transfer(self.store, held, "T8", "developer", inactive=True)
+        self.restore(record)
+
+        mine = transfer(self.store, record, "T8", "developer", inactive=True)
+        cells("Taken over")
+        self.assertEqual(mine["state"]["workers"]["T8"]["question"], "Right?")
+        held = stop(self.store, mine, "T8", inactive={"T8"})
+        back = resume(self.store, held, self.binding, {"T8": next_window_owner(held, "T8")}, "T8", verified=True)
+        if back["state"]["owners"]["T8"] == "developer":
+            back = transfer(self.store, back, "T8", next_window_owner(back, "T8"), inactive=True)
+        self.assertEqual((stage(back), self.status()["session"]), ("waiting", window))
+        self.restore(record)
+
+        answer(self.store, record, {"T8": (self.mark("T8"), "approve")})
+        record = self.finish("T3", "T8")
+        cells("Ready")
+        self.assertEqual(choose(record, automatic=True, approved={"T3", "T8"})["selected"], ["T3", "T8"])
+        stopped(record, "ready")
+        taken(record, "running")
+        held = stop(self.store, record, "T8", inactive={"T8"})
+        self.assertEqual(choose(held, automatic=True, approved={"T3", "T8"})["blockers"], {"T8": "stopped"})
+        self.restore(record)
+
+        self.claim("T3")
+        busy = cells("Another window integrates")
+        before = git(self.team, "rev-parse", "HEAD")
+        candidate = self.candidate(busy, ["T3", "T8"], "stopped")
+        held = stop(self.store, busy, "T8", inactive={"T8"})
+        with self.assertRaises(ValueError):
+            advance(self.store, held, self.team, candidate, default="main", approved=True)
+        self.assertEqual(git(self.team, "rev-parse", "HEAD"), before)
+        self.restore(busy)
+        self.assertEqual(self.status(session=self.WINDOWS["T3"])["state"], "Ready")
+        self.close(self.WINDOWS["T3"])
+        self.assertEqual(self.status()["state"], "Ready")
+        self.open(self.WINDOWS["T3"])
+        self.restore(record)
+
+        done = self.integrate()
+        cells("Integrated")
+        with self.assertRaises(ValueError):
+            transfer(self.store, done, "T8", "developer", inactive=True)
+        self.assertEqual(choose(done, ["T8"], approved={"T8"})["selected"], [])
+        self.assertCountEqual(tested, self.STEPS)
+        for state, command in (("Lost", "stop"), ("Ready", "start")):
+            with self.subTest(state=state, command=command), self.assertRaises(ValueError):
+                window_step(state, command)
+
+    def test_window_owner_after_stop(self):
+        from anchor_parallel import next_window_owner, resume, stop, transfer
+        record, numbers = self.running(), [1]
+        for attempt in range(2):
+            held = stop(self.store, record, "T8", inactive={"T8"})
+            owner = next_window_owner(held, "T8")
+            record = resume(self.store, held, self.binding, {"T8": owner}, "T8", verified=True)
+            self.assertEqual(record["state"]["owners"]["T8"], owner)
+            kind, session, number = owner.split(":")
+            self.assertEqual((kind, session), ("window", self.WINDOWS["T8"]))
+            numbers.append(int(number))
+        record = transfer(self.store, record, "T8", "developer", inactive=True)
+        owner = next_window_owner(record, "T8")
+        self.assertEqual(owner.split(":")[1], self.WINDOWS["T8"])
+        numbers.append(int(owner.split(":")[2]))
+        self.assertEqual(numbers, sorted(set(numbers)))
+
+    def test_owner_of_a_record_without_a_session(self):
+        """A batch from before this change has the session in the owner only."""
+        from anchor_parallel import next_window_owner
+        record = self.running()
+        workers = record["state"]["workers"]
+        old = dict(workers["T8"])
+        old.pop("session", None)
+        state = dict(record["state"], workers=dict(workers, T8=old))
+        record = self.store.save(record, record["binding"], state)
+        self.assertIn(self.WINDOWS["T8"], next_window_owner(record, "T8"))
+        state = dict(state, owners=dict(state["owners"], T8="developer"))
+        record = self.store.save(record, record["binding"], state)
+        with self.assertRaisesRegex(ValueError, "T8"):
+            next_window_owner(record, "T8")
+
+    def test_window_worker_inactive(self):
+        from anchor_parallel import worker_inactive
+        window = self.WINDOWS["T8"]
+
+        def inactive(mark="stop-1a2b"):
+            return worker_inactive(self.sessions, self.projects, window, mark)
+
+        self.said(window, ("peer", "Build it"), ("claude", "I start."))
+        self.assertIs(inactive(), False)
+        self.said(window, ("peer", "Stop now. stop-1a2b"))
+        self.assertIs(inactive(), False)
+        self.said(window, ("claude", "I stopped."))
+        self.assertIs(inactive(), True)
+        self.assertIs(inactive("stop-9f9f"), False)
+        for status, waiting in (("busy", None), ("waiting", "permission prompt"), ("another", None)):
+            self.open(window, status, waiting)
+            with self.subTest(status=status):
+                self.assertIs(inactive(), False)
+        (self.sessions / (window + ".json")).write_text("{")
+        self.assertIs(inactive(), False)
+        self.close(window)
+        self.assertIs(inactive("stop-9f9f"), True)
+
+    def test_lost_task_message(self):
+        from anchor_parallel import task_mark
+        window = self.WINDOWS["T8"]
+        self.assertIsNone(task_mark(self.projects, window, "T8"))
+        self.said(window, ("peer", "Status question. mode-1a2b"), ("claude", "READY"),
+                  ("human", "What is approve-T8-0000?"), ("peer", "The mark of T3 is approve-T3-1a2b"),
+                  ("peer", "The mark of T80 is approve-T80-1a2b"))
+        self.assertEqual(task_mark(self.projects, window, "T8"), "")
+        self.send()
+        self.assertEqual(task_mark(self.projects, window, "T8"), self.mark("T8"))
+        with (self.projects / "-work-app" / (window + ".jsonl")).open("a") as stream:
+            stream.write("{\n")
+        self.assertIsNone(task_mark(self.projects, window, "T8"))
+
+    def test_task_mark_in_another_letter_case(self):
+        """A coordinator wrote approve-t2-3624 in a live run. The task must not be sent again."""
+        from anchor_parallel import task_mark
+        self.running()
+        window = self.WINDOWS["T8"]
+        for text in ("approve-t80-1a2b", "approve-t3-1a2b"):
+            self.said(window, ("peer", "Another mark: " + text))
+        self.assertEqual(task_mark(self.projects, window, "T8"), "")
+        self.assertEqual(self.word(), "On hold")
+        for text in ("approve-t8-3624", "Approve-T8-A0DF", "APPROVE-T8-1a2b"):
+            with self.subTest(text=text):
+                self.said(window, ("peer", f"Build it. Approval mark: `{text}`."))
+                self.assertEqual(task_mark(self.projects, window, "T8"), text)
+        self.assertEqual(self.word(), "Waiting for your approval")
+
+
 if __name__ == "__main__":
     unittest.main()

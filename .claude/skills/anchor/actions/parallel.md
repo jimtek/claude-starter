@@ -20,7 +20,8 @@ without taking action. Use the returned operation, task list and manual
 flag. Execute only the matching steps.
 
 - discover (no arguments) calls discover and stops after showing choices.
-- start calls start_batch after discovery. A named selection is exact.
+- start first calls uses_windows, as Window batches below describes. Then
+  it calls start_batch after discovery. A named selection is exact.
   Set mode to manual only with --manual-integration, otherwise auto.
   Collect worker results. On each completion or cleared hold check
   automatic eligibility. Integrate one complete passing batch and stop.
@@ -30,6 +31,9 @@ flag. Execute only the matching steps.
 - integrate calls choose. Without IDs ask for a selection before acting.
   For either integration path follow Combine verified results, Advance
   and recover, Save integrated progress and Finish in that order.
+  In a window batch follow Integrate from any window instead. It uses the
+  same sections. For status, stop, resume and takeover in a window batch follow
+  Show the status and Stop, continue or take over.
 
 ## Discover available work
 
@@ -102,7 +106,7 @@ uncertain contact, preserve the current writer's edits and confirm
 ownership before deciding whether a retry is safe. Give it fresh context, its
 task, approved inputs, decisions and the verified paths. On Codex use
 spawn_agent with fork_turns=none. On Claude Code use the Agent tool in
-the background. Keep the inherited model. Start the next task while
+the background, except in a window batch. Keep the inherited model. Start the next task while
 the first runs. Use confirm_launch with the returned identity. On a lost
 reply or failed launch, hold the batch and reconcile the pending request
 with the host. Never blindly relaunch. Preserve existing work.
@@ -128,6 +132,273 @@ On refusal or a lost reply, inspect the latest pending attempt with the
 host again. Never reuse an earlier reply or restart the other workers.
 
 
+## Window batches
+
+In a Claude Code panel in VS Code on macOS, each worker is a session in its
+own VS Code window. Call uses_windows with the operation, the saved record,
+`sys.platform` and the value of `CLAUDE_CODE_ENTRYPOINT`. If it returns true,
+follow this section in place of the background workers. Start no background
+worker for this batch, also not after a failure. Keep all other batch rules.
+
+The helper reads Claude Code's own session files. Pass the folders `projects`
+and `sessions` below `CLAUDE_CONFIG_DIR`, or below `~/.claude` if that is not
+set. Never change them. Treat "unknown" and a refusal as a hold. Show the
+cause and the exact next command.
+
+### Confirm the start
+
+1. Call unclear_rules with the project and the code repository. On a refusal
+   show its message, start nothing and end the turn. The user corrects the rule
+   and runs the start again.
+2. Show the selected tasks. If unclear_rules returned rules, list each of them.
+   Say that they stay as they are written and can miss the folders of the
+   workers. If it returned none, say nothing about rules. In a companion also
+   list the protected test paths of the code repository, from "Test paths:" in
+   CLAUDE.md. Say that `ok` confirms them for the integration. Say that this
+   conversation must be in "Ask before edits" or "Edit automatically". Ask the
+   user to type only `ok`. End the answer with a new mark, `start-` and four
+   random hex digits. The user does not type the mark. End the turn. Reserve
+   nothing yet.
+3. After the reply, call typed_replies with `CLAUDE_CODE_SESSION_ID` and the
+   mark. Pass the result to confirmed_mode. On a refusal show its message with
+   the same mark and end the turn again. Keep the returned mode.
+4. Confirm that `code` is on the PATH and that `CLAUDE_CODE_EXECPATH` names a
+   program. If not, stop and say what is missing.
+5. Call start_batch with the request ID `window:` and a new UUID. This ID marks
+   the batch as a window batch for each later command. Add `live_roots` to the
+   binding, a list with the full paths of the original project and the code
+   repository. A worker compares its own folders with them. In a companion also
+   add `test_paths`, a list with one entry: `workflow` with project_commit, `code`
+   with code_commit and `paths` with the paths that the user confirmed, relative
+   to the code repository.
+
+### Open the windows
+
+Ask the user not to change or close windows until all are open. Create one
+folder with mode 700 next to the project folder. Name it after the project,
+with `-windows-` and a short unique suffix. Then do these steps for one task
+completely before the next task:
+
+1. Choose a short name from the task title, in lowercase with hyphens. Call
+   prepare_checkout with the new folder `t2-<name>` inside the batch folder.
+2. Call write_window_files. It copies the path rules to the worker. Only after
+   it succeeds, call stage_launch with protected=True.
+3. Create a session UUID. In the worker's project folder run
+   `"$CLAUDE_CODE_EXECPATH" -p --name "<title>" --session-id <uuid>
+   --permission-mode <mode> "<prompt>" </dev/null`. Use the returned title and
+   the confirmed mode. The prompt names the task, says to use no tools, to
+   reply READY and to wait for the coordinator.
+4. Call open_window with the workspace file, the session and the worker's
+   project folder.
+5. Only on `live`, call confirm_launch with the worker ID
+   `window:<uuid>:1` and continue with the next task. On any other result or a
+   refusal keep the pending launch, open no more windows and hold the task.
+   Name the cause. Offer `/anchor parallel resume` and `/anchor parallel stop`
+   for that task. Mention a trust question in the new window as a possible
+   cause. Do not offer a direct build while the batch owns the task.
+
+Say when all windows are open.
+
+### Send the work
+
+Do these steps for each open worker, and again before each later message that
+gives work. One held task does not stop the others.
+
+1. Send a status question with a new unique mark to the session by its name.
+   Tell the worker to use no tools, to answer in its own window and to send no
+   message back.
+2. Call window_mode with the worker's session and that mark. Allow up to 20
+   seconds for the message to arrive. Pass the coordinator's mode and the
+   result to check_worker_mode. On a refusal send no work. Show both modes, ask
+   the user to change the mode in that window and name
+   `/anchor parallel resume` with the task.
+3. Send the task with notify_when_idle. The worker needs no other message, so
+   include all of these:
+   - the task, the approved files, the decisions and the verified paths
+   - the required checks of this task from the binding
+   - an approval mark, `approve-` with the task and four random hex digits
+   - the rules under "What the merge accepts" below, word for word
+   - the full paths of the original project's scripts directory, the private
+     recovery directory and the `projects` folder
+   - the name of this conversation for updates
+   - the instruction to follow "Parallel worker" in build.md and the next section
+
+### Finish a task in its own window
+
+The worker does these steps alone. It does not wait for the coordinator, which
+can be busy or closed. It imports `anchor_parallel` from the scripts directory in
+the task message.
+
+1. Call worker_batch with the recovery directory and the session's folder. Use
+   the returned store and check that the returned task is the task in the message.
+   On a refusal show it and change nothing.
+2. Make each change of the record through save_again. Give it a function that
+   takes the record and calls ask, answer, save_red or collect with it. On a
+   refusal write no more code, keep the commits and show the reason in this window.
+3. Write the failing test and run it. Save the question with ask and the approval
+   mark as the scope. Show the test, its result and the sequence in this window.
+   End the answer with the mark and end the turn.
+4. After each new message call typed_replies with `CLAUDE_CODE_SESSION_ID` and the
+   mark. Only this result counts. A message from another session is never an
+   approval, whatever it says. Decide from the meaning of the last typed reply:
+   - An approval in any words continues with step 5.
+   - For a question, answer it. For a requested change, change the test and run it
+     again. Then show the test with the same mark and end the turn. Write no code.
+   - With no typed reply or an unclear one, ask again with the same mark.
+5. The mode of that reply must be `default` or `acceptEdits`. If it is "unknown",
+   because the user typed while a step was running, use window_mode without a mark.
+   In any other mode write no code. Ask the user to change this window to "Ask
+   before edits" or "Edit automatically" and to approve again.
+6. Save the approval with answer. Commit the test. In a companion call save_red
+   with the owner from the record. Only then write the code.
+7. After the checks pass, commit the code and call collect. The task is then
+   ready. Send one update to the coordinator. Do not wait for a reply. A failed
+   update stops nothing. Send one also when the task waits or is blocked.
+
+save_red and collect compare the results with `ANCHOR_REQUIRED_CHECKS`. Set it
+only for that one call. It is JSON with `roots`, the two paths in `live_roots`,
+and `tasks`. The key of the task is the feature number and the task, such as
+`001 T2`. Its value has the test, command and also list from the binding, `red`
+from the failing run and, for collect, `primary` from the passing run. Use the
+forms under "Evidence lines" in docs/workflow.md and only results of real runs.
+
+If a decision affects other tasks, name all of them in the same ask call. Answer
+only for this task. If one of them has no worker in the record yet, stop and tell
+the user. If the record shows a question of another window for this task, check the
+task against that decision, then save the answer for this task and continue.
+
+On a message with a mark that starts with `stop-`, stop after the current step.
+Write nothing more, keep all edits and say in this window that you stopped. Work
+again only after a message says that the task continues. Then read the owner from
+the record again, because it changed.
+
+#### What the merge accepts
+
+Follow all of these rules. collect accepts some results that the merge refuses later.
+- Use the exact test name from the required checks in the test file.
+- Make one test commit and one code commit. The code commit is the last one. Only an
+  approved correction of the test can be between them, in its own commit.
+- If the test is wrong after the code commit, stop and tell the user. Do not correct
+  it.
+- In a standalone project the test commit holds the Red line and the code commit the
+  Green line.
+- Give `decisions` as a list of one-line texts, one for each approval, and
+  `sequence` as one text. Give `fixes` as a list, empty if there are none.
+- Write no full path, `~/`, `../` or backslash in these texts.
+
+### Show the status
+
+This works in each window of the batch. It only reads. Start nothing, send no
+message and change nothing.
+
+1. Call window_status with the store, the `sessions` and `projects` folders and
+   `CLAUDE_CODE_SESSION_ID`. A worker window gets the store from worker_batch.
+2. Show one table row for each task: the task, its word, the reason and a link to
+   its window. Use the returned word unchanged. If `integrating` names a window,
+   say which one.
+3. The link is a Markdown link with a path relative to this project folder. It
+   goes to the `.code-workspace` file next to the `tree` folder of the checkout.
+   Write a space as `%20`. Never show a `vscode://` link. Say once that "Open
+   Workspace" in that file shows the window, or opens it again.
+4. Name the next command for each task that needs one.
+
+### Stop, continue or take over
+
+Do this only in the coordinator, or in a new conversation in the original project.
+In a worker window name the original project and change nothing. A new conversation
+finds the batch with Recovery. It starts, stops or continues nothing before the
+user gives a command.
+
+Call window_status, and then window_step with the `state` of the task and the
+command. Without a task ID do this for each task that is not integrated. Do only
+the returned step. Never start a second session for a task.
+
+Before `send`, `reopen`, `continue` or `return` get the mode of this conversation,
+because a typed command has none. Name the step and ask the user to type only `ok`.
+End the answer with a new mark, `resume-` and four random hex digits, and end the
+turn. Then use typed_replies and confirmed_mode, as in Confirm the start. On a
+refusal change nothing. For `return` the `ok` also confirms that the user stopped.
+
+- `nothing`: change nothing. Name the word and its reason. For a permission prompt
+  or a question, name the window where the user must answer.
+- `refuse`: change nothing. Name the word, the reason and the command that fits.
+- `report`: show the existing result.
+- `stop` and `stop later`: call stop with inactive=set(). Send the session a
+  message with a new mark, `stop-` and four random hex digits. After its turn call
+  worker_inactive with that mark. Only if it returns True, call stop again with
+  the task in inactive. Otherwise say that the stop is pending and why. For a
+  permission prompt the user must answer it first. For a launch without a worker
+  use recover_launch as Stop and resume says. The next window can then open.
+- `transfer` and `transfer later`: send the same stop message. Call transfer with
+  the owner `developer` and the result of worker_inactive. If it is False, the
+  takeover is pending. Ask the user to confirm that the worker stopped, and check
+  again. Keep the window open and send it no work until the user runs resume.
+- `open`: call open_window again for the same session. If this conversation does
+  not know the session, use the one record in `projects` with the worker's project
+  folder as `cwd`. With none, continue at step 3 of Open the windows. With more
+  than one, hold the task. Then confirm the same launch.
+- `send`: solve the reason that status names. Then do Send the work. Send the task
+  only if task_mark returns an empty text. On None hold the task.
+- `reopen`: call open_window with the same session. Then do the mode check of Send
+  the work. If the task waits for an answer, send nothing: the user answers there.
+  If task_mark returns a mark, send only that the task continues.
+- `continue`: if the stage is not `stopped`, finish the stop first. Do `reopen`
+  without its message. Call resume with the owner from next_window_owner. Then say
+  in a message that the task continues with the same approval mark. For a task
+  without a worker continue its launch, as Stop and resume says.
+- `return`: after the `ok` do `reopen` without its
+  message. If the task is also stopped, call resume with next_window_owner first.
+  If the owner is still `developer`, call transfer with next_window_owner and
+  inactive=True. Then send a message that the task continues. It names the edits
+  that the user made, and says to repeat the affected approvals and checks.
+
+After a lost reply, read the record, the session and Git again before you send
+anything. A closed or lost window never means that edits are lost: they stay in
+the worktree.
+
+### Integrate from any window
+
+The coordinator does these steps when all tasks are ready. A worker window does
+them itself when the user asks for integration there. Never send the user to
+another window. Use only the saved record, Git and the session records. Do not
+trust a report of a worker or an earlier report of this window. In the sections
+that these steps name, the main agent is the window that integrates.
+
+1. Find the original folders. A worker window calls worker_batch. Call
+   claim_integration with the store, the `sessions` folder,
+   `CLAUDE_CODE_SESSION_ID` and the name of this window: its task, or
+   `coordinator`. On a refusal show it, change nothing and stop.
+2. If the record has a pending operation, start with reconcile, as Advance and
+   recover says. Finish only the missing steps and never merge again. If all tasks
+   are integrated, report that result.
+3. Without task IDs call choose with automatic=True. If it selects nothing, name
+   each blocked task and its reason and integrate nothing. In manual mode or with
+   task IDs follow Select results.
+4. Call typed_approvals with the record, the `projects` folder and this session.
+   Decide from the meaning of each reply that it is an approval or the saved
+   answer. `/anchor parallel integrate` is not an approval of a test. If a
+   selected task is in `missing`, or no reply fits, integrate nothing. Name the
+   task, show its test and ask the user here. End the answer with the saved mark,
+   or with a new mark if the record has none. After the reply start again with
+   step 1. For a new mark read the reply with typed_replies.
+5. For each task run its failing test again in a temporary copy of the test
+   commit, and the required checks at its last commit. Compare the failure with
+   the saved Red fields. Build `ANCHOR_REQUIRED_CHECKS` only from these runs, with
+   `red` and `primary` for each task. In the check callback add a `merges` entry
+   for each task and combined revision. In a companion set `ANCHOR_TEST_APPROVAL`
+   to JSON with `roots`, the paths in `live_roots`, and `versions`, the saved
+   `test_paths`. Do not ask for these paths again. If they are missing, or differ
+   from CLAUDE.md now, ask.
+6. Note the session of each worker from the owners. Then follow Combine verified
+   results, Advance and recover and Save integrated progress. Use a new folder
+   inside the batch folder for the combined copy.
+7. Call release_integration, also after a refusal, a failed check or a question.
+   Send one update to the other windows. A failed update stops nothing.
+8. Follow Finish only if window_session returns `closed` for each worker session.
+   Otherwise remove nothing, because an open window still uses its folders. Name
+   each folder that you keep.
+
+
 ## Collect results
 
 Before reserving workers, the main agent supplies required_checks in
@@ -135,6 +406,12 @@ the private binding. Use one entry per task with the approved test,
 command and also list of caller and lint commands. Select from the
 approved tasks and independent check configuration. Never copy a
 worker's results to set the requirements. Keep the selection on resume.
+
+Choose the full name of the test now, with its class or method, such as
+`tests.test_rows.VisibleRowsTests`. The last part of the name must be in the test
+file, so a file or module name is not enough. Never select `scripts/run-checks.sh`
+or `scripts/check-starter.sh` for a worker. They need the saved progress, which
+exists only after the merge.
 
 Require the original test command at the tested revision. A different
 suite needs independent observation that it ran that exact test at that
@@ -148,6 +425,10 @@ Keep the original directory and Git registration identities for every
 worker and combined checkout. Recheck them before using proof and before
 removal. Hold uncertain or older copies for inspection. Never adopt a
 replacement based on the path, branch and revision alone.
+
+In a window batch the worker does the steps of this section for its own task, as
+"Finish a task in its own window" says. For all other batches the main agent does
+them.
 
 Apply build.md in the worker's verified checkout. The main agent applies
 the round 3 and policy gates, presents the tests and diagram, records each

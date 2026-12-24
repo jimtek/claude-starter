@@ -1,12 +1,15 @@
 """Coordinate approved tasks, their private records and local integration."""
 
 from contextlib import contextmanager, nullcontext
+from fnmatch import fnmatchcase
 from itertools import combinations
 from pathlib import Path
 import re
 import json
 import os
 import subprocess
+import time
+import unicodedata
 
 from anchor_git import command as protected_git, protected_branch
 from anchor_local import atomic_save, digest, read_reference
@@ -523,6 +526,9 @@ def confirm_launch(store, record, task, worker, *, attempt=None):
         return record if hold else _save(store, record, hold=launch_hold)
     workers = dict(state.get("workers", {}))
     workers[task] = dict(checkout=pending["checkout"], stage="running")
+    if worker.startswith("window:"):
+        # A takeover replaces the owner. The task must return to the same session.
+        workers[task]["session"] = worker.split(":")[1]
     if _paused(state, task):
         workers[task].update(stage="stopping", before_stop="running")
     if hold == launch_hold:
@@ -1999,6 +2005,609 @@ def complete(store, record, project, team, analysis):
         commands = ["/anchor parallel status"] + ["/anchor parallel integrate " + t for t in ready]
     return dict(target=record["binding"]["target"], integrated=integrated, remaining=remaining,
                 retained=retained, eligible=eligible, commands=commands)
+
+
+PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
+
+
+def _session_messages(projects, session):
+    """List (role, origin, text, mode) from one Claude Code session record, oldest first.
+
+    The format is internal to Claude Code. Return None if the record is
+    missing, ambiguous or unreadable, so that the caller holds the task.
+    """
+    if not isinstance(session, str) or not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", session):
+        return None
+    found = list(Path(projects).glob(f"*/{session}.jsonl"))
+    if len(found) != 1:
+        return None
+    messages = []
+    try:
+        # A message can hold other line separators, so splitlines would cut it.
+        for line in found[0].read_text(encoding="utf-8").rstrip("\n").split("\n"):
+            entry = json.loads(line)
+            role = entry.get("type")
+            source, content = entry, None
+            if role in ("user", "assistant"):
+                content = entry["message"]["content"]
+            elif role == "attachment" and entry["attachment"].get("type") == "queued_command":
+                # Text that arrives while the session is busy. It has no mode.
+                role, source = "user", entry["attachment"]
+                content = source["prompt"]
+            if content is None or entry.get("isSidechain"):
+                continue
+            if not isinstance(content, str):
+                # The panel adds the open file or the selection as its own part. The user did not type it.
+                content = "\n".join(part["text"] for part in content if part.get("type") == "text"
+                                    and not re.fullmatch(r"\s*<(ide_\w+)>.*</\1>\s*", part["text"], re.DOTALL))
+            origin = (source.get("origin") or {}).get("kind")
+            messages.append((role, origin, content, entry.get("permissionMode")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return messages
+
+
+def window_mode(projects, session, mark=None):
+    """Return the permission mode of the last message with this mark, or of the last message with a mode."""
+    modes = [mode for role, origin, text, mode in _session_messages(projects, session) or ()
+             if role == "user" and (mode is not None if mark is None
+                                    else origin in ("human", "peer") and mark in text)]
+    return modes[-1] if modes and modes[-1] in PERMISSION_MODES else "unknown"
+
+
+def typed_replies(projects, session, mark):
+    """Return (text, mode) of each message that the user typed after the last answer with this mark."""
+    messages = _session_messages(projects, session) or []
+    asked = [i for i, (role, _, text, _) in enumerate(messages) if role == "assistant" and mark in text]
+    return [(text, mode if mode in PERMISSION_MODES else "unknown")
+            for role, origin, text, mode in messages[asked[-1] + 1:]
+            if role == "user" and origin == "human"] if asked else []
+
+
+def _below(path, folder):
+    """Return the parts of a path below a folder. Match the folder itself, whatever its spelling or link."""
+    for parent in (path, *path.parents):
+        try:
+            if os.path.samefile(parent, folder):
+                # A disk can store an accented letter in two forms. Claude Code compares the composed one.
+                return Path(unicodedata.normalize("NFC", str(path.relative_to(parent)))).parts
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _covers(pattern, parts):
+    """Match path parts with the parts of a permission rule."""
+    if not pattern:
+        return not parts
+    if pattern[0] == "**":
+        return any(_covers(pattern[1:], parts[i:]) for i in range(len(parts) + 1))
+    return bool(parts) and fnmatchcase(parts[0], pattern[0]) and _covers(pattern[1:], parts[1:])
+
+
+def _misses_copy(text, root, copy):
+    """Report a text rule that names the root, or that matches it and not the copy."""
+    text = re.sub(r"(?<![\w/.-])(~|\$HOME|\$\{HOME\})(?=/)", lambda _: str(Path.home()), text).replace("\\ ", " ")
+    for start in re.finditer(r"(?<![\w.~-])/", text):
+        for end in re.finditer(r"(?<=\*)|(?![\w.-])", text[start.start() + 1:]):
+            name = text[start.start():start.start() + 1 + end.start()]
+            fixed, star, _ = name.partition("*")
+            folder = fixed.rpartition("/")[0] + "/" if star else fixed
+            if _below(Path(folder), root) is not None:
+                return True
+            below = _below(root, Path(folder))
+            if star and below is not None:
+                pattern = ".*".join(map(re.escape, name[len(folder):].split("*")))
+                same = _below(copy, Path(folder))
+                if (re.fullmatch(pattern, "/".join(below), re.IGNORECASE)
+                        and (same is None or not re.fullmatch(pattern, "/".join(same)))):
+                    return True
+    return False
+
+
+FILE_RULE = r"(Edit|MultiEdit|Write|NotebookEdit|Read|Glob|Grep)\((//|~/|/|)(.*)\)"
+
+
+def _reaches_only_root(pattern, folder, root, copy):
+    """Report if a pattern below this folder can match the root and miss the copy."""
+    names, same = _below(root, folder), _below(copy, folder)
+    if names is None:
+        return False
+    # Python and Claude Code read a character class in different ways.
+    return "[" in "".join(pattern) or any(
+        _covers([part.casefold() for part in start], [name.casefold() for name in names])
+        and (same is None or not _covers(start, same))
+        for start in (*(pattern[:i] for i in range(1, len(pattern) + 1)), (*pattern, "**")))
+
+
+def _worker_rule(rule, roots, project=None):
+    """List the rules that protect the copies as this rule protects the roots. An empty list means no change.
+
+    Claude Code applies a path rule to the path as written and to the real folder
+    behind its links. Refuse a rule that reaches a root in a form that is not
+    certain. Without it the worker would lose a protection that the original has.
+    """
+    match = re.fullmatch(FILE_RULE, rule)
+    start = match[2] if match else ""
+    full = start in ("//", "~/")
+    refused = ValueError("Cannot convert this rule for a worker, so its files would lose protection. Write it "
+                         + ("with the plain full path, without a backslash or a pattern for the project folder"
+                            if full else "without the project folder") + f": {rule}")
+    if full and "\\" in rule or not full and any(_misses_copy(rule, root, copy) for root, copy in roots):
+        raise refused
+    base = {"//": Path("/"), "~/": Path.home(), "/": project}.get(start)
+    if base is None:
+        return []
+    parts = [part for part in match[3].rstrip().split("/") if part]
+    fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?[]", part)), len(parts))
+    written, rest = Path(os.path.normpath(base.joinpath(*parts[:fixed]))), parts[fixed:]
+    # The copy has the same project folder, so a rule from there needs only the real folder behind a link.
+    paths = dict.fromkeys((written, Path(os.path.realpath(written))))
+    if not full:
+        del paths[written]
+    moved = []
+    for path in paths:
+        for root, copy in roots:
+            below = _below(path, root)
+            if below is not None:
+                folder = re.sub(r"[\\\[\]*]", r"\\\g<0>", str(copy.joinpath(*below)))
+                moved.append(f"{match[1]}(/{'/'.join((folder, *rest))})")
+                break
+        else:
+            if any(_reaches_only_root(rest, path, root, copy) for root, copy in roots):
+                raise refused
+    return list(dict.fromkeys(moved if full or not moved else [rule, *moved]))
+
+
+def _permission_rules(path):
+    try:
+        permissions = json.loads(path.read_text()).get("permissions", {})
+        rules = {kind: permissions.get(kind, []) for kind in ("ask", "deny")}
+        if not all(isinstance(value, list) and all(isinstance(rule, str) for rule in value)
+                   for value in rules.values()):
+            raise ValueError
+        return rules
+    except FileNotFoundError:
+        return dict(ask=[], deny=[])
+    except (OSError, ValueError, AttributeError) as error:
+        raise ValueError(f"Cannot read the permission rules in {path}") from error
+
+
+LOCAL_SETTINGS = ".claude/settings.local.json"
+
+
+def _converted_rules(project, team, worker, code):
+    """Yield each ask and deny rule of the project with the rules that replace it for a worker."""
+    roots = sorted({(team, code), (project, worker)}, key=lambda pair: -len(pair[0].parts))
+    for source in (".claude/settings.json", LOCAL_SETTINGS):
+        for kind, originals in _permission_rules(project / source).items():
+            for rule in originals:
+                yield source, kind, rule, _worker_rule(rule, roots, project)
+
+
+def _original_rule(rule, project):
+    """Write a rule for the project folder with its full path, so that it holds in a worker's window too."""
+    match = re.fullmatch(FILE_RULE, rule)
+    if not match or match[2] in ("//", "~/") or match[3].startswith("!"):
+        return []
+    path = match[3] if match[2] else match[3].removeprefix("./")
+    # A relative rule for one name, such as .env or secrets/**, covers each folder below the project.
+    deep = "" if match[2] or "/" in re.sub(r"(/(\*\*)?)*\s*$", "", path) else "**/"
+    folder = re.sub(r"[\\\[\]*]", r"\\\g<0>", str(project))
+    return [f"{match[1]}(/{folder}/{deep}{path})"]
+
+
+def unclear_rules(project, team):
+    """List the rules that the user must see before a start. Refuse a rule that would stop it later.
+
+    A command can name a folder in any way that a shell permits, so the helper
+    cannot prove that such a rule covers the worker's folder.
+    """
+    from pr_candidate import snapshot_roots
+    project, team = Path(project).resolve(), Path(team).resolve()
+    # No worker exists yet. Only the place of its folder matters here.
+    copies = snapshot_roots((project, team), project.parent / (project.name + "-windows") / "task")
+    names, shown = {project.name.casefold(), team.name.casefold()}, []
+    for _, _, rule, _ in _converted_rules(project, team, *copies):
+        match = re.fullmatch(FILE_RULE, rule)
+        if rule in shown or match and match[2] in ("//", "~/"):
+            continue
+        # A relative path is normal in a rule for files.
+        if (re.search(r"[~$\\]|\.\." if match else r"[/~$\\]", rule)
+                or any(name in rule.casefold() for name in names)):
+            shown.append(rule)
+    return shown
+
+
+def write_window_files(store, checkout, folder, task, name, feature):
+    """Write the path rules and the workspace file of one worker. On a refusal write nothing."""
+    if (not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
+            or not re.fullmatch(r"specs/\d{3}-[a-z0-9-]+/?", feature)):
+        raise ValueError("Use a short task name and the full feature path")
+    folder, worker, code = Path(folder), Path(checkout["project"]), Path(checkout["code"])
+    present = _permission_rules(worker / ".claude/settings.json")
+    rules = dict(ask=[], deny=[])
+    for source, kind, rule, moved in _converted_rules(store.project, store.team, worker, code):
+        # The worker also needs the original rule: a file that Git ignores, such as .env, is only in the original folder.
+        copied = [rule] if source == LOCAL_SETTINGS or rule not in present[kind] else []
+        rules[kind] += [new for new in dict.fromkeys((*copied, *moved, *_original_rule(rule, store.project)))
+                        if new not in rules[kind]]
+
+    label, short = f"{task.lower()} {name}", feature.strip("/").partition("-")[2]
+    title = f"{short} / {label}"
+    names = [(label, code)] if worker == code else [(label + " - companion", worker), (label + " - code", code)]
+    settings, workspace = worker / LOCAL_SETTINGS, folder / (label.replace(" ", "-") + ".code-workspace")
+    texts = {settings: json.dumps(dict(permissions=rules), indent=2) + "\n",
+             workspace: json.dumps(dict(folders=[dict(name=key, path=str(path.relative_to(folder))) for key, path in names],
+                                        settings={"window.title": title}), indent=2) + "\n"}
+    # Removal compares these digests, so an edit by the user is never deleted.
+    texts[folder / "window.json"] = json.dumps(dict(settings=digest(texts[settings]), workspace=digest(texts[workspace]),
+                                                    name=workspace.name))
+    for path in texts:
+        if path.exists() or path.is_symlink():
+            raise ValueError(f"Inspect the existing file {path}")
+    if subprocess.run(protected_git(worker, "check-ignore", "-q", LOCAL_SETTINGS)).returncode:
+        raise ValueError(f"Git must ignore {LOCAL_SETTINGS} before a worker starts")
+    try:
+        for path, text in texts.items():
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text)
+    except OSError:
+        for path in texts:
+            path.unlink(missing_ok=True)
+        raise
+    return dict(workspace=str(workspace), title=title)
+
+
+def remove_window_files(checkout, folder, *, live):
+    """Call this before and after the worktrees are removed. Return False if anything must stay."""
+    folder, worker = Path(folder), Path(checkout["project"])
+    if live is not False:
+        return False
+    if not folder.exists():
+        return True
+    manifest, settings = folder / "window.json", worker / LOCAL_SETTINGS
+    try:
+        saved = json.loads(manifest.read_text())
+        workspace = folder / Path(saved["name"]).name
+        for path, expected in ((settings, saved["settings"]), (workspace, saved["workspace"])):
+            if path.is_symlink() or path.exists() and digest(path.read_text()) != expected:
+                return False
+        trees = [root for root in {worker, Path(checkout["code"])} if root.exists()]
+        for root in trees:
+            entries = _git(root, "--no-optional-locks", "status", "--porcelain", "--ignored=matching",
+                           "--untracked-files=all").splitlines()
+            if entries and (root != worker or entries != ["!! " + LOCAL_SETTINGS]):
+                return False
+        if trees:
+            settings.unlink(missing_ok=True)
+            return True
+        folders = []
+        for path in folder.rglob("*"):
+            if path.is_dir() and not path.is_symlink():
+                folders.append(path)
+            elif path not in (workspace, manifest):
+                return False
+        workspace.unlink(missing_ok=True)
+        manifest.unlink()
+        for path in [*sorted(folders, reverse=True), folder]:
+            path.rmdir()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+        return False
+    try:
+        # The batch folder goes with its last task.
+        folder.parent.rmdir()
+    except OSError:
+        pass
+    return True
+
+
+def save_again(store, change):
+    """Call change with the current record. Repeat it if another window saved the record first."""
+    for _ in range(5):
+        record = store.read()
+        if record is None:
+            raise ValueError("No saved batch. Check the original folders")
+        try:
+            return change(record)
+        except ValueError:
+            # The text of a conflict differs between the operations, so compare the record.
+            if store.read() == record:
+                raise
+    raise ValueError("Other windows changed the record five times. Nothing was saved. Try again")
+
+
+def worker_batch(home, folder):
+    """Return the store of the original folders and the task of the worker that uses this folder."""
+    from pr_candidate import team_repo
+    refused = f"This is not a worker folder of a saved batch: {folder}"
+    try:
+        root = Path(_git(folder, "rev-parse", "--show-toplevel"))
+        # Git lists the original folder first.
+        project = Path(_git(root, "worktree", "list", "--porcelain").splitlines()[0].removeprefix("worktree "))
+        store = Recovery(home, project, team_repo(project))
+        record = store.read()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(refused) from error
+    tasks = [task for task, worker in (record["state"].get("workers", {}) if record else {}).items()
+             if worker["checkout"]["project"] == str(root)]
+    if len(tasks) != 1:
+        raise ValueError(refused)
+    if record["binding"].get("live_roots") != [str(store.project), str(store.team)]:
+        raise ValueError(f"The original folders differ from the saved batch: {store.project}, {store.team}")
+    return store, tasks[0]
+
+
+def claim_integration(store, sessions, session, window):
+    """Let one window integrate the batch. A claim ends with its session."""
+    if not session:
+        raise ValueError("No session ID. Integrate from a window of this batch")
+
+    def change(record):
+        owner = record["state"].get("integrating")
+        if owner and owner["session"] == session:
+            return record
+        if owner and window_session(sessions, owner["session"])["state"] != "closed":
+            raise ValueError(f"Another window integrates this batch: {owner['window']}. Nothing changed here. "
+                             "Wait for it, or close it and try again")
+        return _save(store, record, integrating=dict(session=session, window=window))
+    return save_again(store, change)
+
+
+def release_integration(store, session):
+    """End the claim of this session. Leave the claim of another window."""
+    def change(record):
+        if (record["state"].get("integrating") or {}).get("session") != session:
+            return record
+        return _save(store, record, integrating=None)
+    return save_again(store, change)
+
+
+def typed_approvals(record, projects, session):
+    """List the typed replies to each saved decision, and the tasks with a decision that has none.
+
+    A decision can affect several tasks, and the user can also answer in the
+    window that integrates. So read each worker's session and then this one.
+    """
+    state = record["state"]
+    sessions = [owner.split(":")[1] for owner in state["owners"].values() if owner.startswith("window:")]
+    sessions = [item for item in sessions if item != session] + [session]
+    replies = {}
+    for task in state["selected"]:
+        worker = state.get("workers", {}).get(task, {})
+        if worker.get("stage") != "integrated":
+            replies[task] = {mark: [(text, mode) for item in sessions for text, mode in typed_replies(projects, item, mark)
+                                    if mode in (*WINDOW_MODES, "unknown") and not text.lstrip().startswith("<command-")]
+                             for mark in worker.get("answers", {})}
+    return dict(missing=[task for task, marks in replies.items() if not marks or not all(marks.values())],
+                replies=replies)
+
+
+def task_mark(projects, session, task):
+    """Return the approval mark of the task message that this session received.
+
+    Return "" if the message did not arrive, and None if the session record cannot be read.
+    """
+    messages = _session_messages(projects, session)
+    if messages is None:
+        return None
+    marks = [mark for role, origin, text, _ in messages if role == "user" and origin == "peer"
+             for mark in re.findall(rf"\bapprove-{task}-[0-9a-f]{{4}}\b", text, re.IGNORECASE)]
+    return marks[-1] if marks else ""
+
+
+def worker_inactive(sessions, projects, session, mark):
+    """A worker is inactive if its session is closed, or idle after its answer to the stop message with this mark."""
+    current = window_session(sessions, session)
+    if current["state"] != "live":
+        return current["state"] == "closed"
+    messages = _session_messages(projects, session) or []
+    asked = [i for i, (role, _, text, _) in enumerate(messages) if role == "user" and mark in text]
+    return bool(asked) and current["status"] == "idle" and any(
+        role == "assistant" for role, *_ in messages[asked[-1] + 1:])
+
+
+def _worker_window(state, task):
+    """Return the session of a window worker, also after the user took the task over."""
+    owner = state["owners"].get(task) or ""
+    return (state.get("workers", {}).get(task, {}).get("session")
+            or (owner.split(":")[1] if owner.startswith("window:") else None))
+
+
+def next_window_owner(record, task):
+    """Return a new worker ID for the same session. The number of the record always increases."""
+    session = _worker_window(record["state"], task)
+    if not session:
+        raise ValueError(f"The saved batch does not name the session of {task}. Find its window first")
+    return f"window:{session}:{record['generation'] + 1}"
+
+
+def _window_word(state, task, sessions, projects, expected):
+    """Choose the first word that fits, in the order that the user sees in the guide."""
+    worker = state.get("workers", {}).get(task)
+    if not worker:
+        return ("Stopped", "Run resume") if _paused(state, task) else ("On hold", "Its window is not open yet")
+    stage, session = worker["stage"], _worker_window(state, task)
+    if stage == "integrated":
+        return "Integrated", None
+    issue = _evidence_issue(worker) if stage == "ready" else None
+    if stage == "ready" and not issue:
+        return "Ready", None
+    if state["owners"].get(task) == "developer":
+        return "Taken over", None
+    if _paused(state, task):
+        return "Stopped", None if stage == "stopped" else "Confirm that the worker stopped"
+    current = window_session(sessions, session)
+    if current["state"] == "closed":
+        return "Not reachable", issue
+    if current["state"] != "live":
+        return "On hold", "The state of its session cannot be read"
+    if issue or worker.get("blocker") or stage in ("blocked", "reassess"):
+        return "On hold", issue or worker.get("blocker") or "Your decision changes this task. Recheck it"
+    if not (worker.get("scope") or worker.get("answers") or worker.get("previous_proof")):
+        mark = task_mark(projects, session, task)
+        if mark is None:
+            return "On hold", "The record of its session cannot be read"
+        if not mark:
+            try:
+                check_worker_mode(expected, window_mode(projects, session))
+            except ValueError as error:
+                return "On hold", str(error)
+            return "On hold", "The task was not sent"
+    if current["status"] == "waiting":
+        return "Permission prompt", current["waiting"]
+    if stage == "waiting" or current["status"] == "idle":
+        return "Waiting for your approval", worker.get("question")
+    return "Working", None
+
+
+def window_status(store, sessions, projects, session):
+    """Describe each task of a window batch for the window with this session. Change nothing."""
+    record = store.read()
+    if record is None:
+        return dict(tasks={}, integrating=None)
+    state = record["state"]
+    claim = state.get("integrating")
+    if claim and claim["session"] != session and window_session(sessions, claim["session"])["state"] == "closed":
+        claim = None
+    expected, tasks = window_mode(projects, session), {}
+    for task in state["selected"]:
+        word, reason = _window_word(state, task, sessions, projects, expected)
+        row = word
+        if claim and claim["session"] != session and word != "Integrated":
+            row = "Another window integrates"
+        elif word == "On hold":
+            row += ", task not sent or a problem" if task in state.get("workers", {}) else ", session not open"
+        tasks[task] = dict(word=word, reason=reason, state=row, session=_worker_window(state, task))
+    return dict(tasks=tasks, integrating=claim and claim["window"])
+
+
+# The next step of resume, stop, takeover and integrate in each state.
+WINDOW_STEPS = {
+    "On hold, session not open": ("open", "stop", "refuse", "refuse"),
+    "On hold, task not sent or a problem": ("send", "stop", "transfer", "refuse"),
+    "Working": ("nothing", "stop later", "transfer later", "refuse"),
+    "Permission prompt": ("nothing", "stop later", "transfer later", "refuse"),
+    "Waiting for your approval": ("nothing", "stop", "transfer", "refuse"),
+    "Not reachable": ("reopen", "stop", "transfer", "refuse"),
+    "Stopped": ("continue", "nothing", "refuse", "refuse"),
+    "Taken over": ("return", "stop", "nothing", "refuse"),
+    "Ready": ("nothing", "stop", "transfer", "integrate"),
+    "Integrated": ("nothing", "nothing", "refuse", "report"),
+    "Another window integrates": ("nothing", "stop", "refuse", "refuse"),
+}
+
+
+def window_step(state, command):
+    commands = ("resume", "stop", "takeover", "integrate")
+    if state not in WINDOW_STEPS or command not in commands:
+        raise ValueError(f"Unknown state or command: {state}, {command}")
+    return WINDOW_STEPS[state][commands.index(command)]
+
+
+def uses_windows(operation, record, *, platform, entrypoint):
+    """A start depends on the host. For an open batch its saved request decides."""
+    if operation == "start":
+        return platform == "darwin" and entrypoint == "claude-vscode"
+    return bool(record) and record["state"]["intent"]["request"].startswith("window:")
+
+
+WINDOW_MODES = {"default": "Ask before edits", "acceptEdits": "Edit automatically"}
+
+
+def confirmed_mode(replies):
+    """Return the coordinator's mode from the user's last typed reply, given as (text, mode)."""
+    if not replies or replies[-1][0].strip().rstrip(".!").casefold() != "ok":
+        raise ValueError("Nothing started. Type ok to start these tasks.")
+    mode = replies[-1][1]
+    if mode not in WINDOW_MODES:
+        raise ValueError(f"Nothing started. The permission mode is {mode}. Change it to "
+                         + " or ".join(f'"{name}"' for name in WINDOW_MODES.values()) + " and type ok again.")
+    return mode
+
+
+def check_worker_mode(expected, found):
+    if found != expected or expected not in WINDOW_MODES:
+        raise ValueError(f"Hold this task. Its window has the permission mode {found}, and this "
+                         f"conversation has {expected}. Both need the same permitted mode.")
+
+
+def window_session(sessions, session):
+    """Report whether a session is live, from the files that Claude Code keeps for running sessions."""
+    found, readable, unreadable = [], 0, False
+    for path in Path(sessions).glob("*.json"):
+        try:
+            entry = json.loads(path.read_text())
+            name = entry["sessionId"]
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            unreadable = True
+            continue
+        readable += 1
+        if name != session:
+            continue
+        pid = entry.get("pid")
+        if type(pid) is not int or pid < 1:
+            return dict(state="unknown")
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        found.append(entry)
+    # The coordinator has a file too. With none, the format or the place changed.
+    if len(found) > 1 or not found and (unreadable or not readable):
+        return dict(state="unknown")
+    if not found:
+        return dict(state="closed")
+    folder, status = found[0].get("cwd"), found[0].get("status")
+    if not isinstance(folder, str) or not isinstance(status, str):
+        return dict(state="unknown")
+    return dict(state="live", status=status, waiting=found[0].get("waitingFor"), folder=folder)
+
+
+def open_window(sessions, workspace, session, folder, *, run=subprocess.run, sleep=time.sleep):
+    """Show one worker window with its session. Return live, closed, unknown or wrong folder.
+
+    The session link goes to the window in front, and VS Code can drop it.
+    Check for a live session before each link, so that none opens twice.
+    """
+    def show(*command):
+        try:
+            failed = run(command, stdin=subprocess.DEVNULL).returncode
+        except OSError as error:
+            raise ValueError(f"Cannot run {command[0]}: {error}") from error
+        if failed:
+            raise ValueError(f"The command {command[0]} failed with exit code {failed}")
+
+    def state(seconds):
+        unclear = 0
+        while True:
+            current = window_session(sessions, session)
+            # A new session file has no status for about half a second.
+            unclear += current["state"] == "unknown"
+            seconds -= current["state"] == "closed"
+            if current["state"] == "live" or unclear == 5 or not seconds:
+                break
+            sleep(1)
+        if current["state"] == "live" and Path(current["folder"]).resolve() != Path(folder).resolve():
+            return "wrong folder"
+        return current["state"]
+
+    link = ("open", "vscode://anthropic.claude-code/open?session=" + session)
+    result = state(1)
+    if result == "live":
+        show("code", str(workspace))
+    if result != "closed":
+        return result
+    for command, seconds in ((("code", "-n", str(workspace)), 8), (link, 20), (("code", str(workspace)), 4), (link, 20)):
+        show(*command)
+        result = state(seconds)
+        if result != "closed":
+            break
+    return result
 
 
 def parse_request(request):

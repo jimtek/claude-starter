@@ -25,6 +25,11 @@ editing shared progress, pointers or the handoff. Commit only authorized
 task files. Leave verification-only code unchanged. Do not start a review,
 publish or integrate. See [Collect results](parallel.md#collect-results).
 
+In a window batch show the tests and the sequence to the user in this window. Record
+the approval, the failing result and the final result yourself, as
+[Finish a task in its own window](parallel.md#finish-a-task-in-its-own-window)
+says. Still leave shared progress, pointers and the handoff to integration.
+
 ## Keep the developer oriented
 
 For a direct build, use the existing task list, Git state and check results.

@@ -5577,6 +5577,16 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.replies(), [("ok <ide_selection>a</ide_selection>", "acceptEdits")])
 
 
+def rules_for_the_copy(rules, rule, project):
+    """Leave out what protects the original folder. test_original_folder_stays_protected checks that part."""
+    folder = re.sub(r"[\\[\]]", r"\\\g<0>", str(project))
+    if re.match(r"\w+\((//|~/)", rule):
+        rest = [item for item in rules if item != rule]
+    else:
+        rest = [item for item in rules if f"(/{folder}/" not in item]
+    return rest or [rule]
+
+
 class WindowFileTests(BatchFixture):
     """Write the workspace file and path rules of one worker, and remove only unchanged files."""
 
@@ -5678,9 +5688,10 @@ class WindowFileTests(BatchFixture):
         saved = json.loads((self.worker / self.LOCAL).read_text())
         self.assertEqual(saved, dict(permissions=dict(
             ask=[f"Edit(/{self.code}/tests/**)", f"Edit(/{self.code}/spec/*.py)", f"Edit(/{self.code}/checks/**)",
-                 f"Edit(/{self.worker}/docs/**)", "Edit(/scripts/run-checks.sh)", "Edit(local/**)"],
+                 f"Edit(/{self.worker}/docs/**)", f"Edit(/{self.repo}/**/tests/**)", "Edit(/scripts/run-checks.sh)",
+                 f"Edit(/{self.repo}/scripts/run-checks.sh)", "Edit(local/**)", f"Edit(/{self.repo}/**/local/**)", ask[0]],
             deny=[f"Read(/{self.code}/secrets/**)", f"Read(/{self.code})",
-                  f"Edit(/{root}-old/x)", f"Read(/{self.code}/keys/**)"])))
+                  f"Edit(/{root}-old/x)", f"Read(/{root}/keys/**)", f"Read(/{self.code}/keys/**)"])))
 
     def test_rules_that_cannot_be_converted(self):
         root = self.team
@@ -5729,7 +5740,47 @@ class WindowFileTests(BatchFixture):
         saved = json.loads((self.worker / self.LOCAL).read_text())["permissions"]
         for path in self.files().keys() - before.keys():
             path.unlink()
-        return saved["ask"] + saved["deny"]
+        return [item for kind in ("ask", "deny") for item in rules_for_the_copy(saved[kind], rule, self.repo)]
+
+    def window_rules(self, **files):
+        """Return each rule that holds in the worker's window. Git gives the worker the shared file."""
+        self.rules(**files)
+        shared = self.worker / ".claude/settings.json"
+        before = shared.read_text()
+        shared.write_text((self.repo / ".claude/settings.json").read_text())
+        old = self.files().keys()
+        self.write()
+        found = [rule for path in (shared, self.worker / self.LOCAL)
+                 for kind in ("ask", "deny") for rule in json.loads(path.read_text())["permissions"].get(kind, [])]
+        for path in self.files().keys() - old:
+            path.unlink()
+        shared.write_text(before)
+        return found
+
+    def test_original_folder_stays_protected(self):
+        """A file that Git ignores, such as .env, is only in the original folder. The worker must not read it."""
+        # A rule for one name covers each folder below the project. A rule with a longer path starts at the project.
+        forms = {".env": "**/.env", "./.env": "**/.env", "*.pem": "**/*.pem", "secrets/**": "**/secrets/**",
+                 "secrets/": "**/secrets/", "./secrets/**": "**/secrets/**", "**/.env": "**/.env",
+                 "config/*.yml": "config/*.yml", "sub/keys/**": "sub/keys/**", "/ideas/**": "ideas/**", "/.env": ".env",
+                 "/sub/*.pem": "sub/*.pem"}
+        for kind, tool in (("ask", "Edit"), ("deny", "Read")):
+            for source in ("shared", "local"):
+                for form, path in forms.items():
+                    rule, full = f"{tool}({form})", f"{tool}(/{self.repo}/{path})"
+                    with self.subTest(rule=rule, source=source):
+                        found = self.window_rules(**{source: {kind: [rule]}})
+                        self.assertEqual(sorted(found), sorted([rule, full]))
+                for root, copy in self.pairs():
+                    home = f"~/{root.relative_to(self.root)}/.env"
+                    for rule in (f"{tool}(/{root}/.env)", f"{tool}({home})"):
+                        with self.subTest(rule=rule, source=source):
+                            found = self.window_rules(**{source: {kind: [rule]}})
+                            self.assertEqual(sorted(found), sorted([rule, f"{tool}(/{copy}/.env)"]))
+                for rule in (f"{tool}(!.env.example)", "Bash(git push *)", "WebFetch(domain:example.com)",
+                             f"{tool}(~/.ssh/**)", f"{tool}(//etc/hosts)"):
+                    with self.subTest(unchanged=rule, source=source):
+                        self.assertEqual(self.window_rules(**{source: {kind: [rule]}}), [rule])
 
     def test_worker_rules_by_folder_identity(self):
         for root, copy in self.pairs():
@@ -5860,7 +5911,7 @@ class WindowFileTests(BatchFixture):
         with self.assertRaisesRegex(ValueError, "settings.local.json"):
             unclear_rules(self.repo, self.team)
 
-    def test_rules_behind_an_outside_link_are_listed(self):
+    def test_rules_behind_an_outside_link_stay(self):
         """Claude Code also protects the real folder behind a link. A worker's copy can lack that link."""
         import os
         from anchor_parallel import unclear_rules
@@ -5895,14 +5946,14 @@ class WindowFileTests(BatchFixture):
             for end in ends:
                 for rule, saved in forms(end):
                     with self.subTest(rule=rule):
-                        # The list changes nothing in the rules of the worker. Both files have the rule, the list once.
                         self.assertEqual(self.saved_rule(rule), [saved, saved])
-                        self.assertEqual(unclear_rules(self.repo, self.team), [rule])
                     for files in (dict(shared=dict(ask=[rule])), dict(shared=dict(deny=[rule])),
                                   dict(local=dict(ask=[rule])), dict(local=dict(deny=[rule]))):
                         with self.subTest(rule=rule, files=files):
-                            self.rules(**files)
-                            self.assertEqual(unclear_rules(self.repo, self.team), [rule])
+                            # The full path of the original link leads to the outside folder from each window.
+                            full = f"Read(/{self.repo}/{end})" if rule.startswith("Read(/") and "(//" not in rule else rule
+                            self.assertIn(full, self.window_rules(**files))
+                            self.assertEqual(unclear_rules(self.repo, self.team), [rule] if ".." in end and full != rule else [])
             for end in ("sub/**", "inner/**", "new/**", "*/ignored/**", *(["other/**"] if self.team != self.repo else [])):
                 for rule in (*(rule for rule, _ in forms(end)), f"Read({end})", "Read(ignored/**)", f"Read(/{outside}/**)"):
                     with self.subTest(clear=rule):
@@ -6076,7 +6127,8 @@ class PathRuleTests(unittest.TestCase):
         try:
             write_window_files(place, dict(project=str(place.worker), code=str(place.code)), place.folder,
                                "T3", "rows", "specs/001-export")
-            return json.loads((place.worker / self.LOCAL).read_text())["permissions"]["ask"]
+            saved = json.loads((place.worker / self.LOCAL).read_text())["permissions"]["ask"]
+            return rules_for_the_copy(saved, rule, place.project)
         except ValueError as error:
             self.assertIn(rule, str(error))
             return None
@@ -6142,6 +6194,18 @@ class PathRuleTests(unittest.TestCase):
         found = subprocess.run(["git", "-C", str(repo), "check-ignore", "--no-index", "-z", "--stdin"],
                                input="\0".join(paths), capture_output=True, text=True).stdout.split("\0")
         return [{file for file in self.FILES if f"{i}{folder}/{file}" in found} for i, (_, folder) in enumerate(cases)]
+
+    def test_original_folder_with_unusual_name(self):
+        from anchor_parallel import write_window_files
+        for name in ("my app", "app [2]"):
+            place = self.place(f"{name}/work/{name}", f"{name}/work/{name}")
+            (place.project / self.LOCAL).write_text(json.dumps(dict(permissions=dict(deny=["Read(.env)"]))))
+            write_window_files(place, dict(project=str(place.worker), code=str(place.code)), place.folder,
+                               "T3", "rows", "specs/001-export")
+            saved = json.loads((place.worker / self.LOCAL).read_text())["permissions"]["deny"]
+            folder = str(place.project).replace("[", "\\[").replace("]", "\\]")
+            with self.subTest(name):
+                self.assertEqual(saved, ["Read(.env)", f"Read(/{folder}/**/.env)"])
 
     def test_random_path_rules_against_git(self):
         import random
@@ -6649,6 +6713,29 @@ class WindowIntegrationTests(IntegrationFixture):
         self.assertEqual(self.approvals()["missing"], ["T3", "T8"])
         self.said(self.WINDOWS["T3"], ("claude", "Which date form? decide-9f3c"), ("human", "ISO"))
         self.assertEqual(self.approvals()["missing"], [])
+
+    def test_a_command_or_another_mode_is_no_approval(self):
+        self.batch()
+        path = self.projects / "-work-app" / (self.WINDOWS["T8"] + ".jsonl")
+        question = dict(type="assistant", message=dict(content="Is it right? " + self.mark("T8")))
+
+        def found(text, mode):
+            reply = dict(type="user", origin=dict(kind="human"), message=dict(content=text))
+            if mode:
+                reply["permissionMode"] = mode
+            path.write_text(json.dumps(question) + "\n" + json.dumps(reply) + "\n")
+            return self.approvals()["missing"]
+
+        command = ("<command-message>anchor</command-message>\n<command-name>/anchor</command-name>\n"
+                   "<command-args>parallel status</command-args>")
+        for text, mode in ((command, None), (command, "acceptEdits"), ("approve it", "auto"), ("approve it", "plan"),
+                           ("approve it", "dontAsk"), ("approve it", "bypassPermissions")):
+            with self.subTest(text=text[:20], mode=mode):
+                self.assertEqual(found(text, mode), ["T8"])
+        # Text that the user types while a step runs has no mode.
+        for mode in ("default", "acceptEdits", None):
+            with self.subTest(mode=mode):
+                self.assertEqual(found("approve it", mode), [])
 
     def test_missing_approval_of_a_task_with_no_question(self):
         from anchor_parallel import collect

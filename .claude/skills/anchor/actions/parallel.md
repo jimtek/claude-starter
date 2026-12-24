@@ -217,6 +217,7 @@ gives work. One held task does not stop the others.
    - the task, the approved files, the decisions and the verified paths
    - the required checks of this task from the binding
    - an approval mark, `approve-` with the task and four random hex digits
+   - the rules under "What the merge accepts" below, word for word
    - the full paths of the original project's scripts directory, the private
      recovery directory and the `projects` folder
    - the name of this conversation for updates
@@ -270,6 +271,20 @@ On a message with a mark that starts with `stop-`, stop after the current step.
 Write nothing more, keep all edits and say in this window that you stopped. Work
 again only after a message says that the task continues. Then read the owner from
 the record again, because it changed.
+
+#### What the merge accepts
+
+Follow all of these rules. collect accepts some results that the merge refuses later.
+- Use the exact test name from the required checks in the test file.
+- Make one test commit and one code commit. The code commit is the last one. Only an
+  approved correction of the test can be between them, in its own commit.
+- If the test is wrong after the code commit, stop and tell the user. Do not correct
+  it.
+- In a standalone project the test commit holds the Red line and the code commit the
+  Green line.
+- Give `decisions` as a list of one-line texts, one for each approval, and
+  `sequence` as one text. Give `fixes` as a list, empty if there are none.
+- Write no full path, `~/`, `../` or backslash in these texts.
 
 ### Show the status
 
@@ -361,12 +376,14 @@ that these steps name, the main agent is the window that integrates.
    task IDs follow Select results.
 4. Call typed_approvals with the record, the `projects` folder and this session.
    Decide from the meaning of each reply that it is an approval or the saved
-   answer. Before you combine, quote the accepted reply of each task word for word
-   in this window. `/anchor parallel integrate` is not an approval of a test. If a
+   answer. `/anchor parallel integrate` is not an approval of a test. If a
    selected task is in `missing`, or no reply fits, integrate nothing. Name the
    task, show its test and ask the user here. End the answer with the saved mark,
    or with a new mark if the record has none. After the reply start again with
    step 1. For a new mark read the reply with typed_replies.
+   Otherwise write a message to the user with one line for each task: the task and
+   the accepted reply, word for word. The output of a command is not enough, because
+   the user does not see it. Do not call combine before this message.
 5. For each task run its failing test again in a temporary copy of the test
    commit, and the required checks at its last commit. Compare the failure with
    the saved Red fields. Build `ANCHOR_REQUIRED_CHECKS` only from these runs, with
@@ -392,6 +409,12 @@ the private binding. Use one entry per task with the approved test,
 command and also list of caller and lint commands. Select from the
 approved tasks and independent check configuration. Never copy a
 worker's results to set the requirements. Keep the selection on resume.
+
+Choose the full name of the test now, with its class or method, such as
+`tests.test_rows.VisibleRowsTests`. The last part of the name must be in the test
+file, so a file or module name is not enough. Never select `scripts/run-checks.sh`
+or `scripts/check-starter.sh` for a worker. They need the saved progress, which
+exists only after the merge.
 
 Require the original test command at the tested revision. A different
 suite needs independent observation that it ran that exact test at that

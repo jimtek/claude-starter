@@ -1575,12 +1575,19 @@ def github_groups(source, pin):
     return tested, groups
 
 
-def prove(home, source, pin):
+def local_groups(source, pin):
+    """Run every controller group of the approved revision here, or raise when one fails."""
+    raise NotImplementedError("run the groups on this computer")
+
+
+def prove(home, source, pin, *, run=False):
     """Find a pass of every controller group for the content of the approved revision."""
     tree = distribution_git(source, "rev-parse", "--verify", pin + "^{tree}").decode().strip()
     proof = saved_proof(home, tree)
     if proof:
         return proof
+    if run:
+        local_groups(source, pin)
     try:
         tested, groups = github_groups(source, pin)
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -1771,6 +1778,7 @@ def command_line():
     parser.add_argument("--pin")
     parser.add_argument("--mode", choices=("local", "authenticated"))
     parser.add_argument("--feature")
+    parser.add_argument("--run", action="store_true")
     parser.add_argument("--base")
     opts = parser.parse_args()
     args = opts.home, opts.project.resolve(strict=True), opts.team.resolve(strict=True)
@@ -1792,7 +1800,7 @@ def command_line():
         roots(*args)
         if not opts.source or not opts.pin:
             raise ValueError("require an independent checkout and approved revision")
-        return prove(opts.home, opts.source, opts.pin)
+        return prove(opts.home, opts.source, opts.pin, run=opts.run)
     info = status(*args)
     if Path(info["controller"]) != Path(__file__).resolve():
         raise ValueError("restart with the active installed controller")

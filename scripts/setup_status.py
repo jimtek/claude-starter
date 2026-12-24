@@ -100,6 +100,16 @@ def check_login(origin):
     return "green", "The login works."
 
 
+def clean_copy(repo, target):
+    """Copy the history and the files that a commit of everything would hold. Ignored files stay out."""
+    raise NotImplementedError("copy the project")
+
+
+def check_container(team, runtime):
+    """Run the project checks in the review container, with only the files that Git has or would get."""
+    raise NotImplementedError("run the checks in the container")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Show which parts of the setup work.")
     parser.add_argument("--early", action="store_true", help="check only Docker, the GitHub login and the image")

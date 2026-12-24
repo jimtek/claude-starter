@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -1548,6 +1549,14 @@ def save_proof(home, proof):
     return proof
 
 
+def controller_groups(source, pin):
+    workflow = distribution_git(source, "show", pin + ":.github/workflows/starter-checks.yml").decode()
+    groups = re.findall(r"^  (controller_[0-9]+):$", workflow, re.M)
+    if not groups:
+        raise ValueError("this revision has no controller test groups")
+    return groups
+
+
 def github_groups(source, pin):
     """Return the tested commit and its groups, or raise when GitHub does not prove this content."""
     import urllib.request
@@ -1555,15 +1564,14 @@ def github_groups(source, pin):
     def read(*args):
         return distribution_git(source, *args).decode().strip()
 
-    workflow = read("show", pin + ":.github/workflows/starter-checks.yml")
-    groups = re.findall(r"^  (controller_[0-9]+):$", workflow, re.M)
+    groups = controller_groups(source, pin)
     url = re.fullmatch(r"https://github[.]com/([\w.-]+/[\w.-]+?)(?:[.]git)?", read("remote", "get-url", "origin"))
     try:
         tested = read("rev-parse", "--verify", pin + "^2")
         same = read("rev-parse", tested + "^{tree}") == read("rev-parse", pin + "^{tree}")
     except ValueError:
         same = False
-    if not groups or not url or not same:
+    if not url or not same:
         raise ValueError("no tested pull request has this content")
     request = f"https://api.github.com/repos/{url[1]}/commits/{tested}/check-runs?per_page=100"
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -1577,7 +1585,33 @@ def github_groups(source, pin):
 
 def local_groups(source, pin):
     """Run every controller group of the approved revision here, or raise when one fails."""
-    raise NotImplementedError("run the groups on this computer")
+    groups = controller_groups(source, pin)
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder) / "source"
+        copy.mkdir()
+        distribution_git(copy, "init", "-q")
+        distribution_git(copy, "fetch", "-q", "--no-tags", source.resolve(strict=True), pin)
+        distribution_git(copy, "checkout", "-q", "--detach", pin)
+        runs = []
+        try:
+            for group in groups:
+                log = Path(folder) / group
+                with log.open("wb") as stream:
+                    command = [sys.executable, "-B", ".github/controller_groups.py", group.rpartition("_")[2]]
+                    # A group starts its own processes. One session per group lets a stop reach all of them.
+                    runs.append((group, log, subprocess.Popen(
+                        command, cwd=copy, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                        start_new_session=True)))
+            failed = [(group, log) for group, log, run in runs if run.wait()]
+        finally:
+            for _, _, run in runs:
+                if run.poll() is None:
+                    os.killpg(run.pid, signal.SIGKILL)
+                    run.wait()
+        if failed:
+            raise ValueError("\n".join(f"{group} failed:\n{log.read_text(errors='replace')[-2000:]}"
+                                       for group, log in failed))
+    return groups
 
 
 def prove(home, source, pin, *, run=False):
@@ -1587,7 +1621,8 @@ def prove(home, source, pin, *, run=False):
     if proof:
         return proof
     if run:
-        local_groups(source, pin)
+        groups = local_groups(source, pin)
+        return save_proof(home, dict(version=1, tree=tree, tested=pin, groups=groups, source="local"))
     try:
         tested, groups = github_groups(source, pin)
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -1800,6 +1835,9 @@ def command_line():
         roots(*args)
         if not opts.source or not opts.pin:
             raise ValueError("require an independent checkout and approved revision")
+        # A stop must also end the test groups and remove their copy. A background job inherits an ignored SIGINT.
+        for number in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(number, lambda *_: sys.exit("Anchor stopped: the test run was stopped"))
         return prove(opts.home, opts.source, opts.pin, run=opts.run)
     info = status(*args)
     if Path(info["controller"]) != Path(__file__).resolve():

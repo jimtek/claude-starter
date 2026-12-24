@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -564,7 +565,11 @@ class StatusTests(Fixture, unittest.TestCase):
         self.assertIn("Start it", parts["Docker"][1])
         self.assertIn("Docker", parts["Worker image"][1])
 
-        with patch.dict(os.environ, PATH="/usr/bin:/bin"):
+        # A system folder can hold a real Docker, as on GitHub's runner. Leave only Git.
+        only_git = self.root / "only-git"
+        only_git.mkdir()
+        (only_git / "git").symlink_to(shutil.which("git"))
+        with patch.dict(os.environ, PATH=str(only_git)):
             code, parts, _ = self.early()
         self.assertEqual((code, self.colors(parts)), (1, dict.fromkeys(green, "red")))
         self.assertIn("Install", parts["Docker"][1])

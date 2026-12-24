@@ -4,8 +4,11 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -26,6 +29,25 @@ jobs:
     runs-on: ubuntu-latest
   checks:
     needs: [starter, controller_1, controller_2]
+"""
+
+
+# Each group reports its folder, its process and the tested content. It ends only after both groups started.
+GROUPS = """import os, sys, time
+from pathlib import Path
+shared, group = Path(os.environ["SHARED"]), sys.argv[1]
+report = shared / ("pending-" + group)
+report.write_text("\\n".join([os.getcwd(), str(os.getpid()), Path("app").read_text()]))
+report.rename(shared / group)
+limit = time.monotonic() + 10
+while not all((shared / name).exists() for name in "12"):
+    if time.monotonic() > limit:
+        sys.exit("the groups did not run at the same time")
+    time.sleep(0.01)
+if (shared / "wait").exists():
+    time.sleep(60)
+if (shared / ("fail-" + group)).exists():
+    sys.exit("broken example")
 """
 
 
@@ -217,6 +239,97 @@ class ProofTests(unittest.TestCase):
             proof = local.command_line()
         self.assertEqual(proof["tree"], self.tree(self.pin))
         self.assertFalse(self.home.exists())
+
+    def local_run(self):
+        """Merge a revision with runnable groups. Return its pin and the folder of the group reports."""
+        shared = self.root / "shared"
+        shared.mkdir()
+        (self.source / ".github/controller_groups.py").write_text(GROUPS)
+        commit(self.source)
+        environment = patch.dict(os.environ, SHARED=str(shared))
+        environment.start()
+        self.addCleanup(environment.stop)
+        return self.merge("groups"), shared
+
+    def reports(self, shared):
+        """Return the folder, process and content of each group, and clear the reports."""
+        found = {}
+        for name in "12":
+            folder, process, content = (shared / name).read_text().split("\n")
+            found[name] = Path(folder), int(process), content
+            (shared / name).unlink()
+        return found
+
+    def test_local_run_saves_proof(self):
+        # AC6: every group runs at the same time, and the proof then needs no network.
+        pin, shared = self.local_run()
+        argv = ["ctl", "prove", *map(str, (self.home, self.project, self.project)),
+                "--source", str(self.source), "--pin", pin, "--run"]
+        with self.network(urllib.error.URLError("offline")):
+            with patch.object(sys, "argv", argv):
+                proof = local.command_line()
+            self.assertEqual(proof["tree"], self.tree(pin))
+            self.assertEqual(proof["groups"], ["controller_1", "controller_2"])
+            self.assertEqual(self.reports(shared).keys(), {"1", "2"})
+            self.assertEqual(local.prove(self.home, self.source, pin), proof)
+        self.assertFalse(self.requests)
+        self.assertFalse(list(shared.iterdir()))
+
+    def test_prove_starts_no_group_by_itself(self):
+        # AC6: the user chooses the long run.
+        pin, shared = self.local_run()
+        with self.network(urllib.error.URLError("offline")), self.assertRaisesRegex(ValueError, "prove --run"):
+            local.prove(self.home, self.source, pin)
+        self.assertFalse(list(shared.iterdir()))
+
+    def test_failed_group_saves_no_proof(self):
+        # AC6: a failure or a stop proves nothing and leaves nothing behind.
+        pin, shared = self.local_run()
+        (shared / "fail-2").touch()
+        with self.assertRaisesRegex(ValueError, "controller_2") as refusal:
+            local.prove(self.home, self.source, pin, run=True)
+        self.assertNotIn("controller_1", str(refusal.exception))
+        self.assertIn("broken example", str(refusal.exception))
+        self.assertFalse(self.files())
+        for folder, _, _ in self.reports(shared).values():
+            self.assertFalse(folder.exists())
+
+        (shared / "fail-2").unlink()
+        (shared / "wait").touch()
+        command = [sys.executable, "-IS", str(ROOT / "scripts/anchor_local.py"), "prove", str(self.home),
+                   str(self.project), str(self.project), "--source", str(self.source), "--pin", pin, "--run"]
+        for number in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=number.name):
+                child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                limit = time.monotonic() + 10
+                while not all((shared / name).exists() for name in "12"):
+                    if child.poll() is not None or time.monotonic() > limit:
+                        child.kill()
+                        self.fail(child.communicate()[1])
+                    time.sleep(0.01)
+                child.send_signal(number)
+                child.communicate(timeout=10)
+                self.assertNotEqual(child.returncode, 0)
+                self.assertFalse(self.files())
+                for folder, process, _ in self.reports(shared).values():
+                    self.assertFalse(folder.exists())
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(process, 0)
+
+    def test_local_run_uses_the_approved_revision(self):
+        # AC6: later commits and open edits in the source are not part of the approved content.
+        pin, shared = self.local_run()
+        self.merge("later")
+        (self.source / "app").write_text("open edit")
+        (self.source / ".github/controller_groups.py").write_text("raise SystemExit('open edit')")
+        before = git(self.source, "status", "--porcelain"), git(self.source, "rev-parse", "HEAD")
+        proof = local.prove(self.home, self.source, pin, run=True)
+        self.assertEqual(proof["tree"], self.tree(pin))
+        for folder, _, content in self.reports(shared).values():
+            self.assertEqual(content, "groups")
+            self.assertNotEqual(folder, self.source)
+            self.assertFalse(folder.exists())
+        self.assertEqual((git(self.source, "status", "--porcelain"), git(self.source, "rev-parse", "HEAD")), before)
 
     def test_ci_runs_this_file(self):
         # AC6: a project without the starter's own workflow has no such job.

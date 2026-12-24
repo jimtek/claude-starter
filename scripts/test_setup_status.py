@@ -16,6 +16,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import anchor_local as local
+import test_anchor_local
 from test_pr_candidate import commit, git, init
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -338,6 +339,83 @@ class ProofTests(unittest.TestCase):
             self.skipTest("not the starter")
         job = workflow.read_text().split("\n  verification:\n")[1].split("\n  lint:\n")[0]
         self.assertIn("run: python3 scripts/test_setup_status.py\n", job)
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.project, self.team = self.root / "project", self.root / "team"
+        self.project.mkdir()
+        self.team.mkdir()
+        self.source, self.pin = test_anchor_local.LocalTests.distribution(self)
+        self.runtime = dict(docker="/bin/echo", socket=str(self.root / "socket"), image="sha256:" + "a" * 64)
+
+    def prove(self, home, pin):
+        tree = git(self.source, "rev-parse", pin + "^{tree}")
+        local.save_proof(home, dict(version=1, tree=tree, tested=pin, groups=["controller_1"], source="local"))
+
+    def install(self, action, home, team, pin):
+        import anchor_worker
+        argv = ["ctl", action, *map(str, (home, self.project, team)), "--source", str(self.source), "--pin", pin]
+        if action == "migrate":
+            argv += ["--mode", "local"]
+        profile = {} if action == "upgrade" else dict(runtimes=[self.runtime])
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(profile))), \
+                patch.object(anchor_worker, "select_runtime", return_value=self.runtime):
+            return local.command_line()
+
+    def files(self, home):
+        return {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
+
+    def layouts(self):
+        """Yield each installer action with a home. An upgrade starts from an older installation without a proof."""
+        for action, team in (("setup", self.project), ("adopt", self.team), ("migrate", self.project),
+                             ("migrate", self.team), ("upgrade", self.project), ("upgrade", self.team)):
+            home = self.root / f"{action}-{team.name}/projects/acme"
+            if action == "upgrade":
+                local.configure(home, self.project, team, self.source, self.pin, runtimes=[self.runtime],
+                                operation="setup" if team == self.project else "adopt")
+            yield action, team, home
+
+    def test_installer_requires_proof(self):
+        # AC6: every installer action stops before its first change.
+        old = self.pin
+        layouts = list(self.layouts())
+        (self.source / "app").write_text("next")
+        new = commit(self.source)
+        for action, team, home in layouts:
+            with self.subTest(action=action, layout=team.name):
+                before = self.files(home)
+                for case in ("no proof", "proof for other content"):
+                    if case != "no proof":
+                        self.prove(home, old)
+                    with self.assertRaisesRegex(ValueError, "prove"):
+                        self.install(action, home, team, new)
+                    self.assertEqual(self.files(home), before)
+                    self.assertEqual(home.exists(), action == "upgrade")
+
+    def test_installer_accepts_proof(self):
+        # AC6: the same four actions install the approved revision with its proof.
+        layouts = list(self.layouts())
+        (self.source / "app").write_text("next")
+        new = commit(self.source)
+        for action, team, home in layouts:
+            with self.subTest(action=action, layout=team.name):
+                self.prove(home, new)
+                self.assertEqual(self.install(action, home, team, new)["pin"], new)
+
+    def test_older_installation_continues(self):
+        # AC6: a controller from before this rule needs no proof to run.
+        for action, team, home in self.layouts():
+            if action == "upgrade":
+                with self.subTest(layout=team.name):
+                    result = subprocess.run(
+                        [sys.executable, "-IS", local.status(home, self.project, team)["controller"], "status",
+                         *map(str, (home, self.project, team))], capture_output=True, text=True)
+                    self.assertEqual(json.loads(result.stdout or "{}").get("pin"), self.pin, result.stderr)
+                    self.assertFalse(local.proof_path(home, "x").parent.exists())
 
 
 if __name__ == "__main__":

@@ -5860,6 +5860,55 @@ class WindowFileTests(BatchFixture):
         with self.assertRaisesRegex(ValueError, "settings.local.json"):
             unclear_rules(self.repo, self.team)
 
+    def test_rules_behind_an_outside_link_are_listed(self):
+        """Claude Code also protects the real folder behind a link. A worker's copy can lack that link."""
+        import os
+        from anchor_parallel import unclear_rules
+        outside = self.root / "vault"
+        (outside / "deep").mkdir(parents=True)
+        (outside / "keys.txt").write_text("")
+        for root, copy in self.pairs():
+            for place in (root, copy):
+                (place / "sub").mkdir()
+                # Git can track these links. The relative one leads to another place from the copy.
+                (place / "relative").symlink_to(os.path.relpath(outside, root))
+                (place / "full path").symlink_to(outside)
+                (place / "inner").symlink_to("sub")
+            for name, target in (("ignored", outside), ("sub/ignored", outside), ("one.txt", outside / "keys.txt"),
+                                 ("chain", "ignored"), ("missing", self.root / "later")):
+                (root / name).symlink_to(target)
+            if self.team != self.repo:
+                (root / "other").symlink_to(self.team if root == self.repo else self.repo)
+            ends = ["ignored/**", "ignored", "ignored/deep/**", "ignored/keys.txt", "ignored/*/b.txt", "relative/**",
+                    "full path/**", "sub/ignored/**", "sub/../ignored/**", "one.txt", "chain/**", "missing/**"]
+            if (root / "IGNORED").exists():
+                ends.append("IGNORED/**")
+
+            def forms(end):
+                """Give the rule for this path and what each settings file of the worker must have."""
+                moved = f"{copy}/{os.path.normpath(end)}"
+                yield f"Read(/{root}/{end})", f"Read(/{moved})"
+                yield f"Edit(~/{root.relative_to(self.root)}/{end})", f"Edit(/{moved})"
+                if root == self.repo:
+                    yield (f"Read(/{end})",) * 2
+
+            for end in ends:
+                for rule, saved in forms(end):
+                    with self.subTest(rule=rule):
+                        # The list changes nothing in the rules of the worker. Both files have the rule, the list once.
+                        self.assertEqual(self.saved_rule(rule), [saved, saved])
+                        self.assertEqual(unclear_rules(self.repo, self.team), [rule])
+                    for files in (dict(shared=dict(ask=[rule])), dict(shared=dict(deny=[rule])),
+                                  dict(local=dict(ask=[rule])), dict(local=dict(deny=[rule]))):
+                        with self.subTest(rule=rule, files=files):
+                            self.rules(**files)
+                            self.assertEqual(unclear_rules(self.repo, self.team), [rule])
+            for end in ("sub/**", "inner/**", "new/**", "*/ignored/**", *(["other/**"] if self.team != self.repo else [])):
+                for rule in (*(rule for rule, _ in forms(end)), f"Read({end})", "Read(ignored/**)", f"Read(/{outside}/**)"):
+                    with self.subTest(clear=rule):
+                        self.rules(shared=dict(ask=[rule]), local=dict(deny=[rule]))
+                        self.assertEqual(unclear_rules(self.repo, self.team), [])
+
     def test_unclear_settings_and_names(self):
         self.rules()
         before = self.files()

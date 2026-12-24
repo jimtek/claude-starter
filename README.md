@@ -18,6 +18,11 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
    [docs/permissions.md](docs/permissions.md). It also sets up a GitHub workflow
    that runs the project's checks on each pull request, unless you say no.
 
+   The final review runs your checks in Docker. Setup first names what is missing,
+   such as Docker, the GitHub login or the worker image, and how to repair it. It
+   ends with a table of what works. Print that table again at any time with
+   `python3 scripts/setup_status.py`.
+
 4. After merging the setup PR, describe your feature with `/anchor brief`.
    For [Golden Paths](docs/interviews.md#accelerated-path), select the
    Accelerated path for that feature. Choose one to three user journeys.

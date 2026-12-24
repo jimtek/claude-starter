@@ -1,11 +1,16 @@
 # Detailed help
 
 `/anchor help <action>` shows one section. Both names in a heading work the same.
+Only a command that you type can start `/anchor`. A `/goal` cannot start it.
 
 ## setup / kickoff
 Set up the project and its checks. Claude interviews you, fills in `SPEC.md`,
 `REVIEW.md` and CLAUDE.md, and proves that each check can fail. Run it again to
 check or repair a setup.
+
+Setup names missing parts before the first question. At the end, a table shows
+each part as green, red or not used, with the repair for each red part. Print
+the table at any time with `python3 scripts/setup_status.py`.
 
     /anchor setup [path]
 

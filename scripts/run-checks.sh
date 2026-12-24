@@ -71,6 +71,9 @@ if [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ] || [ -f "$ANCHOR_SCRIPTS/anchor_loc
 fi
 
 cd "$(dirname "$0")/.." || exit 2
+# Call tools by name, so the checks also work on GitHub and in the review container.
+# If the project has its own tool folder, put it first, such as:
+# PATH=$PWD/.venv/bin:$PATH; export PATH
 check test '{{TEST_COMMAND}}'
 check lint '{{LINT_COMMAND}}'
 check build '{{BUILD_COMMAND}}'

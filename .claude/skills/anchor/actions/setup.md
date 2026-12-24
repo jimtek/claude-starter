@@ -6,23 +6,26 @@ instead of this file if any of these is true:
 
 Follow “Local final reviews” in docs/workflow.md as part of this action.
 Preserve project checks and both Codex links. Include independent controls,
-worker image and policy in the approved scope. Before activation, run
-`scripts/run-checks.sh --controller` on a disposable copy of the exact approved
-distribution as described there. Stop before installation if it fails or
-cannot run. Verify the project checks separately. After the approved local change
-run the private controller's `setup` installation step and verify `status`
-before reporting success, including on a resumed action. Reuse existing
-registrations. Keep explicit authentication requirements. Stop on a missing
-existing registration or failed worker. Report mode, pin and retry command.
+worker image and policy in the approved scope. Install the controller in
+step 9, also on a resumed action. Reuse existing registrations. Keep explicit
+authentication requirements. Stop on a missing existing registration.
 
 Otherwise, set up a new project in this folder:
 
 If SPEC.md says `Status: approved`, don't assume the setup works: run
-`scripts/check-starter.sh` and `scripts/run-checks.sh`, tell me what's missing or
-failing, and ask what to change. If an earlier setup stopped partway, SPEC.md is
-still a draft: check which steps below are done and continue from the first that isn't.
+`scripts/check-starter.sh` and `python3 scripts/setup_status.py`. Show me the
+table, tell me what's missing or failing, and ask what to change. Set "Next:" to
+the value that the table prints, unless that is `unchanged`. If an earlier setup
+stopped partway, SPEC.md is still a draft: check which steps below are done and
+continue from the first that isn't.
 
 Before the interview:
+- Run `python3 scripts/setup_status.py --early`, with `--image` and the approved
+  image ID if there is one. Show me each red part and its repair. I repair it now,
+  or I continue and accept that it stays red. If it names another Docker context
+  that works, use that one with `--context`, but only after I approve it. Never
+  change my active context. If no worker image is approved, follow “Build a worker
+  image” in docs/workflow.md with this project's tools.
 - If on `main`, create the branch `chore/kickoff`.
 - Turn on the Git hook that blocks commits on `main`:
   `git config core.hooksPath .githooks`.
@@ -38,7 +41,7 @@ Read `docs/interviews.md` and follow it. The parts are:
 | 2 | Scope | scope, out of scope |
 | 3 | Goal and limits | current goal (a deadline as a date), constraints, stack, success criteria |
 | 4 | Checks | test, lint, build and entry-point smoke commands; where tests and test config live; whether GitHub runs the checks on each pull request (recommend yes) |
-| 5 | Protections and review | steps 2 to 9; no new interview topics |
+| 5 | Protections and review | steps 2 to 11; no new interview topics |
 
 - In parts 1 to 3, if I say "later" to anything but the stack, write
   "To be decided" and don't ask it again in this run.
@@ -54,7 +57,7 @@ Read `docs/interviews.md` and follow it. The parts are:
 2. Finish SPEC.md (one page) and every placeholder in CLAUDE.md. Remove the
    line in CLAUDE.md that asks for `/anchor setup`. Fill in REVIEW.md from SPEC.md:
    the worst failures for these users, and the code that will be high risk, such as
-   saved data, security, deletion and permissions. I check it in step 8.
+   saved data, security, deletion and permissions. I check it in step 10.
 3. Read `.claude/settings.json` and tell me in plain words which paths Claude
    can't read or change, which it can read but not change, and which it must
    ask about before changing. Suggest additions for this stack, such as
@@ -85,6 +88,10 @@ Read `docs/interviews.md` and follow it. The parts are:
    still needs its own evidence. Fill in `scripts/run-checks.sh`, delete
    inapplicable lines and run it. Keep at least one real project command.
    Fix the setup until it passes.
+   Each command must work on this computer, on GitHub and in the review
+   container, which has only the files from Git. Call tools by name, such as
+   `pytest`, never by a path such as `.venv/bin/pytest`. If the project has its own
+   tool folder, put it first on the `PATH` in `scripts/run-checks.sh`.
    Replace `{{SMOKE_COMMAND}}` with one quoted command on the existing line,
    for example `check smoke 'python3 scripts/smoke.py'` for a Python project.
    Exercise the real entry point as a user or consumer would. Check
@@ -125,15 +132,34 @@ Read `docs/interviews.md` and follow it. The parts are:
 7. Ask whether to replace README.md with a project README. The workflow stays in
    `docs/workflow.md`. If you replace README.md, keep the “Use the skills in OpenAI
    Codex” section, including the setup commands.
-8. Run `scripts/check-starter.sh`. Show me what changed and the output of both
-   scripts, and stop.
-9. After I approve, set `Status: approved` in SPEC.md, set "Next:" in CLAUDE.md
-   to `/anchor brief <first feature>`, run `scripts/check-starter.sh` again and commit
-   once it passes. Offer to push and open a PR. If there's a `checks.yml`, wait
-   for its run on the PR to finish; "no checks reported" isn't a pass. If it
-   fails, show me why and fix the setup. Once it passes, give me the link and tell
-   me the next step is to merge the PR on GitHub, then run
-   `/anchor brief <first feature>` on a new branch from `main`.
+8. If the project uses GitHub and has no repo of its own, create it. If `origin`
+   is the starter, ask me before you rename that remote to `starter` and disable
+   its push URL. Show me the owner, the name, the visibility (propose private) and
+   the commit of `main` to push. One approval covers the new repo and this first
+   push. Before you create it, and again after a lost reply, look for it with
+   `gh repo view <owner>/<name>`. Never create a second one. Use its HTTPS address
+   as `origin`, push `main` and fetch it. If I say no, create and push nothing.
+   The part stays red.
+9. Install the controller, as “Local final reviews” in docs/workflow.md says.
+   Get the proof for its own tests with `prove`. If there is none, show me the
+   expected time and let me choose: look for the proof again, run the tests here
+   with `prove --run`, or stop with a red part. Then run the `setup`
+   installation with the approved image and Docker context. If it refuses, show
+   me why. An active controller stays as it is. Report mode, pin and retry command.
+10. Run `scripts/check-starter.sh` and `python3 scripts/setup_status.py`, with
+    `--home` if the installation is not in the usual place. Show me what changed,
+    the output of the checker and the whole table, and stop. If a part is red, say
+    "Setup incomplete" and name each repair.
+11. After I approve, set `Status: approved` in SPEC.md and set "Next:" in CLAUDE.md
+    to the value that the table printed: `/anchor brief`, or `/anchor setup` if a
+    part is red. Add no feature name. The project checks on this computer must
+    pass. Other red parts don't stop the commit. Run `scripts/check-starter.sh`
+    again and commit once it passes. Offer to push and open a PR, and name each
+    red part in its text. If there's a `checks.yml`, wait for its run on the PR to
+    finish; "no checks reported" isn't a pass. If it fails, show me why and fix the
+    setup. Once it passes, give me the link and tell me the next step is to merge
+    the PR on GitHub, then run `/anchor brief <first feature>` on a new branch from
+    `main`. If a part is red, the next step is its repair and `/anchor setup`.
 
 At setup handoff, explain the project’s workflow approval settings, medium-risk
 evidence and high-risk stops. Name any host or team permissions that can still

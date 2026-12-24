@@ -11,7 +11,9 @@ own checks write and what an install I approved writes. Run Git there with
 --show-toplevel`.
 
 If SPEC.md says `Status: approved`, don't assume the setup works: run
-`scripts/check-starter.sh` and `scripts/run-checks.sh` and tell me what fails.
+`scripts/check-starter.sh` and `python3 scripts/setup_status.py`. Show me the
+table and tell me what fails. Set "Next:" to the value that it prints, unless
+that is `unchanged`.
 - Resolve the path I gave, "Code repo:" and each relative `additionalDirectories`
   entry to full paths. A relative path counts from the companion. The folder
   moved if they name different folders, or if a folder that one of them names is
@@ -28,9 +30,17 @@ If SPEC.md says `Status: approved`, don't assume the setup works: run
 - Otherwise, repair only what fails.
 
 If an earlier run stopped partway, SPEC.md is still a draft: check which steps
-below are done and continue from the first that isn't. Step 9 isn't done until I
+below are done and continue from the first that isn't. Step 10 isn't done until I
 approve: run it again and show me the result. If a new session doesn't have my
 answers to parts 3 and 4, ask for them again before step 5.
+
+Before step 1:
+- Run `python3 scripts/setup_status.py --early`, with `--image` and the approved
+  image ID if there is one. Show me each red part and its repair. I repair it now,
+  or I continue and accept that it stays red. If it names another Docker context
+  that works, use that one with `--context`, but only after I approve it. Never
+  change my active context. If no worker image is approved, follow “Build a worker
+  image” in docs/workflow.md with this project's tools.
 
 1. Check that the path is a Git repo and isn't the companion.
    - Look at every remote in `git remote -v`. If `starter` exists, don't rename
@@ -99,14 +109,9 @@ answers to parts 3 and 4, ask for them again before step 5.
      host, including its creation command with and without arguments.
 Follow “Local final reviews” in docs/workflow.md as part of this action.
 Preserve project checks and both Codex links. Include independent controls,
-worker image and policy in the approved scope. Before activation, run
-`scripts/run-checks.sh --controller` on a disposable copy of the exact approved
-distribution as described there. Stop before installation if it fails or
-cannot run. Verify the project checks separately. After the approved local change
-run the private controller's `adopt` installation step and verify `status`
-before reporting success, including on a resumed action. Reuse existing
-registrations. Keep explicit authentication requirements. Stop on a missing
-existing registration or failed worker. Report mode, pin and retry command.
+worker image and policy in the approved scope. Install the controller in
+step 9, also on a resumed action. Reuse existing registrations. Keep explicit
+authentication requirements. Stop on a missing existing registration.
 
 8. In `scripts/run-checks.sh`, change only the `cd` line and the applicable check commands.
    In the `cd` line, replace only the `/..` after the closing parenthesis with
@@ -135,15 +140,25 @@ existing registration or failed worker. Report mode, pin and retry command.
    that uses the tool's own options. Write what any narrower command leaves out
    under "Known failures" in `docs/adopted-repo.md`, or "None". Don't add
    deliberate mistakes to the team's repo, as the setup of a new project does.
-9. Delete `.github/workflows/starter-checks.yml`. Run `scripts/check-starter.sh`.
-   Show me what changed in the companion, the output of both scripts,
-   `git -C <path> status --short`, and the Git name and email of each repo. Then
-   stop with this request: "Setup isn't finished. Reply "approved" and I'll mark
-   it approved and commit it."
-10. After I approve, set `Status: approved` in SPEC.md and set "Next:" in
-    CLAUDE.md to `/anchor brief <first feature>`. Run `scripts/check-starter.sh`
-    again and commit in the companion once it passes. Don't push. Tell me the next
-    step is `/anchor brief <first feature>`.
+9. Install the controller, as “Local final reviews” in docs/workflow.md says.
+   Get the proof for its own tests with `prove`. If there is none, show me the
+   expected time and let me choose: look for the proof again, run the tests here
+   with `prove --run`, or stop with a red part. Then run the `adopt`
+   installation with the approved image and Docker context. If it refuses, show
+   me why. An active controller stays as it is. Report mode, pin and retry command.
+10. Delete `.github/workflows/starter-checks.yml`. Run `scripts/check-starter.sh`
+    and `python3 scripts/setup_status.py`. Show me what changed in the companion,
+    the output of the checker, the whole table, `git -C <path> status --short`, and
+    the Git name and email of each repo. If a part is red, say "Setup incomplete"
+    and name each repair. Then stop with this request: "Setup isn't finished. Reply
+    "approved" and I'll mark it approved and commit it."
+11. After I approve, set `Status: approved` in SPEC.md and set "Next:" in
+    CLAUDE.md to the value that the table printed: `/anchor brief`, or
+    `/anchor setup` if a part is red. Add no feature name. The project checks on
+    this computer must pass. Other red parts don't stop the commit. Run
+    `scripts/check-starter.sh` again and commit in the companion once it passes.
+    Don't push. Tell me the next step: `/anchor brief <first feature>`, or the
+    repair and `/anchor setup`.
 
 ## The interview
 

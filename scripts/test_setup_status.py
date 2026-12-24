@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -814,6 +815,39 @@ class TableTests(Fixture, unittest.TestCase):
                 (self.state / "fail").unlink()
                 (self.state / "broken").unlink()
                 self.assertEqual(self.state_of(self.project, team), before)
+
+
+class InstructionTests(unittest.TestCase):
+    def read(self, name):
+        return ROOT.joinpath(".claude/skills/anchor", name).read_text()
+
+    def test_help_names_goal_limit(self):
+        # AC7: the limit is in the text before the sections, so each reader sees it.
+        introduction = self.read("help.md").split("\n## ")[0]
+        self.assertIn("Only a command that you type can start `/anchor`. A `/goal` cannot start it.", introduction)
+
+    def test_setup_actions_name_the_commands(self):
+        # AC1, AC5: the early check comes first, then the numbered installation, then the table.
+        for name, change, action in (("setup.md", "\n1. Interview me", "setup"),
+                                     ("adopt.md", "\n1. Check that the path", "adopt"),
+                                     ("upgrade.md", "\n2. Identify the upstream", "upgrade")):
+            with self.subTest(name):
+                text = self.read("actions/" + name)
+                self.assertNotIn("--controller", text)
+                early = text.index("scripts/setup_status.py --early")
+                self.assertLess(early, text.index(change))
+                install = re.search(r"(?m)^[0-9]+[.] Install the controller", text)
+                self.assertTrue(install)
+                step = text[install.start():]
+                self.assertLess(step.index("`prove`"), step.index(f"`{action}`"))
+                self.assertLess(step.index(f"`{action}`"), step.index("python3 scripts/setup_status.py"))
+                self.assertIn("Setup incomplete", step)
+                self.assertNotIn("/anchor brief <first feature>` again", step)
+        for name in ("setup.md", "adopt.md"):
+            self.assertNotRegex(self.read("actions/" + name), r'"Next:" in\s+CLAUDE.md\s+to `/anchor brief <')
+        guide = ROOT.joinpath("docs/workflow.md").read_text()
+        for heading in ("### Setup status", "### Build a worker image"):
+            self.assertIn("\n" + heading + "\n", guide)
 
 
 if __name__ == "__main__":

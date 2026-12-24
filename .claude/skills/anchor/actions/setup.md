@@ -163,18 +163,18 @@ Read `docs/interviews.md` and follow it. The parts are:
     changed, the output of the checker and the whole table, and stop. If a part is
     red, say "Setup incomplete" and name each repair.
 11. After I approve, set `Status: approved` in SPEC.md and set "Next:" in
-    CLAUDE.md to the value that the table printed: `/anchor brief`, or `/anchor
-    setup` if a part is red. Add no feature name. The project checks on this
-    computer must pass, and the repo must exist. Other red parts don't stop the
-    commit. Commit on this branch, then run `scripts/check-starter.sh`. It reads
-    the approval from the commit, so it cannot pass before. If it fails, follow
-    “Repair after the approval” before any push. Offer to push and open a PR, and
-    name each red part in its text. If there's a `checks.yml`, wait for its run on
-    the PR to finish; "no checks reported" isn't a pass. If it fails, show me why
-    and follow “Repair after the approval”. Once it passes, give me the link and
-    tell me the next step is to merge the PR on GitHub, then run `/anchor brief
-    <first feature>` on a new branch from `main`. If a part is red, the next step
-    is its repair and `/anchor setup`.
+    CLAUDE.md to the value that the table printed: `/anchor brief`, or
+    `/anchor setup` if a part is red. Add no feature name. The project checks on
+    this computer must pass, and the repo must exist. Other red parts don't stop
+    the commit. Commit on this branch, then run `scripts/check-starter.sh`. It
+    reads the approval from the commit, so it cannot pass before. If it fails,
+    follow “Repair after the approval” before any push. Offer to push and open a
+    PR, and name each red part in its text. If there's a `checks.yml`, wait for
+    its run on the PR to finish; "no checks reported" isn't a pass. If it fails,
+    show me why and follow “Repair after the approval”. Once it passes, give me
+    the link and tell me the next step is to merge the PR on GitHub, then run
+    `/anchor brief <first feature>` on a new branch from `main`. If a part is red,
+    the next step is its repair and `/anchor setup`.
 
 At setup handoff, explain the project’s workflow approval settings, medium-risk
 evidence and high-risk stops. Name any host or team permissions that can still

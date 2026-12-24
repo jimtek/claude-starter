@@ -57,6 +57,11 @@ if (shared / ("fail-" + group)).exists():
 """
 
 
+def movable(pin):
+    """Return other names of a revision on main. Most of them can name other content a moment later."""
+    return "main", "refs/heads/main", "HEAD", "v1", pin[:10], pin.upper(), pin + "~0"
+
+
 def passed(name, **changes):
     return dict(dict(name=name, status="completed", conclusion="success", app=dict(slug="github-actions")), **changes)
 
@@ -360,6 +365,25 @@ class ProofTests(unittest.TestCase):
             self.assertFalse(folder.exists())
         self.assertEqual((git(self.source, "status", "--porcelain"), git(self.source, "rev-parse", "HEAD")), before)
 
+    def test_proof_needs_the_full_hash(self):
+        # AC6: a branch that moves during the lookup would give its old content the result of the new content.
+        pin, shared = self.local_run()
+        git(self.source, "tag", "v1", pin)
+        with self.network(self.complete()):
+            for known in (False, True):
+                if known:
+                    local.prove(self.home, self.source, pin)
+                before = self.files()
+                self.requests.clear()
+                for name in movable(pin):
+                    for run in (False, True):
+                        with self.subTest(name=name, run=run, known=known):
+                            with self.assertRaisesRegex(ValueError, "full hash"):
+                                local.prove(self.home, self.source, name, run=run)
+                            self.assertEqual(self.files(), before)
+                self.assertFalse(self.requests)
+        self.assertFalse(list(shared.iterdir()))
+
     def test_ci_runs_this_file(self):
         # AC6: a project without the starter's own workflow has no such job.
         workflow = ROOT / ".github/workflows/starter-checks.yml"
@@ -433,6 +457,23 @@ class InstallerTests(unittest.TestCase):
             with self.subTest(action=action, layout=team.name):
                 self.prove(home, new)
                 self.assertEqual(self.install(action, home, team, new)["pin"], new)
+
+    def test_proof_needs_the_full_hash(self):
+        # AC6: the installer stops before its first change, also with a proof for that content.
+        layouts = list(self.layouts())
+        git(self.source, "checkout", "-qB", "main")
+        (self.source / "app").write_text("next")
+        new = commit(self.source)
+        git(self.source, "tag", "v1", new)
+        for action, team, home in layouts:
+            self.prove(home, new)
+            before = self.files(home)
+            for name in movable(new):
+                with self.subTest(action=action, layout=team.name, name=name):
+                    with self.assertRaisesRegex(ValueError, "full hash"):
+                        self.install(action, home, team, name)
+                    self.assertEqual(self.files(home), before)
+                    self.assertEqual(home.exists(), action == "upgrade")
 
     def test_older_installation_continues(self):
         # AC6: a controller from before this rule needs no proof to run.

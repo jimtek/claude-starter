@@ -1,5 +1,5 @@
 """Private controller installed from the independently approved distribution."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import hashlib
 import json
@@ -1541,7 +1541,9 @@ def saved_proof(home, tree):
 
 def save_proof(home, proof):
     path = proof_path(home, proof["tree"])
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # A mode applies to the last folder only, so create each missing folder on its own.
+    for folder in reversed([path.parent, *path.parent.parents]):
+        folder.mkdir(mode=0o700, exist_ok=True)
     prior = path.read_bytes() if path.is_file() and not path.is_symlink() else None
     atomic_save(path, json.dumps(proof).encode(), prior)
     if saved_proof(home, proof["tree"]) != proof:
@@ -1559,6 +1561,7 @@ def controller_groups(source, pin):
 
 def github_groups(source, pin, url=None):
     """Return the tested commit and its groups, or raise when GitHub does not prove this content."""
+    import http.client
     import urllib.request
 
     def read(*args):
@@ -1575,8 +1578,11 @@ def github_groups(source, pin, url=None):
     if not url or not same:
         raise ValueError("no tested pull request has this content")
     request = f"https://api.github.com/repos/{url[1]}/commits/{tested}/check-runs?per_page=100"
-    with urllib.request.urlopen(request, timeout=30) as response:
-        answer = json.load(response)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            answer = json.load(response)
+    except http.client.HTTPException as error:
+        raise ValueError("GitHub sent an incomplete answer") from error
     runs = [run for run in answer["check_runs"] if run["name"] in groups]
     if (answer["total_count"] != len(answer["check_runs"]) or {run["name"] for run in runs} != set(groups)
             or any(run["conclusion"] != "success" or run["app"]["slug"] != "github-actions" for run in runs)):
@@ -1607,7 +1613,9 @@ def local_groups(source, pin):
         finally:
             for _, _, run in runs:
                 if run.poll() is None:
-                    os.killpg(run.pid, signal.SIGKILL)
+                    # A group that ends at this moment must not protect the others from the stop.
+                    with suppress(OSError):
+                        os.killpg(run.pid, signal.SIGKILL)
                     run.wait()
         if failed:
             raise ValueError("\n".join(f"{group} failed:\n{log.read_text(errors='replace')[-2000:]}"
@@ -1845,7 +1853,7 @@ def command_line():
         if not opts.source or not opts.pin:
             raise ValueError("require an independent checkout and approved revision")
         # A stop must also end the test groups and remove their copy. A background job inherits an ignored SIGINT.
-        for number in (signal.SIGINT, signal.SIGTERM):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, lambda *_: sys.exit("Anchor stopped: the test run was stopped"))
         return prove(opts.home, opts.source, opts.pin, run=opts.run)
     info = status(*args)

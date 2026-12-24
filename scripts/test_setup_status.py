@@ -188,6 +188,16 @@ class ProofTests(unittest.TestCase):
             local.prove(self.home, self.source, self.pin)
         self.assertFalse(self.files())
 
+    def test_source_address_forms(self):
+        # AC6: a source that was cloned in another way has the same proof.
+        for number, address in enumerate(("git@github.com:acme/starter.git", "ssh://git@github.com/acme/starter",
+                                          "https://user:SECRET@github.com/acme/starter.git")):
+            git(self.source, "remote", "set-url", "origin", address)
+            with self.subTest(address), self.network(self.complete()):
+                home = self.root / f"private-{number}/projects/acme"
+                self.assertEqual(local.prove(home, self.source, self.pin)["tree"], self.tree(self.pin))
+                self.assertTrue(self.requests.pop().startswith("https://api.github.com/repos/acme/starter/"))
+
     def test_revision_without_groups_has_no_proof(self):
         # AC6: an empty list of required groups cannot pass.
         git(self.source, "checkout", "-qb", "topic-empty")
@@ -591,6 +601,25 @@ class StatusTests(Fixture, unittest.TestCase):
             code, parts, _ = self.early()
         self.assertEqual((code, parts["Docker"][0], parts["GitHub login"][0]), (1, "red", "green"))
 
+    def test_unreadable_answer(self):
+        # AC4: an answer that is not text cannot verify a part.
+        self.assertIsNone(setup_status.ask("printf", "\\377"))
+
+    def test_github_address_forms(self):
+        # AC4: every form of a GitHub address needs the login. No other host does.
+        github = ("https://github.com/a/b.git", "https://github.com/a/b", "https://github.com/a/b/",
+                  "https://user@github.com/a/b.git", "https://user:SECRET@github.com/a/b.git",
+                  "https://GitHub.com/A/B.git", "https://www.github.com/a/b", "git@github.com:a/b.git",
+                  "github.com:a/b.git", "ssh://git@github.com/a/b.git", "ssh://git@github.com:22/a/b.git",
+                  "ssh://git@ssh.github.com:443/a/b.git", "git://github.com/a/b.git")
+        others = ("https://gitlab.com/a/b.git", "https://notgithub.com/a/b.git",
+                  "https://github.com.example.org/a/b.git", "https://github.example.org/a/b.git", "https://gitlab.com/github.com/b.git",
+                  "git@gitlab.com:github.com/b.git", "/srv/git/b.git")
+        for expected, addresses in (("green", github), ("not used", others)):
+            for address in addresses:
+                with self.subTest(address):
+                    self.assertEqual(setup_status.check_login(address)[0], expected)
+
     def test_early_check_changes_nothing(self):
         # AC1: the check reads the project and the tools only.
         def state():
@@ -754,6 +783,8 @@ class TableTests(Fixture, unittest.TestCase):
             "controller": (lambda: written(home / "current", "{}"), {controller, proof}, "controller"),
             "moved tool": (lambda: written(home / "github.json", json.dumps(dict(tools, gh="/missing/gh"))),
                            {controller}, "/missing/gh"),
+            "moved docker": (lambda: written(home / "runtimes.json", json.dumps(
+                [dict(self.runtime(), docker="/missing/docker")])), {controller}, "/missing/docker"),
         }
         for name, (damage, expected, repair) in cases.items():
             with self.subTest(name):
@@ -776,6 +807,46 @@ class TableTests(Fixture, unittest.TestCase):
         (self.state / "engine-default").rename(self.state / "engine-other")
         red, _, _ = self.table("--image", IMAGE, "--context", "other")
         self.assertEqual(red, set(PARTS[6:]))
+
+    def test_repo_line_names_the_repair(self):
+        # AC4: the repair fits the layout. An address can hold a token, so the table never shows it.
+        self.layout(False)
+        repo, address = PARTS[2], "https://user:SECRET@github.com/acme/app.git"
+        git(self.project, "remote", "set-url", "origin", address)
+        git(self.project, "config", "--add", f"url.{self.remote}.insteadOf", address)
+        self.assertEqual(self.table()[0], set())
+        self.remote.rename(self.root / "moved")
+        _, parts, text = self.show()
+        self.assertEqual(parts[repo][0], "red")
+        self.assertNotIn("SECRET", text)
+        (self.root / "moved").rename(self.remote)
+
+        starter = "https://gitlab.com/acme/starter.git"
+        (self.project / ".anchor").mkdir()
+        (self.project / ".anchor/starter.json").write_text(json.dumps(dict(source=starter)))
+        self.assertEqual(setup_status.check_repo(self.project, "https://gitlab.com/acme/app.git")[0], "green")
+        self.assertIn("starter itself", setup_status.check_repo(self.project, starter)[1])
+
+        _, team = self.layout(True)
+        git(team, "remote", "remove", "origin")
+        status, text = self.show()[1][repo]
+        self.assertEqual(status, "red")
+        self.assertIn("team", text)
+        self.assertNotIn("/anchor setup", text)
+        team.rename(self.root / "moved-team")
+        status, text = self.show()[1][repo]
+        self.assertEqual(status, "red")
+        self.assertIn(str(team), text)
+        self.assertIn("/anchor setup", text)
+
+    def test_table_shows_what_the_controller_uses(self):
+        # AC4: after the installation, an option cannot turn a part green. An early check can try other values.
+        self.layout(False)
+        (self.state / "engine-default").rename(self.state / "engine-other")
+        red, _, _ = self.table("--context", "other", "--image", IMAGE)
+        self.assertEqual(red, {PARTS[1], PARTS[4], PARTS[5]})
+        code, parts, _ = self.show("--early", "--context", "other")
+        self.assertEqual((code, set(self.colors(parts).values())), (0, {"green"}))
 
     def test_proof_on_github_counts(self):
         # AC4, AC6: an older installation has no saved proof. The table looks and saves nothing.

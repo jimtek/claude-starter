@@ -1629,9 +1629,16 @@ def local_groups(source, pin):
     return groups
 
 
+def approved_tree(source, pin):
+    """Return the content of the approved revision. A branch can move between two reads, a full hash cannot."""
+    if not re.fullmatch(HASH, pin):
+        raise ValueError("expected the full hash of the approved commit")
+    return distribution_git(source, "rev-parse", "--verify", pin + "^{tree}").decode().strip()
+
+
 def prove(home, source, pin, *, run=False):
     """Find a pass of every controller group for the content of the approved revision."""
-    tree = distribution_git(source, "rev-parse", "--verify", pin + "^{tree}").decode().strip()
+    tree = approved_tree(source, pin)
     proof = saved_proof(home, tree)
     if proof:
         return proof
@@ -1648,7 +1655,7 @@ def prove(home, source, pin, *, run=False):
 
 def require_proof(home, source, pin):
     """Stop an installation when no saved proof covers the content of the approved revision."""
-    tree = distribution_git(source, "rev-parse", "--verify", pin + "^{tree}").decode().strip()
+    tree = approved_tree(source, pin)
     if not saved_proof(home, tree):
         raise ValueError(f"no proof that the controller tests passed for {pin}. Use prove, then retry")
 

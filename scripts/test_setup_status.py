@@ -613,8 +613,8 @@ class StatusTests(Fixture, unittest.TestCase):
                   "github.com:a/b.git", "ssh://git@github.com/a/b.git", "ssh://git@github.com:22/a/b.git",
                   "ssh://git@ssh.github.com:443/a/b.git", "git://github.com/a/b.git")
         others = ("https://gitlab.com/a/b.git", "https://notgithub.com/a/b.git",
-                  "https://github.com.example.org/a/b.git", "https://github.example.org/a/b.git", "https://gitlab.com/github.com/b.git",
-                  "git@gitlab.com:github.com/b.git", "/srv/git/b.git")
+                  "https://github.com.example.org/a/b.git", "https://github.example.org/a/b.git",
+                  "https://gitlab.com/github.com/b.git", "git@gitlab.com:github.com/b.git", "/srv/git/b.git")
         for expected, addresses in (("green", github), ("not used", others)):
             for address in addresses:
                 with self.subTest(address):
@@ -934,7 +934,16 @@ class InstructionTests(unittest.TestCase):
                 self.assertIn("Setup incomplete", step)
                 self.assertNotIn("/anchor brief <first feature>` again", step)
         for name in ("setup.md", "adopt.md"):
+            # Without an installation, the table knows the approved image and context only from its options.
+            table = self.read("actions/" + name).split("\n10. ")[1].split("\n11. ")[0]
+            self.assertIn("`--image`", table)
+            self.assertIn("`--context`", table)
             self.assertNotRegex(self.read("actions/" + name), r'"Next:" in\s+CLAUDE.md\s+to `/anchor brief <')
+        # The checker reads the approval of a project from a commit. Without a repo it refuses the approval.
+        setup = " ".join(self.read("actions/setup.md").split())
+        self.assertNotIn("commit once it passes", setup)
+        self.assertRegex(setup, "Commit on this branch, then run `scripts/check-starter.sh`")
+        self.assertRegex(setup, "If I say no, .*cannot be approved until the repo exists")
         guide = ROOT.joinpath("docs/workflow.md").read_text()
         for heading in ("### Setup status", "### Build a worker image"):
             self.assertIn("\n" + heading + "\n", guide)

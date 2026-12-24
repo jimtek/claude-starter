@@ -40,7 +40,8 @@ Before step 1:
   or I continue and accept that it stays red. If it names another Docker context
   that works, use that one with `--context`, but only after I approve it. Never
   change my active context. If no worker image is approved, follow “Build a worker
-  image” in docs/workflow.md with this project's tools.
+  image” in docs/workflow.md with this project's tools. If the team's repo is on
+  another Git host, the GitHub login is not needed.
 
 1. Check that the path is a Git repo and isn't the companion.
    - Look at every remote in `git remote -v`. If `starter` exists, don't rename
@@ -147,9 +148,11 @@ authentication requirements. Stop on a missing existing registration.
    installation with the approved image and Docker context. If it refuses, show
    me why. An active controller stays as it is. Report mode, pin and retry command.
 10. Delete `.github/workflows/starter-checks.yml`. Run `scripts/check-starter.sh`
-    and `python3 scripts/setup_status.py`. Show me what changed in the companion,
-    the output of the checker, the whole table, `git -C <path> status --short`, and
-    the Git name and email of each repo. If a part is red, say "Setup incomplete"
+    and `python3 scripts/setup_status.py`, with `--home` if the installation is not
+    in the usual place. If the controller is not installed, add the approved values
+    with `--image` and `--context`. Show me what changed in the companion, the
+    output of the checker, the whole table, `git -C <path> status --short`, and the
+    Git name and email of each repo. If a part is red, say "Setup incomplete"
     and name each repair. Then stop with this request: "Setup isn't finished. Reply
     "approved" and I'll mark it approved and commit it."
 11. After I approve, set `Status: approved` in SPEC.md and set "Next:" in

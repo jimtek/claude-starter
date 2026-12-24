@@ -138,8 +138,10 @@ Read `docs/interviews.md` and follow it. The parts are:
    the commit of `main` to push. One approval covers the new repo and this first
    push. Before you create it, and again after a lost reply, look for it with
    `gh repo view <owner>/<name>`. Never create a second one. Use its HTTPS address
-   as `origin`, push `main` and fetch it. If I say no, create and push nothing.
-   The part stays red.
+   as `origin`, push `main` and fetch it. If I say no, create and push nothing. The
+   part stays red, and the setup cannot be approved until the repo exists: the
+   checks compare it with the repo's `main`. On another Git host, ask me to create
+   the repo and to give you its address.
 9. Install the controller, as “Local final reviews” in docs/workflow.md says.
    Get the proof for its own tests with `prove`. If there is none, show me the
    expected time and let me choose: look for the proof again, run the tests here
@@ -147,19 +149,22 @@ Read `docs/interviews.md` and follow it. The parts are:
    installation with the approved image and Docker context. If it refuses, show
    me why. An active controller stays as it is. Report mode, pin and retry command.
 10. Run `scripts/check-starter.sh` and `python3 scripts/setup_status.py`, with
-    `--home` if the installation is not in the usual place. Show me what changed,
-    the output of the checker and the whole table, and stop. If a part is red, say
-    "Setup incomplete" and name each repair.
+    `--home` if the installation is not in the usual place. If the controller is not
+    installed, add the approved values with `--image` and `--context`. Show me what
+    changed, the output of the checker and the whole table, and stop. If a part is
+    red, say "Setup incomplete" and name each repair.
 11. After I approve, set `Status: approved` in SPEC.md and set "Next:" in CLAUDE.md
     to the value that the table printed: `/anchor brief`, or `/anchor setup` if a
-    part is red. Add no feature name. The project checks on this computer must
-    pass. Other red parts don't stop the commit. Run `scripts/check-starter.sh`
-    again and commit once it passes. Offer to push and open a PR, and name each
-    red part in its text. If there's a `checks.yml`, wait for its run on the PR to
-    finish; "no checks reported" isn't a pass. If it fails, show me why and fix the
-    setup. Once it passes, give me the link and tell me the next step is to merge
-    the PR on GitHub, then run `/anchor brief <first feature>` on a new branch from
-    `main`. If a part is red, the next step is its repair and `/anchor setup`.
+    part is red. Add no feature name. The project checks on this computer must pass,
+    and the repo must exist. Other red parts don't stop the commit. Commit on this
+    branch, then run `scripts/check-starter.sh`. It reads the approval from the
+    commit, so it cannot pass before. If it fails, correct the setup and commit
+    again before any push. Offer to push and open a PR, and name each red part in
+    its text. If there's a `checks.yml`, wait for its run on the PR to finish; "no
+    checks reported" isn't a pass. If it fails, show me why and fix the setup. Once
+    it passes, give me the link and tell me the next step is to merge the PR on
+    GitHub, then run `/anchor brief <first feature>` on a new branch from `main`. If
+    a part is red, the next step is its repair and `/anchor setup`.
 
 At setup handoff, explain the project’s workflow approval settings, medium-risk
 evidence and high-risk stops. Name any host or team permissions that can still

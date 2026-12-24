@@ -439,10 +439,13 @@ with `--upgrade`.
   login on another Git host, and for Docker, the image and the container in
   authenticated mode.
 - A red part gives "Setup incomplete" and names its repair. You can still work on
-  a feature. The final review and the PR stop without the controller.
+  a feature. The final review and the PR stop without the controller. A new project
+  needs its repo before you can approve its setup, because the checks compare the
+  work with the default branch of `origin`.
 - The last line is the value for "Next:" in CLAUDE.md. `unchanged` keeps the line.
 - Before the installation, give the approved image with `--image` and an approved
-  Docker context with `--context`. `--early` checks only the prerequisites.
+  Docker context with `--context`. After it, the table shows what the controller
+  uses. `--early` checks only the prerequisites.
 - A controller from before this rule has no proof and continues to work. If the
   table finds none on GitHub either, use `prove --run` from “Local final reviews”.
 

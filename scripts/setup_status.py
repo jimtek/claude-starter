@@ -4,6 +4,7 @@
     python3 scripts/setup_status.py --early    Docker, the GitHub login and the worker image
 """
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import anchor_local as local
+import anchor_worker
+from pr_candidate import snapshot_roots
 
 PROJECT = Path(__file__).resolve().parents[1]
 LIMIT = 15  # Seconds for a tool to answer.
@@ -102,12 +106,60 @@ def check_login(origin):
 
 def clean_copy(repo, target):
     """Copy the history and the files that a commit of everything would hold. Ignored files stay out."""
-    raise NotImplementedError("copy the project")
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+
+    def git(where, *args):
+        return subprocess.run(["git", "-C", where, *args], env=env, check=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE).stdout
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "clone", "-q", "--no-checkout", "--no-local", "--", repo, target)
+    git(target, "checkout", "-q", "--detach", git(repo, "rev-parse", "HEAD").decode().strip())
+    # The checks compare with the default branch, so keep the project's own view of the remote.
+    git(target, "remote", "remove", "origin")
+    git(target, "fetch", "-q", "--no-tags", repo, "+refs/remotes/origin/*:refs/remotes/origin/*")
+    default = ask("git", "symbolic-ref", "-q", "refs/remotes/origin/HEAD", cwd=repo)
+    if default:
+        git(target, "symbolic-ref", "refs/remotes/origin/HEAD", default)
+    hooks = ask("git", "config", "--local", "core.hooksPath", cwd=repo)
+    if hooks:
+        git(target, "config", "core.hooksPath", hooks)
+    for entry in target.iterdir():
+        if entry.name != ".git":
+            shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+    for name in git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split(b"\0"):
+        path = repo / os.fsdecode(name)
+        if name and (path.is_symlink() or path.is_file()):
+            copy = target / os.fsdecode(name)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, copy, follow_symlinks=False)
+
+
+def log_file(name):
+    return Path(tempfile.mkdtemp(prefix="anchor-setup-")) / (name + ".log")
 
 
 def check_container(team, runtime):
     """Run the project checks in the review container, with only the files that Git has or would get."""
-    raise NotImplementedError("run the checks in the container")
+    log = log_file("container")
+    try:
+        with tempfile.TemporaryDirectory() as folder, log.open("w") as stream, contextlib.redirect_stderr(stream):
+            folder = Path(folder).resolve()
+            copies = snapshot_roots((PROJECT, team), folder / "copy")
+            for repo, target in dict(zip((PROJECT, team), copies)).items():
+                clean_copy(repo, target)
+            (folder / "client").mkdir()
+            tree = folder / "copy/tree"
+            anchor_worker.run_container(dict(runtime, client=str(folder / "client")), tree,
+                                        str(copies[0].relative_to(tree)),
+                                        [*runtime.get("setup", []), ["./scripts/run-checks.sh"]])
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        with log.open("a") as stream:
+            print(type(error).__name__, getattr(error, "returncode", error), file=stream)
+        return "red", (f"The checks do not pass in the container. Read {log}. The container has no network and no "
+                       "ignored files, such as .venv. Call tools by name and put them in the worker image.")
+    shutil.rmtree(log.parent)
+    return "green", "The checks pass on a clean copy in the container."
 
 
 def main(argv=None):

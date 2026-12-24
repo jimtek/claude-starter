@@ -381,9 +381,6 @@ that these steps name, the main agent is the window that integrates.
    task, show its test and ask the user here. End the answer with the saved mark,
    or with a new mark if the record has none. After the reply start again with
    step 1. For a new mark read the reply with typed_replies.
-   Otherwise write a message to the user with one line for each task: the task and
-   the accepted reply, word for word. The output of a command is not enough, because
-   the user does not see it. Do not call combine before this message.
 5. For each task run its failing test again in a temporary copy of the test
    commit, and the required checks at its last commit. Compare the failure with
    the saved Red fields. Build `ANCHOR_REQUIRED_CHECKS` only from these runs, with

@@ -1120,7 +1120,8 @@ run_case "upgrade commit with every distributed script" pass \
      scripts/test_parallel.py scripts/test_pr_candidate.py scripts/test_risk.py scripts/test_merge_check.py \
      scripts/test_setup_status.py && verified && git reset -q --hard HEAD~1 &&
    upgrade scripts/setup_status_local.py &&
-   refused "commit coverage: $(short) is uncovered: scripts/setup_status_local.py"'
+   refused "commit coverage: $(short) is uncovered: scripts/setup_status_local.py" &&
+   git reset -q --hard HEAD~1 && verified'
 run_case "default branch advanced" pass \
   'project && advanced_main && verified && change src/app.txt &&
    refused "commit coverage: $(short) is uncovered: src/app.txt" &&

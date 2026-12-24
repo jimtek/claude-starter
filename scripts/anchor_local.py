@@ -1517,6 +1517,16 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         return found
 
 
+def saved_proof(home, tree):
+    """Return the saved proof for exactly this content, or None."""
+    raise NotImplementedError("read the saved proof")
+
+
+def prove(home, source, pin):
+    """Find a pass of every controller group for the content of the approved revision."""
+    raise NotImplementedError("find the proof on GitHub")
+
+
 def configure(home, project, team, source, pin, *, operation, runtimes, mode=None, github=None):
     """Run only from the approved distribution. The application supplies its runtime profile."""
     args = home, project, team

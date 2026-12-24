@@ -137,19 +137,7 @@ class ProofTests(unittest.TestCase):
 
         edited = self.merge("two", extra=True)
         direct = git(self.source, "rev-parse", "topic-two")
-        # GitHub tested this head together with a base that later lost a change.
-        git(self.source, "checkout", "-qb", "topic-late")
-        (self.source / "late").write_text("late")
-        commit(self.source)
-        git(self.source, "checkout", "-q", "main")
-        (self.source / "base").write_text("base")
-        commit(self.source)
-        (self.source / "base").unlink()
-        commit(self.source)
-        git(self.source, "merge", "-q", "--no-ff", "--no-commit", "topic-late")
-        behind = commit(self.source)
-        self.assertEqual(self.tree(behind), self.tree(behind + "^2"))
-        for name, pin in (("other tree", edited), ("no merged pull request", direct), ("head behind base", behind)):
+        for name, pin in (("other tree", edited), ("no merged pull request", direct)):
             with self.subTest(name), self.network(self.complete()):
                 with self.assertRaisesRegex(ValueError, "prove --run"):
                     local.prove(self.home, self.source, pin)

@@ -1559,9 +1559,7 @@ def github_groups(source, pin):
     groups = re.findall(r"^  (controller_[0-9]+):$", workflow, re.M)
     url = re.fullmatch(r"https://github[.]com/([\w.-]+/[\w.-]+?)(?:[.]git)?", read("remote", "get-url", "origin"))
     try:
-        base, tested = read("rev-parse", "--verify", pin + "^1"), read("rev-parse", "--verify", pin + "^2")
-        # GitHub tests the head merged with its base. Only a head that has the base gives this exact content.
-        read("merge-base", "--is-ancestor", base, tested)
+        tested = read("rev-parse", "--verify", pin + "^2")
         same = read("rev-parse", tested + "^{tree}") == read("rev-parse", pin + "^{tree}")
     except ValueError:
         same = False

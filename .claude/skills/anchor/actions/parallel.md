@@ -151,8 +151,9 @@ cause and the exact next command.
    show its message, start nothing and end the turn. The user corrects the rule
    and runs the start again.
 2. Show the selected tasks. If unclear_rules returned rules, list each of them.
-   Say that they stay as they are written and can miss the folders of the
-   workers. If it returned none, say nothing about rules. In a companion also
+   Say that they can miss a folder in the window of a worker: the folder of the
+   worker, or a folder behind a link that leads out of the project. If it returned
+   none, say nothing about rules. In a companion also
    list the protected test paths of the code repository, from "Test paths:" in
    CLAUDE.md. Say that `ok` confirms them for the integration. Say that this
    conversation must be in "Ask before edits" or "Edit automatically". Ask the

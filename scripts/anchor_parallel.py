@@ -2120,6 +2120,16 @@ def _reaches_only_root(pattern, folder, root, copy):
         for start in (*(pattern[:i] for i in range(1, len(pattern) + 1)), (*pattern, "**")))
 
 
+def _rule_path(match, project):
+    """Return the fixed folder of a path rule and the pattern parts below it. A relative rule has none."""
+    base = {"//": Path("/"), "~/": Path.home(), "/": project}.get(match[2])
+    if base is None:
+        return None, []
+    parts = [part for part in match[3].rstrip().split("/") if part]
+    fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?[]", part)), len(parts))
+    return Path(os.path.normpath(base.joinpath(*parts[:fixed]))), parts[fixed:]
+
+
 def _worker_rule(rule, roots, project=None):
     """List the rules that protect the copies as this rule protects the roots. An empty list means no change.
 
@@ -2135,12 +2145,9 @@ def _worker_rule(rule, roots, project=None):
                             if full else "without the project folder") + f": {rule}")
     if full and "\\" in rule or not full and any(_misses_copy(rule, root, copy) for root, copy in roots):
         raise refused
-    base = {"//": Path("/"), "~/": Path.home(), "/": project}.get(start)
-    if base is None:
+    written, rest = _rule_path(match, project) if match else (None, [])
+    if written is None:
         return []
-    parts = [part for part in match[3].rstrip().split("/") if part]
-    fixed = next((i for i, part in enumerate(parts) if re.search(r"[*?[]", part)), len(parts))
-    written, rest = Path(os.path.normpath(base.joinpath(*parts[:fixed]))), parts[fixed:]
     # The copy has the same project folder, so a rule from there needs only the real folder behind a link.
     paths = dict.fromkeys((written, Path(os.path.realpath(written))))
     if not full:
@@ -2198,7 +2205,15 @@ def unclear_rules(project, team):
     names, shown = {project.name.casefold(), team.name.casefold()}, []
     for _, _, rule, _ in _converted_rules(project, team, *copies):
         match = re.fullmatch(FILE_RULE, rule)
-        if rule in shown or match and match[2] in ("//", "~/"):
+        if rule in shown:
+            continue
+        path = _rule_path(match, project)[0] if match else None
+        if (path and any(_below(path, root) is not None for root in (project, team))
+                and all(_below(Path(os.path.realpath(path)), root) is None for root in (project, team))):
+            # The rule also protects a folder behind a link. A worker's copy can lack that link.
+            shown.append(rule)
+            continue
+        if match and match[2] in ("//", "~/"):
             continue
         # A relative path is normal in a rule for files.
         if (re.search(r"[~$\\]|\.\." if match else r"[/~$\\]", rule)

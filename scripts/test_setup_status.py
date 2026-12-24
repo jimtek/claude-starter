@@ -718,7 +718,11 @@ class TableTests(Fixture, unittest.TestCase):
             (repo / "scripts/run-checks.sh").chmod(0o755)
             commit(repo)
         self.adopted = (self.project / "docs/adopted-repo.md").read_text()
-        self.source, self.pin = test_anchor_local.LocalTests.distribution(self)
+        self.source, _ = test_anchor_local.LocalTests.distribution(self)
+        # The installed worker has its own limits, as a controller with a local change has.
+        worker = (ROOT / "scripts/anchor_worker.py").read_text()
+        (self.source / "scripts/anchor_worker.py").write_text(worker.replace("--cpus=2", "--cpus=8"))
+        self.pin = commit(self.source)
         github = patch.object(local, "github_groups", side_effect=ValueError("no pass"))
         self.github = github.start()
         self.addCleanup(github.stop)
@@ -847,6 +851,23 @@ class TableTests(Fixture, unittest.TestCase):
         self.assertEqual(red, {PARTS[1], PARTS[4], PARTS[5]})
         code, parts, _ = self.show("--early", "--context", "other")
         self.assertEqual((code, set(self.colors(parts).values())), (0, {"green"}))
+
+    def test_container_uses_the_installed_worker(self):
+        # AC3, AC4: the container has the limits of a review. Before the installation, the project's copy has them.
+        def limits():
+            log = self.state / "docker.log"
+            checks = [line for line in log.read_text().splitlines() if "run-checks.sh" in line]
+            log.write_text("")
+            return {word for line in checks for word in line.split() if word.startswith("--cpus")}
+
+        (self.project / "docs/adopted-repo.md").unlink()
+        self.table("--image", IMAGE)
+        self.assertEqual(limits(), {"--cpus=2"})
+        for companion in (False, True):
+            with self.subTest(companion=companion):
+                self.layout(companion)
+                self.assertEqual(self.table()[0], set())
+                self.assertEqual(limits(), {"--cpus=8"})
 
     def test_proof_on_github_counts(self):
         # AC4, AC6: an older installation has no saved proof. The table looks and saves nothing.

@@ -86,6 +86,11 @@ Claude writes the line in these two cases only.
 `HOTFIX`. The line does not prove that you asked for the hotfix or approved the
 rule. The reviewer looks at each listed commit.
 
+A merge commit cannot use this line, because a merge can hide lost work. A clean
+merge of the default branch needs no line. If the hotfix has a conflict with the
+default branch, make it again on a new branch from the default branch, with the
+same line in the message.
+
 A hotfix on a feature's branch gets its review with that feature. For a branch
 with hotfixes only, type `/anchor review --hotfix`. A fresh reviewer reports to
 you, and nothing is saved in a `tasks.md`. Then type `/anchor pr --hotfix` in the

@@ -717,7 +717,7 @@ document_at() {
   esac
   [ -z "$entry" ] || git show "$1:$2"
 }
-# Prints the value of the Approval line in a file's header.
+# Prints the Approval value in a file's header.
 approval() {
   [ -f "$1" ] || return 0
   awk '/^##[[:space:]]/ { exit }
@@ -831,8 +831,8 @@ starter_path() {
   esac
   return 1
 }
-# Local checks classify a genuine baseline change. Protected checks also
-# require the single commit matched by the independent verifier.
+# Local checks classify a genuine baseline change. Protected checks
+# require the single commit that the verifier matched.
 upgrade_change() {
   [ "$protected" = no ] || [ "$1" = "${ANCHOR_UPGRADE_COMMIT-}" ] || return 1
   [ "$paths" != .anchor/starter.json ] || return 1
@@ -1151,7 +1151,7 @@ except Exception:
     sys.exit(1)
 ' "$2" "$code" "$1/tasks.md" "$inputs/$1/tasks.md" "$independent" "$base"
 }
-# A workflow record holds no code. An instruction file tells Claude how to act.
+# A record holds no code. An instruction file tells Claude how to act.
 record_path() {
   case $1 in
     specs/_template/*) return 1 ;;
@@ -2756,14 +2756,9 @@ EOF
       history_failure "the changes at $short"
     parents=$(git -C "$code" rev-list --parents -n 1 "$c" --) || history_failure "the parents of $short"
     parents=${parents#* }
-    case $parents in *" "*) if default_merge "$c" "$parents"; then continue; fi ;; esac
-    # This line does not prove that the developer asked.
-    if git -C "$code" log -1 --format=%B "$c" | grep -q '^Hotfix: *[^[:space:]]'; then
-      echo "HOTFIX $short, not verified, review it: $(display_paths "$(commit_paths "$c")" " ")"
-      continue
-    fi
     case $parents in
       *" "*)
+        if default_merge "$c" "$parents"; then continue; fi
         # Only one matching progress record can authorize a task merge.
         if printf '%s\n' "$named" "$integrations" | awk -v c="$c" '
           $1 == c { next }
@@ -2781,9 +2776,15 @@ EOF
         refuse "commit coverage: $short is uncovered: missing integration proof or unexpected merge tree" \
           "A parent on the default branch cannot prove the merged contents." \
           "Verify the merge inputs or cover the resolution with an approved task." \
-          "Run $again"
+          "Make a hotfix again on a new branch, or run $again"
         continue ;;
     esac
+    # This line does not prove that the developer asked.
+    if git -C "$code" log -1 --format=%B "$c" | grep -q '^Hotfix: *[^[:space:]]'; then
+      shown=$(display_paths "$paths" " ") || history_failure "the paths at $short"
+      echo "HOTFIX $short, not verified, review it: $shown"
+      continue
+    fi
     owner=$(printf '%s\n' "$named" | awk -v c="$c" '$1 == c { print $2, $3; exit }')
     if [ -n "$owner" ]; then
       # The reviewer judges whether the commit belongs to its task.

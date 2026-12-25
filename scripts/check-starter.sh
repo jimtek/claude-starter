@@ -55,7 +55,11 @@ fact() {
 # refuse WHAT WHY CORRECTION NEXT
 refuse() {
   fail "$1"
-  echo "  Fact: $(fact "$1")"
+  fact_name=$(fact "$1")
+  echo "  Fact: $fact_name"
+  case $fact_name in Wrong\ * | Missing\ proof)
+    echo '  Format: write a failed run as "1 failure" or "2 failures" and a passed run as "pass".' ;;
+  esac
   printf '  Why: %s\n  Correct: %s\n  Next: %s\n' "$2" "$3" "$4"
 }
 history_failure() {
@@ -381,7 +385,7 @@ else
     fail "line limit: CLAUDE.md has $lines lines (max $MAX_CLAUDE_LINES)" diagnostic
 fi
 
-# 6. CLAUDE.md loads the handoff note into every session, so it stays short.
+# 6. The handoff note stays short.
 grep -qx '@docs/handoff.md' CLAUDE.md 2>/dev/null ||
   fail "handoff: CLAUDE.md doesn't load docs/handoff.md"
 if [ -f docs/handoff.md ]; then
@@ -390,7 +394,7 @@ if [ -f docs/handoff.md ]; then
     fail "line limit: docs/handoff.md has $lines lines (max $MAX_HANDOFF_LINES)" diagnostic
 fi
 
-# 7. The reviewer reads the review guide, which stays short.
+# 7. The review guide stays short.
 review_policy=.claude/skills/spec-review/SKILL.md
 grep -q 'REVIEW\.md' "$review_policy" 2>/dev/null ||
   fail "review guide: /anchor review doesn't read REVIEW.md"
@@ -2751,7 +2755,7 @@ EOF
     short=$(brief "$c") || history_failure "commit $c"
     paths=$(git_paths log -1 -m --first-parent --format= "$c") ||
       history_failure "the changes at $short"
-    # A hotfix has no task. The line does not prove that the developer asked.
+    # This line does not prove that the developer asked.
     if git -C "$code" log -1 --format=%B "$c" | grep -q '^Hotfix: *[^[:space:]]'; then
       echo "HOTFIX $short, not verified, review it: $(display_paths "$paths" " ")"
       continue

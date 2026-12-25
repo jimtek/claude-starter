@@ -1010,6 +1010,13 @@ class InstructionTests(unittest.TestCase):
         for heading in ("### Setup status", "### Build a worker image"):
             self.assertIn("\n" + heading + "\n", guide)
 
+    def test_setup_says_what_a_no_and_a_red_part_do(self):
+        # AC2, AC5: these two instructions have no live proof, so keep them in the steps that need them.
+        setup = " ".join(self.read("actions/setup.md").split())
+        repo = setup.split(" 8. ")[1].split(" 9. ")[0]
+        self.assertIn("If I say no, create and push nothing.", repo)
+        self.assertIn("Offer to push and open a PR, and name each red part in its text.", setup.split(" 11. ")[1])
+
     def test_setup_says_how_to_commit_a_repair(self):
         # AC3, AC5: the checker refuses a separate repair commit after the approval of SPEC.md.
         setup = " ".join(self.read("actions/setup.md").split())

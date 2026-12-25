@@ -1,6 +1,5 @@
 #!/bin/sh
-# Checks that the starter's files and safeguards are intact and that feature
-# approvals are consistent. Needs jq or python3.
+# Checks the starter's files, safeguards and approvals. Needs jq or python3.
 INDEPENDENT_EVIDENCE_PROTOCOL=2
 independent=no
 if [ "${1-}" = --protected-evidence ]; then
@@ -55,7 +54,11 @@ fact() {
 # refuse WHAT WHY CORRECTION NEXT
 refuse() {
   fail "$1"
-  echo "  Fact: $(fact "$1")"
+  fact_name=$(fact "$1")
+  echo "  Fact: $fact_name"
+  case $fact_name in Wrong\ * | Missing\ proof)
+    echo '  Format: write a failed run as "1 failure" or "2 failures" and a passed run as "pass".' ;;
+  esac
   printf '  Why: %s\n  Correct: %s\n  Next: %s\n' "$2" "$3" "$4"
 }
 history_failure() {
@@ -196,10 +199,8 @@ else
   fail "settings parse: install jq or python3"
 fi
 
-# 3. Every skill has a name and a description in its frontmatter. Only the user
-# may start /anchor. Only Anchor starts the reviewer, which is a separate
-# skill so that it runs in a fresh context. /anchor may pre-approve only starting
-# the reviewer, and the reviewer only the check script.
+# 3. Skill headers are valid. Only the user starts /anchor, and only Anchor
+# starts the reviewer. Each pre-approves only what it needs.
 frontmatter() {
   awk 'NR == 1 { if ($0 != "---") exit; next }
        $0 == "---" { closed = 1; exit }
@@ -298,8 +299,7 @@ EOF
 done
 [ "$skills" -gt 0 ] || fail "skill frontmatter: no skills found"
 
-# 4. Key permission rules are present, nothing is pre-approved, and edits to
-# the starter's own files and to the test paths ask first or are denied.
+# 4. Key permission rules are present. Protected edits ask first or are denied.
 # Prints one "<list> <rule>" line per permission rule.
 rules() {
   if command -v jq >/dev/null 2>&1; then
@@ -384,7 +384,7 @@ else
     fail "line limit: CLAUDE.md has $lines lines (max $MAX_CLAUDE_LINES)" diagnostic
 fi
 
-# 6. CLAUDE.md loads the handoff note into every session, so it stays short.
+# 6. The handoff note stays short.
 grep -qx '@docs/handoff.md' CLAUDE.md 2>/dev/null ||
   fail "handoff: CLAUDE.md doesn't load docs/handoff.md"
 if [ -f docs/handoff.md ]; then
@@ -393,7 +393,7 @@ if [ -f docs/handoff.md ]; then
     fail "line limit: docs/handoff.md has $lines lines (max $MAX_HANDOFF_LINES)" diagnostic
 fi
 
-# 7. The reviewer reads the review guide, which stays short.
+# 7. The review guide stays short.
 review_policy=.claude/skills/spec-review/SKILL.md
 grep -q 'REVIEW\.md' "$review_policy" 2>/dev/null ||
   fail "review guide: /anchor review doesn't read REVIEW.md"
@@ -539,9 +539,8 @@ parts=$(awk -F '[[:blank:]]*[|][[:blank:]]*' '
 
 fi
 
-# 8. In each feature folder, approvals come in order: spec, plan, tasks. Once
-# the tasks are approved, every criterion has a task, and every criterion a
-# task lists is in the spec.
+# 8. Approvals come in order: spec, plan, tasks. Approved tasks cover every
+# criterion, and name only criteria in the spec.
 status() {
   [ -f "$1" ] || return 0
   awk '/^Status:/ { sub(/^Status:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1"
@@ -667,9 +666,8 @@ for dir in specs/*; do
   done
 done
 
-# 9. A companion keeps its rules for an existing repo in docs/adopted-repo.md,
-# which CLAUDE.md loads into every session, so it stays short. The repo must
-# exist, and nothing may push the companion's notes to the starter.
+# 9. A companion's docs/adopted-repo.md stays short. The repo must exist, and
+# nothing may push the companion's notes to the starter.
 if [ -f "$adopted" ]; then
   grep -qx '@docs/adopted-repo.md' CLAUDE.md 2>/dev/null ||
     fail "adopted repo: CLAUDE.md doesn't load $adopted"
@@ -719,7 +717,7 @@ document_at() {
   esac
   [ -z "$entry" ] || git show "$1:$2"
 }
-# Prints the value of the Approval line in a file's header.
+# Prints the Approval value in a file's header.
 approval() {
   [ -f "$1" ] || return 0
   awk '/^##[[:space:]]/ { exit }
@@ -833,8 +831,8 @@ starter_path() {
   esac
   return 1
 }
-# Local checks classify a genuine baseline change. Protected checks also
-# require the single commit matched by the independent verifier.
+# Local checks classify a genuine baseline change. Protected checks
+# require the single commit that the verifier matched.
 upgrade_change() {
   [ "$protected" = no ] || [ "$1" = "${ANCHOR_UPGRADE_COMMIT-}" ] || return 1
   [ "$paths" != .anchor/starter.json ] || return 1
@@ -1153,7 +1151,7 @@ except Exception:
     sys.exit(1)
 ' "$2" "$code" "$1/tasks.md" "$inputs/$1/tasks.md" "$independent" "$base"
 }
-# A workflow record holds no code. An instruction file tells Claude how to act.
+# A record holds no code. An instruction file tells Claude how to act.
 record_path() {
   case $1 in
     specs/_template/*) return 1 ;;
@@ -2778,9 +2776,15 @@ EOF
         refuse "commit coverage: $short is uncovered: missing integration proof or unexpected merge tree" \
           "A parent on the default branch cannot prove the merged contents." \
           "Verify the merge inputs or cover the resolution with an approved task." \
-          "Run $again"
+          "Make a hotfix again on a new branch, or run $again"
         continue ;;
     esac
+    # This line does not prove that the developer asked.
+    if git -C "$code" log -1 --format=%B "$c" | grep -q '^Hotfix: *[^[:space:]]'; then
+      shown=$(display_paths "$paths" " ") || history_failure "the paths at $short"
+      echo "HOTFIX $short, not verified, review it: $shown"
+      continue
+    fi
     owner=$(printf '%s\n' "$named" | awk -v c="$c" '$1 == c { print $2, $3; exit }')
     if [ -n "$owner" ]; then
       # The reviewer judges whether the commit belongs to its task.

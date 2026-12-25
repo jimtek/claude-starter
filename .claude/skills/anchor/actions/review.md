@@ -5,6 +5,31 @@ an option, the folder is omitted. Resolve the folder from the argument
 or "Spec:" in CLAUDE.md at the point permitted by the selected mode.
 Only the resolved folder goes to `--feature` and the verification commands.
 
+With `--hotfix` as the first word, follow “Hotfix review” below and nothing
+else in this file, except the application selection that it names.
+
+## Hotfix review
+`/anchor review --hotfix [deep] [compact|standard|detailed]` reviews a branch
+that has hotfixes and no feature folder. It saves no entry in a `tasks.md`, and
+the controller's isolated checks do not run.
+
+1. Use the code repo. In a companion that is the team's repo. Stop on the default
+   branch, a detached head or uncommitted changes. Fetch the default branch.
+2. List the commits that the fetched `origin/<default branch>` does not have. A
+   local default branch can be old, so do not compare with it. Leave out a merge
+   of the default branch. If the list is empty, say so and stop. If a commit has no
+   `Hotfix: <reason>` line, name each such commit and stop. That work needs a
+   feature: name `/anchor review <spec folder>` or `/anchor spec-feature <change>`.
+3. Start a fresh reviewer for this application, as the list after “Use the
+   application handling this request” says. Pass `hotfix`, the code root, the full
+   hashes of the merge base and the head, the depth and the report size. Give no
+   chat history, summary or opinion. If no reviewer can start, report
+   **Verification incomplete** and stop.
+4. Check that the head did not change. Show the whole report unchanged. Then name
+   the next step: `/anchor pr --hotfix` in this session after **Review passed**, or
+   a new request with `--hotfix` for each repair.
+
+## Feature review
 For every fresh reviewer, pass depth (standard by default, or `deep`) and
 report size (the requested size, otherwise let the reviewer choose the
 default) as separate instructions alongside the folder and the original
@@ -26,6 +51,7 @@ and save its task-range entry. Skip final registration and publication checks.
 
 For a final request run the installed `status` command in “Local final
 reviews” in the trusted docs/workflow.md before candidate discovery.
+Then prepare the task results as “Results of each task” below says.
 For local mode run the installed `review` command there. Handle its events
 using the local instructions below. Stop after the local result. For
 authenticated mode retain the protected path below.
@@ -33,6 +59,30 @@ authenticated mode retain the protected path below.
 For a final review, use the independently installed controller to read the
 registered policy before consulting the candidate. Stop on a missing
 registration or control. Never switch modes after a failure.
+
+## Results of each task
+A final review needs new results for each task that is done. Without them the
+protected check refuses the task. Do this before the `review` command or the
+authenticated checks, for each done task with a Red line that is not yet on the
+default branch.
+
+1. In disposable copies, run the task's test again with the recorded command. Run
+   it at the test commit, where it must fail, and at the implementation commit,
+   where it must pass. Run each other required command at the implementation
+   commit. Take test names, counts and results from these runs, never from the
+   commit messages. If a result differs from its record, stop and show both.
+2. Write one JSON object with `roots`, the registered project and code roots, and
+   `tasks`, keyed as `001 T1`. Each task has `test`, `command`, `also`, `red`,
+   `primary` and, for each command in `also`, one entry in `results`. “Matching
+   checks” and “Evidence lines” in docs/workflow.md give the fields. Use full
+   commit IDs. The `expected` and `failure` texts are the `Expected` field of the
+   Red line, but only after the run showed that failure.
+3. Save it in a private folder outside both repos. Set the environment variable
+   `ANCHOR_REQUIRED_CHECKS` to its content for the `review` command only. Later
+   use the same file for `/anchor pr`, while the commits are the same.
+
+A walkthrough has no run here. For the other kinds of task supply the fields that
+“Evidence lines” names for the kind.
 
 ## Local final review
 

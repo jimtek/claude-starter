@@ -62,7 +62,40 @@ If you ask Claude directly for a fix or change, it first adds a task to
 Apply the scoped decision to the task and its tests. Write and show the failing
 tests first for a behavior change. If the change isn't covered by the
 spec, the spec is revised first. The task is done when the checks pass, like any
-other.
+other. A request with `--hotfix` is the exception.
+
+## Hotfixes
+A hotfix repairs something that is broken or does not work as expected. It adds
+no new feature. It can also repair an issue that an audit found, such as
+`/doctor`, or an instruction for Claude. Only a request that contains `--hotfix`
+is a hotfix. If such a request asks for a new feature, name `/anchor spec-feature`.
+
+1. Make the fix. Write no spec, plan or task. A new failing test is not needed.
+2. Run the existing tests with `scripts/run-checks.sh`. If a test fails, do not
+   commit. Show the failed test, and never change it to get a pass.
+3. Commit the fix with this line in the message. Give the reason in a few words.
+
+       Hotfix: <reason>
+
+In a companion the line goes into the team's commit, because the check reads
+those commits. The team can read it, so write no spec ID and no link to the
+companion. A `CLAUDE.md` rule that you approved in a retro uses the same line.
+Claude writes the line in these two cases only.
+
+`scripts/check-starter.sh` accepts a commit with this line and lists it as
+`HOTFIX`. The line does not prove that you asked for the hotfix or approved the
+rule. The reviewer looks at each listed commit.
+
+A merge commit cannot use this line, because a merge can hide lost work. A clean
+merge of the default branch needs no line. If the hotfix has a conflict with the
+default branch, make it again on a new branch from the default branch, with the
+same line in the message.
+
+A hotfix on a feature's branch gets its review with that feature. For a branch
+with hotfixes only, type `/anchor review --hotfix`. A fresh reviewer reports to
+you, and nothing is saved in a `tasks.md`. Then type `/anchor pr --hotfix` in the
+same session. It asks before it pushes the branch and opens a PR. A new commit or
+a new session needs a new review. The controller's isolated checks do not run.
 
 ## Switching features for a fix
 
@@ -979,8 +1012,8 @@ Use `/anchor parallel status` to inspect an interruption.
 
 ## Approved scope and evidence
 A behavior change needs an approved scope, a criterion linked to a task and
-test-first evidence. `scripts/check-starter.sh` verifies the records in Git
-history. It cannot authenticate the human decision.
+test-first evidence. A [hotfix](#hotfixes) is the exception.
+`scripts/check-starter.sh` verifies the records in Git history. It cannot authenticate the human decision.
 
 ### Behavior change
 | Change | Behavior change? |
@@ -1315,7 +1348,9 @@ rules override the other files. What each command writes:
 ## Upgrade from the starter
 After an upgrade that adds the workflow evidence check, a CI job that checks
 out a shallow clone fails. The failure names the correction. Set
-`fetch-depth: 0` in the checkout step of `.github/workflows/checks.yml`.
+`fetch-depth: 0` in the checkout step of `.github/workflows/checks.yml`. The
+upgrade preview looks for this setting and asks you. After `yes --hotfix` it
+changes only that setting, in its own commit after the upgrade commit.
 
 
 Run `/anchor upgrade` for the starter's main, or select a branch or tag with

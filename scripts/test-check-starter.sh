@@ -3023,6 +3023,38 @@ $green_line" && fact_line "$tf has a Red commit" "Wrong order" && git reset -q -
    red_line="${red_line%1 failure}pass" && red && green && fact_line "$tf has no expected failure" "Wrong result" &&
    git reset -q --hard HEAD~2 && echo x >> "$fp" && fact_line "feature input:" "Unreadable or mismatched record" &&
    git checkout -q "$fp" && verified'
+# formatted WHAT: the refusal WHAT shows how to write a failed and a passed run.
+formatted() { refused "$1" && grep -Fq '  Format: write a failed run as "1 failure" or "2 failures" and a passed run as "pass".' "$tmp/check.out"; }
+run_case "a wrong result shows the format: Red and Green" pass \
+  'project && planned_feature && kept_line=$red_line && red_line="${red_line%Observed:*}Observed: the test failed" && red && green &&
+   formatted "$tf has no expected failure" && git reset -q --hard HEAD~2 && red_line=$kept_line &&
+   kept_line=$green_line && green_line="${green_line%pass}passed" && red && green &&
+   formatted "$tf has a Green record without a passing result" && git reset -q --hard HEAD~1 && green_line=$kept_line &&
+   green && verified && ! grep -q "  Format:" "$tmp/check.out" &&
+   change src/other.txt && refused "commit coverage:" && ! grep -q "  Format:" "$tmp/check.out" &&
+   git reset -q --hard HEAD~1 && verified'
+run_case "a wrong result shows the format: Recovered" pass \
+  'project && planned_feature && combined && recovered && good=$(git log -1 --format=%B) &&
+   git commit -q --amend -m "$(printf "%s\n" "$good" | sed "s/Failure: 1 failure/Failure: it failed/")" &&
+   formatted "$rv lacks matching failure" &&
+   git commit -q --amend -m "$(printf "%s\n" "$good" | sed "s/Result: pass/Result: passed/")" &&
+   formatted "$rv is incomplete: Result" && git commit -q --amend -m "$good" && verified "$rv_notice"'
+run_case "a wrong result shows the format: tests-only" pass \
+  'project && kind_feature AC1 && tests_task && valid=$(tests_proof) &&
+   proof "$(printf "%s" "$valid" | sed "s/Unchanged: pass/Unchanged: ok/")" && formatted "$ep tests-only requires a pass" &&
+   reproof "$(printf "%s" "$valid" | sed "s/Failure: 1 failure/Failure: broken/")" &&
+   formatted "$ep tests-only requires a pass" && reproof "$valid" && verified'
+run_case "a wrong result shows the format: verification-only" pass \
+  'project && kind_feature AC1 && valid=$(ver_proof) && proof "${valid%pass}ok" &&
+   formatted "$ep verification-only requires a passing run" && reproof "$valid" && verified'
+run_case "a wrong result shows the format: setup" pass \
+  'project && kind_feature "" && echo "#!/bin/sh" > scripts/check-format.sh && proof "${setup_proof%pass}ok" &&
+   formatted "$ep setup requires the approved command" && reproof "$setup_proof" && verified'
+run_case "a wrong result shows the format: refactoring" pass \
+  'counted && kind_feature AC1 && before=$(git rev-parse HEAD) && echo "# simpler" >> src/count.py &&
+   commit_all "Simplify the count" && valid=$(refactor_proof "$before" "$(git rev-parse HEAD)") &&
+   proof "$(printf "%s" "$valid" | sed "s/Result: pass/Result: ok/")" &&
+   formatted "$ep refactoring requires passing regression results" && reproof "$valid" && verified'
 for layout in standalone companion; do
   run_case "$layout lists the recorded text for the reviewer" pass \
     'finished $layout && tip=$(git -C "$code_repo" rev-parse HEAD) &&
@@ -3572,6 +3604,104 @@ run_case "personal Git settings do not decide which files are tests" "$tf has a 
    printf "[init]\n\ttemplateDir = %s\n[core]\n\texcludesFile = %s\n\tignoreCase = true\n" "$PWD/../template" "$PWD/../personal" > ../gitconfig &&
    (export GIT_CONFIG_GLOBAL="$PWD/../gitconfig" && refused "$tf has a combined commit") &&
    grep -q "outside the test paths: other_TEST.go$" "$tmp/check.out"'
+
+section "Hotfix commits"
+# hotfix PATH [MESSAGE]: commits one changed file with a hotfix line.
+hotfix_message='Repair the reader
+
+Hotfix: it stopped on an empty list'
+hotfix() { mkdir -p "$(dirname "$1")" && echo fix >> "$1" && commit_all "${2-$hotfix_message}"; }
+# listed PATH [REPO]: the check passes and lists the last commit as a hotfix.
+listed() { verified "HOTFIX $(short "${2:-.}"), not verified, review it: $1"; }
+unplanned() { refused "commit coverage: $(short) is uncovered: src/app.txt"; }
+for layout in standalone companion; do
+  run_case "$layout lists a hotfix and refuses unplanned work" pass \
+    'finished $layout && (cd "$code_repo" && hotfix src/app.txt) && both_bases listed src/app.txt "$code_repo" && new_work &&
+     both_bases verified "COVERED $first by 999 T1: "'
+  run_case "$layout accepts a hotfix during a task" pass \
+    'started $layout && if [ $layout = standalone ]; then red; else team_red; fi &&
+     (cd "$code_repo" && hotfix src/app.txt) && fix=$(short "$code_repo") && check_copy 0 "HOTFIX $fix" &&
+     if [ $layout = standalone ]; then green; else team_green; fi && both_bases verified "HOTFIX $fix"'
+done
+run_case "a hotfix cannot change the test of an unfinished task" pass \
+  'project && planned_feature && red && hotfix tests/test_count.py && green &&
+   refused "$tf has an unlisted change to a test path" && grep -q "^HOTFIX" "$tmp/check.out" &&
+   git reset -q --hard HEAD~2 && green && verified'
+run_case "a hotfix line can be the title" pass \
+  'project && hotfix src/app.txt "Hotfix: it stopped on an empty list" && listed src/app.txt &&
+   git commit -q --amend -m "Hotfix:no space" && listed src/app.txt &&
+   git commit -q --amend -m "$(printf "Repair\n\nHotfix: Windows line end\r\n.")" && listed src/app.txt'
+for form in 'Hotfix:' 'Hotfix:   ' 'hotfix: small letters' '  Hotfix: indented' 'A hotfix for the reader' 'Repair it with --hotfix'; do
+  run_case "no hotfix line: $form" pass \
+    'project && hotfix src/app.txt "Repair the reader
+
+$form
+." && unplanned && git commit -q --amend -m "Hotfix: it stopped on an empty list" && listed src/app.txt'
+done
+run_case "a revert needs its own hotfix line" pass \
+  'project && hotfix src/app.txt && listed src/app.txt && git revert --no-edit HEAD && unplanned &&
+   git commit -q --amend -m "Hotfix: the repair was wrong" && listed src/app.txt'
+# both_sides LAYOUT: main adds src/main.txt, and the branch adds src/topic.txt in a hotfix. Both add src/both.txt.
+both_sides() {
+  if [ "$1" = companion ]; then team_setup && planned_feature && code_repo=../team; else project && code_repo=.; fi &&
+    (cd "$code_repo" && mkdir -p src && echo main > src/both.txt && change src/main.txt && base_here &&
+      git checkout -q -B topic HEAD~1 && mkdir -p src && echo topic > src/both.txt && hotfix src/topic.txt)
+}
+# merged [COMMAND]: merges main, keeps src/both.txt of the branch, runs COMMAND and commits with a hotfix line.
+merged() {
+  (cd "$code_repo" && { git merge -q --no-ff --no-commit refs/remotes/origin/main || true; } &&
+    git checkout -q --ours src/both.txt && eval "${1:-:}" && git add -A && git commit -q -m "Hotfix: merge main")
+}
+# no_merge: the check refuses the last commit, does not list it, and names the new branch. Then the commit goes away.
+no_merge() {
+  both_bases refused "commit coverage: $(short "$code_repo") is uncovered: missing integration proof" &&
+    ! grep "^HOTFIX $(short "$code_repo")" "$tmp/check.out" && grep -q "Make a hotfix again on a new branch" "$tmp/check.out" &&
+    git -C "$code_repo" reset -q --hard HEAD~1
+}
+unlisted() { verified && ! grep "^HOTFIX $(short "$code_repo")" "$tmp/check.out"; }
+relabel() { git -C "$code_repo" commit -q --amend -m "$1"; }
+# shellcheck disable=SC2034
+narrow=$(printf 'src/Screenshot 9.41\342\200\257AM.png')
+for layout in standalone companion; do
+  run_case "a merge that drops work cannot use a hotfix line ($layout)" pass \
+    'both_sides $layout && git -C "$code_repo" merge -q -s ours --no-ff -m "Hotfix: merge main" refs/remotes/origin/main && no_merge &&
+     merged "git rm -qf src/topic.txt" && no_merge && merged "git rm -qf src/main.txt" && no_merge'
+  run_case "a merge that drops an unusual file name cannot use a hotfix line ($layout)" pass \
+    'both_sides $layout && (cd "$code_repo" && git checkout -q -b other refs/remotes/origin/main && change "$narrow" && base_here && git checkout -q topic) &&
+     git -C "$code_repo" merge -q -s ours --no-ff -m "Hotfix: merge main" refs/remotes/origin/main && no_merge &&
+     merged "git rm -qf \"$narrow\"" && no_merge'
+  run_case "a merge with a solved conflict or a new file cannot use a hotfix line ($layout)" pass \
+    'both_sides $layout && merged && no_merge && merged "echo new > src/new.txt" && no_merge'
+  run_case "a merge of other branches cannot use a hotfix line ($layout)" pass \
+    'both_sides $layout && (cd "$code_repo" && for b in one two; do git checkout -q -b $b topic~1 && hotfix src/$b.txt || exit 1; done && git checkout -q topic &&
+       git merge -q --no-ff -m "Hotfix: join one" one) && no_merge &&
+     git -C "$code_repo" merge -q --no-ff -m "Hotfix: join both" one two && no_merge'
+  run_case "a merge of the default branch without a change is not listed ($layout)" pass \
+    'both_sides $layout && (cd "$code_repo" && git rm -q src/both.txt && git commit -q --amend -m "Hotfix: one file") &&
+     git -C "$code_repo" merge -q --no-ff -m "Merge main" refs/remotes/origin/main && both_bases unlisted &&
+     relabel "Hotfix: merge main" && both_bases unlisted'
+  run_case "a hotfix with a conflict passes on a new branch ($layout)" pass \
+    'both_sides $layout && merged && both_bases refused "commit coverage: $(short "$code_repo") is uncovered" &&
+     (cd "$code_repo" && git checkout -q -B topic refs/remotes/origin/main && { git cherry-pick topic@{1}~1 || true; } &&
+       git checkout -q --theirs src/both.txt && git add -A && git -c core.editor=true cherry-pick --continue) &&
+     both_bases listed "src/both.txt src/topic.txt" "$code_repo"'
+done
+run_case "an approved rule from a retro uses the hotfix line" pass \
+  'project && edit CLAUDE.md "s/^- Never read or print secrets\./& Never log them./" && commit_all "Retro: add a rule" &&
+   refused "commit coverage: $(short) is uncovered: CLAUDE.md" &&
+   git commit -q --amend -m "Retro: add a rule
+
+Hotfix: rule from the retro of the reader" && listed CLAUDE.md'
+run_case "a hotfix line keeps the approved test paths and specs" pass \
+  'project && approved_feature && hotfix src/app.txt && listed src/app.txt &&
+   echo "- AC9: Given no list, then the result is 0." >> "$fs" && hotfix src/app.txt &&
+   refused "scope approval: $fs differs from its approval commit" && git reset -q --hard HEAD~1 &&
+   test_paths "\`src/**\`" && hotfix src/app.txt && check_copy 1 "test path" && git reset -q --hard HEAD~1 && listed src/app.txt'
+run_case "the protected check lists a hotfix" pass \
+  'project && base=$(git rev-parse HEAD) && git update-ref refs/anchor/base "$base" && change src/app.txt &&
+   ! scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" && git commit -q --amend -m "Hotfix: repair" &&
+   scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
+   grep "^HOTFIX $(short), not verified, review it: src/app.txt" "$tmp/check.out"'
 
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.

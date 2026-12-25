@@ -64,7 +64,18 @@ rules throughout, including when reading instructions from the incoming version.
    companion, the second merge parent. Show the installed
    `workflowApprovals` value and the value after the upgrade. Show
    start, baseline, target and resolved tree IDs. Ask for one high-risk
-   approval covering that specific preview. Stop before running incoming
+   approval covering that specific preview. In a project, also look at the CI
+   history before you ask. The evidence check fails in CI without the full Git
+   history. Read each file in `.github/workflows/` that runs
+   `scripts/run-checks.sh` or `scripts/check-starter.sh`. If its checkout step
+   does not set `fetch-depth: 0`, name the file and this one setting, and ask me
+   separately if I want the change. Offer two answers: `yes --hotfix` or `no`. The
+   upgrade commit cannot hold this change, because the check allows only starter
+   files there. After `yes --hotfix`, change only that setting in its own commit
+   directly after the upgrade commit in step 7, with the line
+   `Hotfix: CI needs the full Git history`. After a no, leave the file as it is and
+   say that the check fails there. If the setting is there, ask nothing about it. A companion needs no question, because the team's CI does not run this
+   check. Stop before running incoming
    code, loading a skill from it, or applying the result. Keep unresolved
    choices visible and refresh the preview when they change.
 6. After approval, use the exact tree in an independent checkout. Verify

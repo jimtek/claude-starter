@@ -196,10 +196,8 @@ else
   fail "settings parse: install jq or python3"
 fi
 
-# 3. Every skill has a name and a description in its frontmatter. Only the user
-# may start /anchor. Only Anchor starts the reviewer, which is a separate
-# skill so that it runs in a fresh context. /anchor may pre-approve only starting
-# the reviewer, and the reviewer only the check script.
+# 3. Skill headers are valid. Only the user starts /anchor, and only Anchor
+# starts the reviewer. Each pre-approves only what it needs.
 frontmatter() {
   awk 'NR == 1 { if ($0 != "---") exit; next }
        $0 == "---" { closed = 1; exit }
@@ -298,8 +296,7 @@ EOF
 done
 [ "$skills" -gt 0 ] || fail "skill frontmatter: no skills found"
 
-# 4. Key permission rules are present, nothing is pre-approved, and edits to
-# the starter's own files and to the test paths ask first or are denied.
+# 4. Key permission rules are present. Protected edits ask first or are denied.
 # Prints one "<list> <rule>" line per permission rule.
 rules() {
   if command -v jq >/dev/null 2>&1; then
@@ -539,9 +536,8 @@ parts=$(awk -F '[[:blank:]]*[|][[:blank:]]*' '
 
 fi
 
-# 8. In each feature folder, approvals come in order: spec, plan, tasks. Once
-# the tasks are approved, every criterion has a task, and every criterion a
-# task lists is in the spec.
+# 8. Approvals come in order: spec, plan, tasks. Approved tasks cover every
+# criterion, and name only criteria in the spec.
 status() {
   [ -f "$1" ] || return 0
   awk '/^Status:/ { sub(/^Status:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1"
@@ -667,9 +663,8 @@ for dir in specs/*; do
   done
 done
 
-# 9. A companion keeps its rules for an existing repo in docs/adopted-repo.md,
-# which CLAUDE.md loads into every session, so it stays short. The repo must
-# exist, and nothing may push the companion's notes to the starter.
+# 9. A companion's docs/adopted-repo.md stays short. The repo must exist, and
+# nothing may push the companion's notes to the starter.
 if [ -f "$adopted" ]; then
   grep -qx '@docs/adopted-repo.md' CLAUDE.md 2>/dev/null ||
     fail "adopted repo: CLAUDE.md doesn't load $adopted"
@@ -2756,6 +2751,11 @@ EOF
     short=$(brief "$c") || history_failure "commit $c"
     paths=$(git_paths log -1 -m --first-parent --format= "$c") ||
       history_failure "the changes at $short"
+    # A hotfix has no task. The line does not prove that the developer asked.
+    if git -C "$code" log -1 --format=%B "$c" | grep -q '^Hotfix: *[^[:space:]]'; then
+      echo "HOTFIX $short, not verified, review it: $(display_paths "$paths" " ")"
+      continue
+    fi
     parents=$(git -C "$code" rev-list --parents -n 1 "$c" --) || history_failure "the parents of $short"
     parents=${parents#* }
     case $parents in

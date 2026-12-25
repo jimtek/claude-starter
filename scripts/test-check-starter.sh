@@ -3573,6 +3573,63 @@ run_case "personal Git settings do not decide which files are tests" "$tf has a 
    (export GIT_CONFIG_GLOBAL="$PWD/../gitconfig" && refused "$tf has a combined commit") &&
    grep -q "outside the test paths: other_TEST.go$" "$tmp/check.out"'
 
+section "Hotfix commits"
+# hotfix PATH [MESSAGE]: commits one changed file with a hotfix line.
+hotfix_message='Repair the reader
+
+Hotfix: it stopped on an empty list'
+hotfix() { mkdir -p "$(dirname "$1")" && echo fix >> "$1" && commit_all "${2-$hotfix_message}"; }
+# listed PATH [REPO]: the check passes and lists the last commit as a hotfix.
+listed() { verified "HOTFIX $(short "${2:-.}"), not verified, review it: $1"; }
+unplanned() { refused "commit coverage: $(short) is uncovered: src/app.txt"; }
+for layout in standalone companion; do
+  run_case "$layout lists a hotfix and refuses unplanned work" pass \
+    'finished $layout && (cd "$code_repo" && hotfix src/app.txt) && both_bases listed src/app.txt "$code_repo" && new_work &&
+     both_bases verified "COVERED $first by 999 T1: "'
+  run_case "$layout accepts a hotfix during a task" pass \
+    'started $layout && if [ $layout = standalone ]; then red; else team_red; fi &&
+     (cd "$code_repo" && hotfix src/app.txt) && fix=$(short "$code_repo") && check_copy 0 "HOTFIX $fix" &&
+     if [ $layout = standalone ]; then green; else team_green; fi && both_bases verified "HOTFIX $fix"'
+done
+run_case "a hotfix cannot change the test of an unfinished task" pass \
+  'project && planned_feature && red && hotfix tests/test_count.py && green &&
+   refused "$tf has an unlisted change to a test path" && grep -q "^HOTFIX" "$tmp/check.out" &&
+   git reset -q --hard HEAD~2 && green && verified'
+run_case "a hotfix line can be the title" pass \
+  'project && hotfix src/app.txt "Hotfix: it stopped on an empty list" && listed src/app.txt &&
+   git commit -q --amend -m "Hotfix:no space" && listed src/app.txt &&
+   git commit -q --amend -m "$(printf "Repair\n\nHotfix: Windows line end\r\n.")" && listed src/app.txt'
+for form in 'Hotfix:' 'Hotfix:   ' 'hotfix: small letters' '  Hotfix: indented' 'A hotfix for the reader' 'Repair it with --hotfix'; do
+  run_case "no hotfix line: $form" pass \
+    'project && hotfix src/app.txt "Repair the reader
+
+$form
+." && unplanned && git commit -q --amend -m "Hotfix: it stopped on an empty list" && listed src/app.txt'
+done
+run_case "a revert needs its own hotfix line" pass \
+  'project && hotfix src/app.txt && listed src/app.txt && git revert --no-edit HEAD && unplanned &&
+   git commit -q --amend -m "Hotfix: the repair was wrong" && listed src/app.txt'
+run_case "a merge commit can have a hotfix line" pass \
+  'project && git checkout -q -b side && hotfix src/side.txt && git checkout -q work && hotfix src/app.txt &&
+   git merge -q --no-ff -m "Join the repairs" side && refused "commit coverage: $(short) is uncovered" &&
+   git commit -q --amend -m "Hotfix: join the repairs" && listed src/side.txt'
+run_case "an approved rule from a retro uses the hotfix line" pass \
+  'project && edit CLAUDE.md "s/^- Never read or print secrets\./& Never log them./" && commit_all "Retro: add a rule" &&
+   refused "commit coverage: $(short) is uncovered: CLAUDE.md" &&
+   git commit -q --amend -m "Retro: add a rule
+
+Hotfix: rule from the retro of the reader" && listed CLAUDE.md'
+run_case "a hotfix line keeps the approved test paths and specs" pass \
+  'project && approved_feature && hotfix src/app.txt && listed src/app.txt &&
+   echo "- AC9: Given no list, then the result is 0." >> "$fs" && hotfix src/app.txt &&
+   refused "scope approval: $fs differs from its approval commit" && git reset -q --hard HEAD~1 &&
+   test_paths "\`src/**\`" && hotfix src/app.txt && check_copy 1 "test path" && git reset -q --hard HEAD~1 && listed src/app.txt'
+run_case "the protected check lists a hotfix" pass \
+  'project && base=$(git rev-parse HEAD) && git update-ref refs/anchor/base "$base" && change src/app.txt &&
+   ! scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" && git commit -q --amend -m "Hotfix: repair" &&
+   scripts/check-starter.sh --protected-evidence "$base" . > "$tmp/check.out" &&
+   grep "^HOTFIX $(short), not verified, review it: src/app.txt" "$tmp/check.out"'
+
 section "Case selection"
 # A rejected selection and this skills-only case should never copy a fixture.
 # Fail immediately if the nested runner tries to run an unrelated case.

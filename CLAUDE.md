@@ -43,9 +43,9 @@ Start with my request. Continue approved local stages under “Workflow approval
 - Don't open, search or diff `ideas/`: those features aren't ready yet.
 
 ## Rules
-- For direct review fixes, apply the round 3 stop in `.claude/skills/anchor/actions/chart.md` before edits. If a change has no task, add one first (docs/workflow.md).
+- For direct review fixes, apply the round 3 stop in `.claude/skills/anchor/actions/chart.md` before edits. If a change has no task, add one first (docs/workflow.md). Exception: when my request contains `--hotfix`, make the fix without a spec, plan or task. Then run `scripts/run-checks.sh`. When it passes, commit with the line `Hotfix: <reason>` in the message (“Hotfixes” in docs/workflow.md). The label covers that request only. Never assume it.
 - Use an existing pattern when it fits. State any assumption that changes what a user or caller observes.
-- Keep each edit tied to the task. Put unrelated ideas and cleanup under "Later" in tasks.md.
+- Keep each edit tied to the task or hotfix. Put unrelated ideas and cleanup under "Later" in tasks.md, or in your reply for a hotfix.
 - Fix a bug everywhere it occurs, not only where it was found.
 - Never read or print secrets.
 - Write docs, specs, commits and PRs in this style: Plain English based on ASD-STE100 principles: short sentences, active voice, one instruction per sentence, and one term for each thing. Keep a condition or reason with the statement it applies to. Project technical terms are allowed.
@@ -53,7 +53,7 @@ Start with my request. Continue approved local stages under “Workflow approval
 ## Commits
 - Never commit to `main` or merge a PR: I merge on GitHub. Then branch from `main`.
 - Commit without asking at these points only: an approved spec, plan or tasks
-  file; approved failing tests and any stub; a task whose checks now pass; handoff.
+  file; approved failing tests and any stub; a task or hotfix whose checks now pass; handoff.
 - One purpose per commit. Keep tests and implementation in separate commits.
 - If a commit would be too big to review or revert on its own, split the task.
 - Never push, amend, rebase, reset or discard work without asking.

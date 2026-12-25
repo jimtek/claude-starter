@@ -22,4 +22,6 @@ default branch. Follow the companion’s commit rules in adopt mode.
 6. For each `starter` lesson, name the template file to change and give the new
    text, ready to apply in the template repo. Don't edit files outside this repo.
 7. Ask before committing. Start the message with `Retro:`, so that the next retro
-   knows where to start.
+   knows where to start. If the commit has a CLAUDE.md rule that I approved, add
+   the line `Hotfix: rule from the retro of <feature>` to the message. Without it
+   `scripts/check-starter.sh` refuses the commit, because no task covers the rule.

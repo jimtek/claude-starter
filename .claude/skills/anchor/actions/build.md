@@ -67,7 +67,8 @@ under "Behavior change" in docs/workflow.md.
   as a documentation task and record its proof.
 - A refactoring needs regression verification and no new failing test.
 
-If a behavior change has no approved task, or its spec has no valid
+A request with `--hotfix` needs no task. Follow “Hotfixes” in docs/workflow.md.
+If any other behavior change has no approved task, or its spec has no valid
 approval, stop before any edit. Give these four parts:
 1. What failed, for example "no approved task covers this change".
 2. Why it matters: nothing shows that the change was agreed.

@@ -2300,7 +2300,8 @@ run_case "companion merge checks instructions against the second parent" pass \
 
 section "Trusted legacy cutoff"
 run_case "a late marker cannot conceal new work before an upgrade" pass \
-  'filled_in approved && git init -q . && identity . && git config core.hooksPath .githooks &&
+  'filled_in approved && git init -q . && git symbolic-ref HEAD refs/heads/work && identity . &&
+   git config core.hooksPath .githooks &&
    mv scripts/check-starter.sh ../held-checker && commit_all "Before adoption" && base_here &&
    change src/early.py && early=$(short) && mv ../held-checker scripts/check-starter.sh &&
    upgrade README.md && uncovered "$early" src/early.py &&

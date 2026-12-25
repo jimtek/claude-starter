@@ -3645,6 +3645,45 @@ run_case "a merge commit can have a hotfix line" pass \
   'project && git checkout -q -b side && hotfix src/side.txt && git checkout -q work && hotfix src/app.txt &&
    git merge -q --no-ff -m "Join the repairs" side && refused "commit coverage: $(short) is uncovered" &&
    git commit -q --amend -m "Hotfix: join the repairs" && listed src/side.txt'
+# both_sides LAYOUT: main adds src/main.txt, and the branch adds src/topic.txt in a hotfix. Both add src/both.txt.
+both_sides() {
+  if [ "$1" = companion ]; then team_setup && planned_feature && code_repo=../team; else project && code_repo=.; fi &&
+    (cd "$code_repo" && mkdir -p src && echo main > src/both.txt && change src/main.txt && base_here &&
+      git checkout -q -B topic HEAD~1 && mkdir -p src && echo topic > src/both.txt && hotfix src/topic.txt)
+}
+# merged MESSAGE [COMMAND]: merges main, keeps src/both.txt of the branch, runs COMMAND and commits.
+merged() {
+  (cd "$code_repo" && { git merge -q --no-ff --no-commit refs/remotes/origin/main || true; } &&
+    git checkout -q --ours src/both.txt && eval "${2:-:}" && git add -A && git commit -q -m "$1")
+}
+# shows FILES: the check passes and lists the last commit with exactly these files.
+shows() {
+  verified && listing=$(grep "^HOTFIX $(short "$code_repo"), not verified, review it: " "$tmp/check.out") &&
+    [ "${listing#*review it: }" = "$1" ] || { echo "expected files: $1, listed: ${listing-}"; return 1; }
+}
+unlisted() { verified && ! grep "^HOTFIX $(short "$code_repo")" "$tmp/check.out"; }
+undo() { git -C "$code_repo" reset -q --hard HEAD~1; }
+relabel() { git -C "$code_repo" commit -q --amend -m "$1"; }
+for layout in standalone companion; do
+  run_case "a merge shows the work that it drops ($layout)" pass \
+    'both_sides $layout && git -C "$code_repo" merge -q -s ours --no-ff -m "Merge main" refs/remotes/origin/main &&
+     both_bases refused "commit coverage: $(short "$code_repo") is uncovered: missing integration proof" &&
+     relabel "Hotfix: merge main" && both_bases shows "src/both.txt src/main.txt src/topic.txt" && undo &&
+     merged "Hotfix: merge main" "git rm -qf src/topic.txt" && both_bases shows "src/main.txt src/topic.txt src/both.txt"'
+  run_case "a merge shows a solved conflict and an added file ($layout)" pass \
+    'both_sides $layout && merged "Hotfix: merge main" && both_bases shows "src/main.txt src/both.txt src/topic.txt" && undo &&
+     merged "Hotfix: merge main" "echo new > src/new.txt" && both_bases shows "src/main.txt src/new.txt src/both.txt src/topic.txt"'
+  run_case "a merge of the default branch without a change is not listed ($layout)" pass \
+    'both_sides $layout && (cd "$code_repo" && git rm -q src/both.txt && git commit -q --amend -m "Hotfix: one file") &&
+     git -C "$code_repo" merge -q --no-ff -m "Merge main" refs/remotes/origin/main && both_bases unlisted &&
+     relabel "Hotfix: merge main" && both_bases unlisted'
+  run_case "a merge of other branches shows all sides ($layout)" pass \
+    'both_sides $layout && (cd "$code_repo" && for b in one two; do git checkout -q -b $b topic~1 && hotfix src/$b.txt || exit 1; done && git checkout -q topic &&
+       git merge -q --no-ff -m "Hotfix: join one" one) && both_bases shows "src/one.txt src/both.txt src/topic.txt" && undo &&
+     git -C "$code_repo" merge -q --no-ff -m "Hotfix: join both" one two && both_bases shows "src/one.txt src/two.txt src/both.txt src/topic.txt" && undo &&
+     git -C "$code_repo" rm -q src/topic.txt && git -C "$code_repo" commit -q -m "Hotfix: remove it" && both_bases shows src/topic.txt &&
+     git -C "$code_repo" commit -q --allow-empty -m "Hotfix: nothing" && both_bases shows ""'
+done
 run_case "an approved rule from a retro uses the hotfix line" pass \
   'project && edit CLAUDE.md "s/^- Never read or print secrets\./& Never log them./" && commit_all "Retro: add a rule" &&
    refused "commit coverage: $(short) is uncovered: CLAUDE.md" &&

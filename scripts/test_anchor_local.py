@@ -682,6 +682,7 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
                     argv.extend(["--mode", mode])
                 data = json.dumps(dict(runtimes=[runtime]))
                 with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(data)), \
+                        patch.object(local, "require_proof"), \
                         patch.object(anchor_worker, "select_runtime", return_value=runtime):
                     result = local.command_line()
                 self.assertEqual((result["mode"], result["pin"]), (mode, pin))
@@ -905,7 +906,8 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             profile = dict(runtimes=[runtime])
             def invoke(action, data):
                 argv = ["ctl", action, *map(str, args), "--source", str(source), "--pin", pin]
-                with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(data))):
+                with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(data))), \
+                        patch.object(local, "require_proof"):
                     return local.command_line()
             action = "setup" if team == self.project else "adopt"
             with self.assertRaisesRegex(ValueError, "runtime"):

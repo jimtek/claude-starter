@@ -282,29 +282,36 @@ first for adoption. Keep this order on every invocation.
    Compare both links in `.agents/skills` to their counterparts under
    `.claude/skills`. Preserve the exported script directory and every project check.
 
-   **Before activation.** The application must run `scripts/run-checks.sh --controller`
-   unpiped in a disposable copy of that approved distribution. Check the source
-   revision and the suite result. Verify the project runner separately in its
-   own disposable layout. On a missing or failed suite, stop before invoking
-   the installer. Preserve the active version. Correct the failure, recheck
-   the approved inputs and repeat before retrying setup, adoption or upgrade.
+   **Before activation.** The installer refuses without a proof that the
+   controller's own tests passed for exactly this content. Find it with:
 
-   The command reports the suite exit status. The installation checks enforce
-   source and policy restrictions and check the required local worker. They
-   do not establish that the application ran the regression suite. Confirm
+       python3 -IS "$source/scripts/anchor_local.py" prove "$home" "$project" "$team" --source "$source" --pin "$pin"
+
+   The command uses a saved proof, or looks for a pass of every controller group
+   on GitHub. The tested commit must have the same content as the approved one. A
+   revision with local changes has no such pass. Add `--run` to run the groups on
+   this computer at the same time. That took 29 minutes on a Mac with ten cores.
+   Show the user this time and let them choose. The proof is saved beside the
+   private project folders. Other projects on this computer use it too. On a
+   failed group nothing is saved, and the active version stays.
+
+   Verify the project runner separately in its own disposable layout. Confirm
    the active pin, mode and required worker after activation and on retry.
 2. For local mode read the previously approved full image ID
    (`sha256:` and 64 lowercase hexadecimal digits) from the independent
    host profile. The image must include the project tools and dependencies,
    Python 3.9+, Git 2.38+ and a POSIX shell. If the ID is missing, restore
-   the approved profile and retry. Never invoke Docker or probe a socket
-   during this step. The installed controls must check that the executable
-   and socket are outside both repositories before using either.
+   the approved profile and retry. Apart from `scripts/setup_status.py`, never
+   invoke Docker or probe a socket during this step. The installed controls must
+   check that the executable and socket are outside both repositories before
+   using either.
    The application builds one private JSON line containing `image`, optional
    `setup` and `readiness` arrays of argument lists, and for GitHub the
    exact HTTPS repository URL in `destination`. Use only commands already
    approved for the project. Never include tokens. The controller discovers
    Docker, the active Unix socket and GitHub CLI and checks the image.
+   If the user approved another Docker context, set `DOCKER_CONTEXT` to its name
+   for the installer command only. The controller saves the socket of that context.
    A trusted host with several approved engines may instead pass
    `runtimes` with absolute docker and socket paths and those same image
    and check fields per runtime. Run the isolation exercise in
@@ -409,6 +416,59 @@ refusal and retry the same action after restoring the prerequisite.
   true for the displayed proposal only after explicit approval. Return
   `"timeout"` for an uncertain write and reconcile the remote before
   retrying. No approval covers a merge or a changed proposal.
+
+### Setup status
+`python3 scripts/setup_status.py` checks each part again and prints a table. It
+changes no project file. Setup and adoption end with it, and so does an upgrade
+with `--upgrade`.
+
+| Part | Green means |
+|---|---|
+| Project checks on this computer | `scripts/run-checks.sh` passed here |
+| Project checks in the review container | the same command passed on a clean copy, with no network |
+| Repo | it exists, and the project uses it as `origin` |
+| GitHub login | the login works |
+| Docker | it answers |
+| Worker image | the approved image is available |
+| Proof for the controller's own tests | the tests passed for the installed content |
+| Installed controller | it passes its check, and its saved tools exist |
+
+- The clean copy has the files that a commit of everything would hold. Ignored
+  files, such as `.venv`, stay out.
+- "Not used" does not make the setup incomplete. It appears only for the GitHub
+  login on another Git host, and for Docker, the image and the container in
+  authenticated mode.
+- A red part gives "Setup incomplete" and names its repair. You can still work on
+  a feature. The final review and the PR stop without the controller. A new project
+  needs its repo before you can approve its setup, because the checks compare the
+  work with the default branch of `origin`.
+- The last line is the value for "Next:" in CLAUDE.md. `unchanged` keeps the line.
+- Before the installation, give the approved image with `--image` and an approved
+  Docker context with `--context`. After it, the table shows what the controller
+  uses. `--early` checks only the prerequisites.
+- A controller from before this rule has no proof and continues to work. If the
+  table finds none on GitHub either, use `prove --run` from “Local final reviews”.
+
+### Build a worker image
+The review container needs an image with the project's tools and dependencies,
+Python 3.9+, Git 2.38+ and a POSIX shell. It has no network, so install
+everything here. For a Python project, put this in a `Dockerfile` in a folder
+outside the project, and change the last line for the project's tools:
+
+    FROM python:3.13-slim
+    RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+    RUN pip install --no-cache-dir pytest ruff
+
+For another stack, start from its image and install `git` and `python3` in the
+same way. Show the user the file. After their approval, build it and read its ID,
+with `--context` after `docker` if they approved another context:
+
+    docker build -t acme-worker <folder>
+    docker image inspect --format '{{.Id}}' acme-worker
+
+The user approves the full ID that starts with `sha256:`. A new build has a new
+ID and needs a new approval. Check it with
+`python3 scripts/setup_status.py --early --image <ID>`.
 
 ### Checking the starter as the team repo
 

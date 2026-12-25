@@ -1,0 +1,1034 @@
+#!/usr/bin/env python3
+"""Tests of the setup checks: the proof for the controller's own tests."""
+import contextlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import anchor_local as local
+import setup_status
+import test_anchor_local
+from test_pr_candidate import commit, git, init
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = """on: pull_request
+jobs:
+  starter:
+    runs-on: ubuntu-latest
+  controller_1:
+    runs-on: ubuntu-latest
+  controller_2:
+    runs-on: ubuntu-latest
+  checks:
+    needs: [starter, controller_1, controller_2]
+"""
+
+
+# Each group reports its folder, its process and the tested content. It ends only after both groups started.
+GROUPS = """import os, sys, time
+from pathlib import Path
+shared, group = Path(os.environ["SHARED"]), sys.argv[1]
+report = shared / ("pending-" + group)
+report.write_text("\\n".join([os.getcwd(), str(os.getpid()), Path("app").read_text()]))
+report.rename(shared / group)
+limit = time.monotonic() + 10
+while not all((shared / name).exists() for name in "12"):
+    if time.monotonic() > limit:
+        sys.exit("the groups did not run at the same time")
+    time.sleep(0.01)
+if (shared / "wait").exists():
+    time.sleep(60)
+if (shared / ("fail-" + group)).exists():
+    sys.exit("broken example")
+"""
+
+
+def movable(pin):
+    """Return other names of a revision on main. Most of them can name other content a moment later."""
+    return "main", "refs/heads/main", "HEAD", "v1", pin[:10], pin.upper(), pin + "~0"
+
+
+def passed(name, **changes):
+    return dict(dict(name=name, status="completed", conclusion="success", app=dict(slug="github-actions")), **changes)
+
+
+class ProofTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.home = self.root / "private/projects/acme"
+        self.source = self.root / "source"
+        init(self.source)
+        git(self.source, "checkout", "-qb", "main")
+        git(self.source, "remote", "add", "origin", "https://github.com/acme/starter.git")
+        workflow = self.source / ".github/workflows/starter-checks.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text(WORKFLOW)
+        commit(self.source)
+        self.pin = self.merge("one")
+        self.requests = []
+
+    def merge(self, text, *, extra=False):
+        """Merge a pull request branch. An extra edit makes the merge differ from the tested head."""
+        git(self.source, "checkout", "-qb", "topic-" + text)
+        (self.source / "app").write_text(text)
+        commit(self.source)
+        git(self.source, "checkout", "-q", "main")
+        git(self.source, "merge", "-q", "--no-ff", "--no-commit", "topic-" + text)
+        if extra:
+            (self.source / "app").write_text("edited in the merge")
+        return commit(self.source)
+
+    def tree(self, revision):
+        return git(self.source, "rev-parse", revision + "^{tree}")
+
+    def network(self, answer):
+        """Answer each request to GitHub. An exception stands for a failed connection."""
+        def respond(request, *args, **options):
+            self.requests.append(request)
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+        return patch.object(urllib.request, "urlopen", side_effect=respond)
+
+    def runs(self, *runs, total=None):
+        return dict(total_count=len(runs) if total is None else total, check_runs=list(runs))
+
+    def complete(self):
+        return self.runs(passed("starter"), passed("controller_1"), passed("controller_2"))
+
+    def files(self):
+        return {path: path.read_bytes() for path in self.root.joinpath("private").rglob("*") if path.is_file()}
+
+    def saved(self, pin=None):
+        with self.network(self.complete()):
+            local.prove(self.home, self.source, pin or self.pin)
+        (path, data), = self.files().items()
+        return path, data
+
+    def test_github_proof_for_same_content(self):
+        # AC6: the merge has the tested content, and every group passed.
+        with self.network(self.complete()):
+            proof = local.prove(self.home, self.source, self.pin)
+        self.assertEqual(proof["tree"], self.tree(self.pin))
+        self.assertEqual(local.saved_proof(self.home, self.tree(self.pin)), proof)
+        (path, _), = self.files().items()
+        self.assertIn(self.tree(self.pin), path.name)
+        self.assertNotIn(self.project, path.parents)
+        self.assertNotIn(self.home, path.parents)
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        tested = git(self.source, "rev-parse", self.pin + "^2")
+        for request in self.requests:
+            url = request if isinstance(request, str) else request.full_url
+            self.assertTrue(url.startswith("https://api.github.com/repos/acme/starter/"), url)
+            self.assertIn(tested, url)
+            headers = {} if isinstance(request, str) else dict(request.header_items())
+            self.assertNotIn("authorization", {name.lower() for name in headers})
+        self.assertTrue(self.requests)
+
+    def test_proof_folders_are_private(self):
+        # AC6: the proof is the first file of a new computer. Folders that exist keep their permissions.
+        before = os.umask(0o022)
+        self.addCleanup(os.umask, before)
+        existing = self.root / "private"
+        existing.mkdir(mode=0o755)
+        self.saved()
+        self.assertEqual(existing.stat().st_mode & 0o777, 0o755)
+        for folder in (self.home.parent, self.home.parent / ".proofs"):
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700, folder)
+
+    def test_github_proof_refusals(self):
+        # AC6: anything other than a pass of every group for this content saves nothing.
+        one, two = passed("controller_1"), passed("controller_2")
+        answers = {
+            "missing group": self.runs(one),
+            "failed group": self.runs(one, passed("controller_2", conclusion="failure")),
+            "skipped group": self.runs(one, passed("controller_2", conclusion="skipped")),
+            "unfinished group": self.runs(one, passed("controller_2", status="in_progress", conclusion=None)),
+            "other app": self.runs(one, passed("controller_2", app=dict(slug="other-app"))),
+            "pass and failure": self.runs(one, two, passed("controller_2", conclusion="failure")),
+            "incomplete list": self.runs(one, two, total=101),
+            "no network": urllib.error.URLError("offline"),
+            "time limit": TimeoutError("slow"),
+            "request limit": urllib.error.HTTPError("https://api.github.com", 403, "limit", {}, None),
+            "cut answer": http.client.IncompleteRead(b"{"),
+            "not JSON": b"<html>",
+            "other format": [one, two],
+            "other fields": dict(total_count=2, check_runs=["controller_1", "controller_2"]),
+        }
+        for name, answer in answers.items():
+            with self.subTest(name), self.network(answer):
+                with self.assertRaisesRegex(ValueError, "prove --run"):
+                    local.prove(self.home, self.source, self.pin)
+                self.assertFalse(self.files())
+
+        edited = self.merge("two", extra=True)
+        direct = git(self.source, "rev-parse", "topic-two")
+        for name, pin in (("other tree", edited), ("no merged pull request", direct)):
+            with self.subTest(name), self.network(self.complete()):
+                with self.assertRaisesRegex(ValueError, "prove --run"):
+                    local.prove(self.home, self.source, pin)
+                self.assertFalse(self.files())
+
+        git(self.source, "remote", "set-url", "origin", "https://example.com/acme/starter.git")
+        with self.network(self.complete()), self.assertRaisesRegex(ValueError, "prove --run"):
+            local.prove(self.home, self.source, self.pin)
+        self.assertFalse(self.files())
+
+    def test_source_address_forms(self):
+        # AC6: a source that was cloned in another way has the same proof.
+        for number, address in enumerate(("git@github.com:acme/starter.git", "ssh://git@github.com/acme/starter",
+                                          "https://user:SECRET@github.com/acme/starter.git")):
+            git(self.source, "remote", "set-url", "origin", address)
+            with self.subTest(address), self.network(self.complete()):
+                home = self.root / f"private-{number}/projects/acme"
+                self.assertEqual(local.prove(home, self.source, self.pin)["tree"], self.tree(self.pin))
+                self.assertTrue(self.requests.pop().startswith("https://api.github.com/repos/acme/starter/"))
+
+    def test_revision_without_groups_has_no_proof(self):
+        # AC6: an empty list of required groups cannot pass.
+        git(self.source, "checkout", "-qb", "topic-empty")
+        (self.source / ".github/workflows/starter-checks.yml").write_text("jobs:\n  starter:\n")
+        commit(self.source)
+        git(self.source, "checkout", "-q", "main")
+        git(self.source, "merge", "-q", "--no-ff", "--no-commit", "topic-empty")
+        pin = commit(self.source)
+        with self.network(self.complete()), self.assertRaisesRegex(ValueError, "prove --run"):
+            local.prove(self.home, self.source, pin)
+        self.assertFalse(self.files())
+
+    def test_saved_proof_is_read_without_network(self):
+        # AC6: the same content needs one proof, also for another project.
+        _, data = self.saved()
+        other = self.merge("two")
+        self.requests.clear()
+        with self.network(urllib.error.URLError("offline")):
+            for home in (self.home, self.home.with_name("other")):
+                proof = local.prove(home, self.source, self.pin)
+                self.assertEqual(proof["tree"], self.tree(self.pin))
+            self.assertFalse(self.requests)
+            self.assertIsNone(local.saved_proof(self.home, self.tree(other)))
+            with self.assertRaisesRegex(ValueError, "prove --run"):
+                local.prove(self.home, self.source, other)
+        self.assertEqual(list(self.files().values()), [data])
+
+    def test_damaged_proof_does_not_count(self):
+        # AC6: a file proves only what it completely states.
+        path, data = self.saved()
+        tree = self.tree(self.pin)
+        record = json.loads(data)
+        other = json.dumps(dict(record, tree="0" * len(tree))).encode()
+        for name, damage in {"empty": b"", "cut": data[:-5], "list": b"[]", "other tree": other,
+                             "no fields": b"{}"}.items():
+            with self.subTest(name):
+                path.write_bytes(damage)
+                self.assertIsNone(local.saved_proof(self.home, tree))
+                with self.network(self.complete()):
+                    local.prove(self.home, self.source, self.pin)
+                self.assertEqual(local.saved_proof(self.home, tree), record)
+        path.rename(self.root / "elsewhere")
+        path.symlink_to(self.root / "elsewhere")
+        self.assertIsNone(local.saved_proof(self.home, tree))
+        path.unlink()
+        path.write_bytes(data)
+        path.parent.chmod(0o777)
+        self.assertIsNone(local.saved_proof(self.home, tree))
+        path.parent.chmod(0o700)
+        self.assertEqual(local.saved_proof(self.home, tree), record)
+
+    def test_failed_save_keeps_the_earlier_proof(self):
+        # AC6: a save that fails leaves no partial file.
+        self.saved()
+        before = self.files()
+        other = self.merge("two")
+        with self.network(self.complete()), patch.object(os, "replace", side_effect=OSError("full disk")):
+            with self.assertRaisesRegex(OSError, "full disk"):
+                local.prove(self.home, self.source, other)
+        self.assertEqual(self.files(), before)
+
+    def test_prove_command(self):
+        # AC6: the setup steps call the command, and it needs no registration.
+        argv = ["ctl", "prove", *map(str, (self.home, self.project, self.project)),
+                "--source", str(self.source), "--pin", self.pin]
+        with patch.object(sys, "argv", argv), self.network(self.complete()):
+            proof = local.command_line()
+        self.assertEqual(proof["tree"], self.tree(self.pin))
+        self.assertFalse(self.home.exists())
+
+    def local_run(self):
+        """Merge a revision with runnable groups. Return its pin and the folder of the group reports."""
+        shared = self.root / "shared"
+        shared.mkdir()
+        (self.source / ".github/controller_groups.py").write_text(GROUPS)
+        commit(self.source)
+        environment = patch.dict(os.environ, SHARED=str(shared))
+        environment.start()
+        self.addCleanup(environment.stop)
+        return self.merge("groups"), shared
+
+    def reports(self, shared):
+        """Return the folder, process and content of each group, and clear the reports."""
+        found = {}
+        for name in "12":
+            folder, process, content = (shared / name).read_text().split("\n")
+            found[name] = Path(folder), int(process), content
+            (shared / name).unlink()
+        return found
+
+    def test_local_run_saves_proof(self):
+        # AC6: every group runs at the same time, and the proof then needs no network.
+        pin, shared = self.local_run()
+        argv = ["ctl", "prove", *map(str, (self.home, self.project, self.project)),
+                "--source", str(self.source), "--pin", pin, "--run"]
+        with self.network(urllib.error.URLError("offline")):
+            with patch.object(sys, "argv", argv):
+                proof = local.command_line()
+            self.assertEqual(proof["tree"], self.tree(pin))
+            self.assertEqual(proof["groups"], ["controller_1", "controller_2"])
+            self.assertEqual(self.reports(shared).keys(), {"1", "2"})
+            self.assertEqual(local.prove(self.home, self.source, pin), proof)
+        self.assertFalse(self.requests)
+        self.assertFalse(list(shared.iterdir()))
+
+    def test_prove_starts_no_group_by_itself(self):
+        # AC6: the user chooses the long run.
+        pin, shared = self.local_run()
+        with self.network(urllib.error.URLError("offline")), self.assertRaisesRegex(ValueError, "prove --run"):
+            local.prove(self.home, self.source, pin)
+        self.assertFalse(list(shared.iterdir()))
+
+    def test_failed_group_saves_no_proof(self):
+        # AC6: a failure or a stop proves nothing and leaves nothing behind.
+        pin, shared = self.local_run()
+        (shared / "fail-2").touch()
+        with self.assertRaisesRegex(ValueError, "controller_2") as refusal:
+            local.prove(self.home, self.source, pin, run=True)
+        self.assertNotIn("controller_1", str(refusal.exception))
+        self.assertIn("broken example", str(refusal.exception))
+        self.assertFalse(self.files())
+        for folder, _, _ in self.reports(shared).values():
+            self.assertFalse(folder.exists())
+
+        (shared / "fail-2").unlink()
+        (shared / "wait").touch()
+        command = [sys.executable, "-IS", str(ROOT / "scripts/anchor_local.py"), "prove", str(self.home),
+                   str(self.project), str(self.project), "--source", str(self.source), "--pin", pin, "--run"]
+        # A closed terminal sends SIGHUP. The groups have their own sessions, so only the command can stop them.
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(signal=number.name):
+                child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                limit = time.monotonic() + 10
+                while not all((shared / name).exists() for name in "12"):
+                    if child.poll() is not None or time.monotonic() > limit:
+                        child.kill()
+                        self.fail(child.communicate()[1])
+                    time.sleep(0.01)
+                child.send_signal(number)
+                child.communicate(timeout=10)
+                self.assertNotEqual(child.returncode, 0)
+                self.assertFalse(self.files())
+                for folder, process, _ in self.reports(shared).values():
+                    self.assertFalse(folder.exists())
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(process, 0)
+
+    def test_local_run_uses_the_approved_revision(self):
+        # AC6: later commits and open edits in the source are not part of the approved content.
+        pin, shared = self.local_run()
+        self.merge("later")
+        (self.source / "app").write_text("open edit")
+        (self.source / ".github/controller_groups.py").write_text("raise SystemExit('open edit')")
+        before = git(self.source, "status", "--porcelain"), git(self.source, "rev-parse", "HEAD")
+        proof = local.prove(self.home, self.source, pin, run=True)
+        self.assertEqual(proof["tree"], self.tree(pin))
+        for folder, _, content in self.reports(shared).values():
+            self.assertEqual(content, "groups")
+            self.assertNotEqual(folder, self.source)
+            self.assertFalse(folder.exists())
+        self.assertEqual((git(self.source, "status", "--porcelain"), git(self.source, "rev-parse", "HEAD")), before)
+
+    def test_proof_needs_the_full_hash(self):
+        # AC6: a branch that moves during the lookup would give its old content the result of the new content.
+        pin, shared = self.local_run()
+        git(self.source, "tag", "v1", pin)
+        with self.network(self.complete()):
+            for known in (False, True):
+                if known:
+                    local.prove(self.home, self.source, pin)
+                before = self.files()
+                self.requests.clear()
+                for name in movable(pin):
+                    for run in (False, True):
+                        with self.subTest(name=name, run=run, known=known):
+                            with self.assertRaisesRegex(ValueError, "full hash"):
+                                local.prove(self.home, self.source, name, run=run)
+                            self.assertEqual(self.files(), before)
+                self.assertFalse(self.requests)
+        self.assertFalse(list(shared.iterdir()))
+
+    def test_ci_runs_this_file(self):
+        # AC6: a project without the starter's own workflow has no such job.
+        workflow = ROOT / ".github/workflows/starter-checks.yml"
+        if not workflow.exists():
+            self.skipTest("not the starter")
+        job = workflow.read_text().split("\n  verification:\n")[1].split("\n  lint:\n")[0]
+        self.assertIn("run: python3 scripts/test_setup_status.py\n", job)
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.project, self.team = self.root / "project", self.root / "team"
+        self.project.mkdir()
+        self.team.mkdir()
+        self.source, self.pin = test_anchor_local.LocalTests.distribution(self)
+        self.runtime = dict(docker="/bin/echo", socket=str(self.root / "socket"), image="sha256:" + "a" * 64)
+
+    def prove(self, home, pin):
+        tree = git(self.source, "rev-parse", pin + "^{tree}")
+        local.save_proof(home, dict(version=1, tree=tree, tested=pin, groups=["controller_1"], source="local"))
+
+    def install(self, action, home, team, pin):
+        import anchor_worker
+        argv = ["ctl", action, *map(str, (home, self.project, team)), "--source", str(self.source), "--pin", pin]
+        if action == "migrate":
+            argv += ["--mode", "local"]
+        profile = {} if action == "upgrade" else dict(runtimes=[self.runtime])
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(profile))), \
+                patch.object(anchor_worker, "select_runtime", return_value=self.runtime):
+            return local.command_line()
+
+    def files(self, home):
+        return {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
+
+    def layouts(self):
+        """Yield each installer action with a home. An upgrade starts from an older installation without a proof."""
+        for action, team in (("setup", self.project), ("adopt", self.team), ("migrate", self.project),
+                             ("migrate", self.team), ("upgrade", self.project), ("upgrade", self.team)):
+            home = self.root / f"{action}-{team.name}/projects/acme"
+            if action == "upgrade":
+                local.configure(home, self.project, team, self.source, self.pin, runtimes=[self.runtime],
+                                operation="setup" if team == self.project else "adopt")
+            yield action, team, home
+
+    def test_installer_requires_proof(self):
+        # AC6: every installer action stops before its first change.
+        old = self.pin
+        layouts = list(self.layouts())
+        (self.source / "app").write_text("next")
+        new = commit(self.source)
+        for action, team, home in layouts:
+            with self.subTest(action=action, layout=team.name):
+                before = self.files(home)
+                for case in ("no proof", "proof for other content"):
+                    if case != "no proof":
+                        self.prove(home, old)
+                    with self.assertRaisesRegex(ValueError, "prove"):
+                        self.install(action, home, team, new)
+                    self.assertEqual(self.files(home), before)
+                    self.assertEqual(home.exists(), action == "upgrade")
+
+    def test_installer_accepts_proof(self):
+        # AC6: the same four actions install the approved revision with its proof.
+        layouts = list(self.layouts())
+        (self.source / "app").write_text("next")
+        new = commit(self.source)
+        for action, team, home in layouts:
+            with self.subTest(action=action, layout=team.name):
+                self.prove(home, new)
+                self.assertEqual(self.install(action, home, team, new)["pin"], new)
+
+    def test_proof_needs_the_full_hash(self):
+        # AC6: the installer stops before its first change, also with a proof for that content.
+        layouts = list(self.layouts())
+        git(self.source, "checkout", "-qB", "main")
+        (self.source / "app").write_text("next")
+        new = commit(self.source)
+        git(self.source, "tag", "v1", new)
+        for action, team, home in layouts:
+            self.prove(home, new)
+            before = self.files(home)
+            for name in movable(new):
+                with self.subTest(action=action, layout=team.name, name=name):
+                    with self.assertRaisesRegex(ValueError, "full hash"):
+                        self.install(action, home, team, name)
+                    self.assertEqual(self.files(home), before)
+                    self.assertEqual(home.exists(), action == "upgrade")
+
+    def test_older_installation_continues(self):
+        # AC6: a controller from before this rule needs no proof to run.
+        for action, team, home in self.layouts():
+            if action == "upgrade":
+                with self.subTest(layout=team.name):
+                    result = subprocess.run(
+                        [sys.executable, "-IS", local.status(home, self.project, team)["controller"], "status",
+                         *map(str, (home, self.project, team))], capture_output=True, text=True)
+                    self.assertEqual(json.loads(result.stdout or "{}").get("pin"), self.pin, result.stderr)
+                    self.assertFalse(local.proof_path(home, "x").parent.exists())
+
+
+IMAGE = "sha256:" + "a" * 64
+# STATE holds the condition of the fake tools: contexts, engines, images and a login.
+DOCKER = """#!/bin/sh
+state='STATE'
+echo "$*" >> "$state/docker.log"
+engine=$(basename "${DOCKER_HOST:-$(cat "$state/active")}")
+case $1 in
+  --context) engine=$2; shift 2 ;;
+  -H) engine=$(basename "$2"); shift 2 ;;
+esac
+[ ! -e "$state/hang" ] || exec sleep 30
+case "$1 $2" in
+  "context ls") cat "$state/contexts"; exit ;;
+  "context inspect") case $3 in --*) ;; *) engine=$3 ;; esac; echo "unix://$state/$engine"; exit ;;
+esac
+[ -e "$state/engine-$engine" ] || exit 1
+case "$1 $2" in
+  "version "*) echo 29 ;;
+  "image inspect") grep -x "$5" "$state/images" ;;
+  "run --name")
+    case "$*" in
+      *" load") rm -rf "$state/copy" && mkdir "$state/copy" && tar -xf - -C "$state/copy" ;;
+      *) echo "checks ran" >&2; [ ! -e "$state/fail" ] ;;
+    esac ;;
+  "rm -f" | "volume create" | "volume rm") ;;
+  *) exit 1 ;;
+esac
+"""
+GH = """#!/bin/sh
+[ -e 'STATE/login' ]
+"""
+
+
+class Fixture:
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.state, tools = self.root / "state", self.root / "tools"
+        self.temporary = self.root / "temporary"
+        self.temporary.mkdir()
+        self.state.mkdir()
+        tools.mkdir()
+        for name, text in (("docker", DOCKER), ("gh", GH)):
+            (tools / name).write_text(text.replace("STATE", str(self.state)))
+            (tools / name).chmod(0o755)
+        self.tools = tools
+        (self.state / "active").write_text("default\n")
+        (self.state / "contexts").write_text("default\nother\n")
+        (self.state / "images").write_text(IMAGE + "\n")
+        for name in ("engine-default", "login"):
+            (self.state / name).touch()
+        self.project = self.repo("project")
+        for change in (patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", HOME=str(self.root / "user")),
+                       patch.object(tempfile, "tempdir", str(self.temporary)),
+                       patch.object(setup_status, "PROJECT", self.project)):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def repo(self, name):
+        path = self.root / name
+        init(path)
+        git(path, "remote", "add", "origin", "https://github.com/acme/app.git")
+        (path / "CLAUDE.md").write_text("## Current work\n- Next: /anchor setup\n")
+        commit(path)
+        return path
+
+    def show(self, *argv):
+        """Return the exit code, the status of each part and the complete output."""
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = setup_status.main(list(argv))
+        parts = {}
+        for line in output.getvalue().splitlines():
+            if line and line[0] in "🟢🔴⚪":
+                name, _, rest = line[2:].partition(": ")
+                parts[name] = rest.partition(".")[0], rest.partition(". ")[2]
+        return code, parts, output.getvalue()
+
+    def colors(self, parts):
+        return {name: status for name, (status, _) in parts.items()}
+
+    def companion(self):
+        """Give the project a separate code repo, as an adopted project has."""
+        team = self.repo("team")
+        (self.project / "docs").mkdir()
+        (self.project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n- Default branch: `main`.\n")
+        commit(self.project)
+        return team
+
+    def state_of(self, *repos):
+        """Return everything that Git and the disk hold for these repos."""
+        return [(git(repo, "status", "--porcelain", "--ignored"), git(repo, "for-each-ref"),
+                 (repo / ".git/index").read_bytes(), (repo / ".git/HEAD").read_text(),
+                 {path: path.read_bytes() for path in repo.rglob("*") if path.is_file() and ".git" not in path.parts})
+                for repo in repos]
+
+    def runtime(self):
+        return dict(docker=str(self.tools / "docker"), socket=str(self.state / "default"), image=IMAGE)
+
+    def early(self, *argv):
+        return self.show("--early", "--image", IMAGE, *argv)
+
+
+class StatusTests(Fixture, unittest.TestCase):
+    def test_early_missing_parts(self):
+        # AC1: each missing part is red with its repair, and the others stay green.
+        green = {"Docker": "green", "GitHub login": "green", "Worker image": "green"}
+        code, parts, _ = self.early()
+        self.assertEqual((code, self.colors(parts)), (0, green))
+
+        (self.state / "login").unlink()
+        code, parts, _ = self.early()
+        self.assertEqual((code, self.colors(parts)), (1, dict(green, **{"GitHub login": "red"})))
+        self.assertIn("gh auth login", parts["GitHub login"][1])
+        (self.state / "login").touch()
+
+        (self.state / "images").write_text("")
+        for argv in (["--early", "--image", IMAGE], ["--early"], ["--early", "--image", "worker:latest"]):
+            with self.subTest(argv=argv):
+                code, parts, _ = self.show(*argv)
+                self.assertEqual((code, self.colors(parts)), (1, dict(green, **{"Worker image": "red"})))
+                self.assertIn("docs/workflow.md", parts["Worker image"][1])
+
+        (self.state / "engine-default").unlink()
+        code, parts, _ = self.early()
+        self.assertEqual((code, self.colors(parts)), (1, dict(green, Docker="red", **{"Worker image": "red"})))
+        self.assertIn("Start it", parts["Docker"][1])
+        self.assertIn("Docker", parts["Worker image"][1])
+
+        # A system folder can hold a real Docker, as on GitHub's runner. Leave only Git.
+        only_git = self.root / "only-git"
+        only_git.mkdir()
+        (only_git / "git").symlink_to(shutil.which("git"))
+        with patch.dict(os.environ, PATH=str(only_git)):
+            code, parts, _ = self.early()
+        self.assertEqual((code, self.colors(parts)), (1, dict.fromkeys(green, "red")))
+        self.assertIn("Install", parts["Docker"][1])
+
+    def test_other_docker_context_is_named(self):
+        # AC1: the user approves the working context. The active one stays selected.
+        (self.state / "engine-default").rename(self.state / "engine-other")
+        code, parts, _ = self.early()
+        self.assertEqual((code, parts["Docker"][0]), (1, "red"))
+        self.assertIn("--context other", parts["Docker"][1])
+        code, parts, _ = self.early("--context", "other")
+        self.assertEqual((code, parts["Docker"][0], parts["Worker image"][0]), (0, "green", "green"))
+        self.assertNotIn("context use", (self.state / "docker.log").read_text())
+
+    def test_tool_without_an_answer(self):
+        # AC1: a tool that hangs is red, and the other parts still appear.
+        (self.state / "hang").touch()
+        with patch.object(setup_status, "LIMIT", 0.5):
+            code, parts, _ = self.early()
+        self.assertEqual((code, parts["Docker"][0], parts["GitHub login"][0]), (1, "red", "green"))
+
+    def test_unreadable_answer(self):
+        # AC4: an answer that is not text cannot verify a part.
+        self.assertIsNone(setup_status.ask("printf", "\\377"))
+
+    def test_github_address_forms(self):
+        # AC4: every form of a GitHub address needs the login. No other host does.
+        github = ("https://github.com/a/b.git", "https://github.com/a/b", "https://github.com/a/b/",
+                  "https://user@github.com/a/b.git", "https://user:SECRET@github.com/a/b.git",
+                  "https://GitHub.com/A/B.git", "https://www.github.com/a/b", "git@github.com:a/b.git",
+                  "github.com:a/b.git", "ssh://git@github.com/a/b.git", "ssh://git@github.com:22/a/b.git",
+                  "ssh://git@ssh.github.com:443/a/b.git", "git://github.com/a/b.git")
+        others = ("https://gitlab.com/a/b.git", "https://notgithub.com/a/b.git",
+                  "https://github.com.example.org/a/b.git", "https://github.example.org/a/b.git",
+                  "https://gitlab.com/github.com/b.git", "git@gitlab.com:github.com/b.git", "/srv/git/b.git")
+        for expected, addresses in (("green", github), ("not used", others)):
+            for address in addresses:
+                with self.subTest(address):
+                    self.assertEqual(setup_status.check_login(address)[0], expected)
+
+    def test_early_check_changes_nothing(self):
+        # AC1: the check reads the project and the tools only.
+        def state():
+            return {path: path.read_bytes() for path in self.root.rglob("*")
+                    if path.is_file() and path.name != "docker.log"}
+        before = state()
+        self.early()
+        self.assertEqual(state(), before)
+
+    def test_clean_copy_contents(self):
+        # AC3: the copy has what a commit of everything would hold, and nothing else.
+        for repo in (self.project, self.companion()):
+            with self.subTest(repo=repo.name):
+                for name in ("changed", "deleted", "removed"):
+                    (repo / name).write_text("old")
+                (repo / ".gitignore").write_text(".venv/\n")
+                commit(repo)
+                git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+                (repo / "changed").write_text("new")
+                (repo / "deleted").unlink()
+                git(repo, "rm", "-q", "--cached", "removed")
+                (repo / "removed").unlink()
+                (repo / "folder with space").mkdir()
+                script = repo / "folder with space/new"
+                script.write_text("new")
+                script.chmod(0o755)
+                (repo / "link").symlink_to("changed")
+                (repo / ".venv/bin").mkdir(parents=True)
+                (repo / ".venv/bin/tool").touch()
+                before = self.state_of(repo)
+                copy = self.root / ("copy-" + repo.name)
+                setup_status.clean_copy(repo, copy)
+                expected = {".gitignore", "CLAUDE.md", "changed", "folder with space/new", "link"}
+                found = {str(path.relative_to(copy)) for path in copy.rglob("*")
+                         if not path.is_dir() and ".git" not in path.relative_to(copy).parts}
+                self.assertEqual(found - {"docs/adopted-repo.md"}, expected)
+                self.assertEqual((copy / "changed").read_text(), "new")
+                self.assertTrue((copy / "link").is_symlink())
+                self.assertTrue(os.access(copy / "folder with space/new", os.X_OK))
+                self.assertEqual(git(copy, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD"))
+                self.assertEqual(git(copy, "rev-parse", "refs/remotes/origin/main"), git(repo, "rev-parse", "HEAD"))
+                self.assertEqual(self.state_of(repo), before)
+
+    def test_container_check_result(self):
+        # AC3: the exit code of the project checks in the container decides.
+        for team in (self.project, self.companion()):
+            with self.subTest(team=team.name):
+                (team / "open edit").write_text("new")
+                before = self.state_of(self.project, team)
+                (self.state / "docker.log").write_text("")
+                self.assertEqual(setup_status.check_container(team, self.runtime())[0], "green")
+                log = (self.state / "docker.log").read_text().splitlines()
+                checks, = [line for line in log if "run-checks.sh" in line]
+                self.assertIn("--network=none", checks)
+                self.assertIn(IMAGE, checks)
+                copy = self.state / "copy/tree"
+                where = checks.split("-w /work/tree/")[1].split(" ")[0]
+                self.assertTrue((copy / where / "CLAUDE.md").is_file())
+                if team != self.project:
+                    self.assertTrue((copy / where / "../team/open edit").resolve().is_file())
+                (self.state / "fail").touch()
+                status, text = setup_status.check_container(team, self.runtime())
+                self.assertEqual(status, "red")
+                self.assertIn("by name", text)
+                report = Path(text.split("Read ")[1].split(".log")[0] + ".log")
+                self.assertIn("checks ran", report.read_text())
+                (self.state / "fail").unlink()
+                self.assertEqual(self.state_of(self.project, team), before)
+
+    def test_container_check_removes_its_copy(self):
+        # AC3: a pass and a failure leave no copy of the project behind.
+        setup_status.check_container(self.project, self.runtime())
+        self.assertEqual(list(self.temporary.iterdir()), [])
+        (self.state / "fail").touch()
+        setup_status.check_container(self.project, self.runtime())
+        log, = [path for path in self.temporary.rglob("*") if path.is_file()]
+        self.assertEqual(log.name, "container.log")
+
+
+PARTS = ("Project checks on this computer", "Project checks in the review container", "Repo", "GitHub login",
+         "Docker", "Worker image", "Proof for the controller's own tests", "Installed controller")
+
+
+class TableTests(Fixture, unittest.TestCase):
+    """Run the complete table on an installed project."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = self.root / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", self.remote], check=True)
+        rewrite = f"url.{self.remote}.insteadOf"
+        for repo in (self.project, self.companion()):
+            git(repo, "config", rewrite, "https://github.com/acme/app.git")
+            (repo / "scripts").mkdir()
+            (repo / "scripts/run-checks.sh").write_text("#!/bin/sh\n[ ! -e '%s/broken' ]\n" % self.state)
+            (repo / "scripts/run-checks.sh").chmod(0o755)
+            commit(repo)
+        self.adopted = (self.project / "docs/adopted-repo.md").read_text()
+        self.source, _ = test_anchor_local.LocalTests.distribution(self)
+        # The installed worker has its own limits, as a controller with a local change has.
+        worker = (ROOT / "scripts/anchor_worker.py").read_text()
+        (self.source / "scripts/anchor_worker.py").write_text(worker.replace("--cpus=2", "--cpus=8"))
+        self.pin = commit(self.source)
+        github = patch.object(local, "github_groups", side_effect=ValueError("no pass"))
+        self.github = github.start()
+        self.addCleanup(github.stop)
+
+    def layout(self, companion, *, mode="local", proof=True):
+        """Install the controller for a standalone project or a companion."""
+        record = self.project / "docs/adopted-repo.md"
+        if companion:
+            record.write_text(self.adopted)
+        else:
+            record.unlink(missing_ok=True)
+        team = self.root / "team" if companion else self.project
+        home = self.root / f"user/.local/share/anchor/projects/{team.name}-{mode}"
+        local.configure(home, self.project, team, self.source, self.pin, operation="adopt" if companion else "setup",
+                        runtimes=[self.runtime()], mode=mode,
+                        github=dict(gh=str(self.tools / "gh"), destination="https://github.com/acme/app.git"))
+        if proof:
+            tree = git(self.source, "rev-parse", self.pin + "^{tree}")
+            local.save_proof(home, dict(version=1, tree=tree, tested=self.pin, groups=["one"], source="local"))
+        return home, team
+
+    def table(self, *argv):
+        code, parts, text = self.show(*argv)
+        self.assertEqual(tuple(parts), PARTS)
+        for name, (status, repair) in parts.items():
+            self.assertTrue(repair, name)
+        red = {name for name, (status, _) in parts.items() if status == "red"}
+        self.assertEqual(code, 1 if red else 0)
+        self.assertIn("Setup incomplete" if red else "Setup complete", text)
+        return red, parts, text.splitlines()[-1]
+
+    def test_each_part_red(self):
+        # AC4: one part is missing or failed at a time. A part that depends on it names it.
+        computer, container, repo, login, docker, image, proof, controller = PARTS
+        home, _ = self.layout(False)
+        self.assertEqual(self.table()[0], set())
+
+        def moved(path):
+            path.rename(path.with_name("moved"))
+            return lambda: path.with_name("moved").rename(path)
+
+        def written(path, text):
+            before = path.read_bytes() if path.exists() else None
+            path.write_text(text)
+            return lambda: path.unlink() if before is None else path.write_bytes(before)
+
+        def origin(url):
+            git(self.project, "remote", "set-url", "origin", url)
+            return lambda: git(self.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+
+        tree = git(self.source, "rev-parse", self.pin + "^{tree}")
+        tools = json.loads((home / "github.json").read_text())
+        cases = {
+            "broken check": (lambda: written(self.state / "broken", ""), {computer}, "run-checks.sh"),
+            "container": (lambda: written(self.state / "fail", ""), {container}, "by name"),
+            "repo is gone": (lambda: moved(self.remote), {repo}, "access"),
+            "starter": (lambda: origin("https://github.com/jimtek/claude-starter.git"), {repo}, "own repo"),
+            "login": (lambda: moved(self.state / "login"), {login}, "gh auth login"),
+            "docker": (lambda: moved(self.state / "engine-default"), {docker, image, container}, "Docker"),
+            "image": (lambda: written(self.state / "images", ""), {image, container}, "worker image"),
+            "proof": (lambda: moved(local.proof_path(home, tree)), {proof}, "prove --run"),
+            "controller": (lambda: written(home / "current", "{}"), {controller, proof}, "controller"),
+            "moved tool": (lambda: written(home / "github.json", json.dumps(dict(tools, gh="/missing/gh"))),
+                           {controller}, "/missing/gh"),
+            "moved docker": (lambda: written(home / "runtimes.json", json.dumps(
+                [dict(self.runtime(), docker="/missing/docker")])), {controller}, "/missing/docker"),
+        }
+        for name, (damage, expected, repair) in cases.items():
+            with self.subTest(name):
+                restore = damage()
+                red, parts, _ = self.table()
+                self.assertEqual(red, expected)
+                for part in red:
+                    self.assertRegex(parts[part][1].lower(), "(?i)" + repair.replace("worker image", "image"))
+                restore()
+        # The same part was green before, so an earlier result does not count.
+        self.assertEqual(self.table()[0], set())
+        git(self.project, "remote", "remove", "origin")
+        self.assertEqual(self.table()[0], {repo})
+
+    def test_project_without_a_controller(self):
+        # AC4: before the installation, the approved image and context come from the command.
+        (self.project / "docs/adopted-repo.md").unlink()
+        red, _, _ = self.table("--image", IMAGE)
+        self.assertEqual(red, set(PARTS[6:]))
+        (self.state / "engine-default").rename(self.state / "engine-other")
+        red, _, _ = self.table("--image", IMAGE, "--context", "other")
+        self.assertEqual(red, set(PARTS[6:]))
+
+    def test_repo_line_names_the_repair(self):
+        # AC4: the repair fits the layout. An address can hold a token, so the table never shows it.
+        self.layout(False)
+        repo, address = PARTS[2], "https://user:SECRET@github.com/acme/app.git"
+        git(self.project, "remote", "set-url", "origin", address)
+        git(self.project, "config", "--add", f"url.{self.remote}.insteadOf", address)
+        self.assertEqual(self.table()[0], set())
+        self.remote.rename(self.root / "moved")
+        _, parts, text = self.show()
+        self.assertEqual(parts[repo][0], "red")
+        self.assertNotIn("SECRET", text)
+        (self.root / "moved").rename(self.remote)
+
+        starter = "https://gitlab.com/acme/starter.git"
+        (self.project / ".anchor").mkdir()
+        (self.project / ".anchor/starter.json").write_text(json.dumps(dict(source=starter)))
+        self.assertEqual(setup_status.check_repo(self.project, "https://gitlab.com/acme/app.git")[0], "green")
+        self.assertIn("starter itself", setup_status.check_repo(self.project, starter)[1])
+
+        _, team = self.layout(True)
+        git(team, "remote", "remove", "origin")
+        status, text = self.show()[1][repo]
+        self.assertEqual(status, "red")
+        self.assertIn("team", text)
+        self.assertNotIn("/anchor setup", text)
+        team.rename(self.root / "moved-team")
+        status, text = self.show()[1][repo]
+        self.assertEqual(status, "red")
+        self.assertIn(str(team), text)
+        self.assertIn("/anchor setup", text)
+
+    def test_table_shows_what_the_controller_uses(self):
+        # AC4: after the installation, an option cannot turn a part green. An early check can try other values.
+        self.layout(False)
+        (self.state / "engine-default").rename(self.state / "engine-other")
+        red, _, _ = self.table("--context", "other", "--image", IMAGE)
+        self.assertEqual(red, {PARTS[1], PARTS[4], PARTS[5]})
+        code, parts, _ = self.show("--early", "--context", "other")
+        self.assertEqual((code, set(self.colors(parts).values())), (0, {"green"}))
+
+    def test_container_uses_the_installed_worker(self):
+        # AC3, AC4: the container has the limits of a review. Before the installation, the project's copy has them.
+        def limits():
+            log = self.state / "docker.log"
+            checks = [line for line in log.read_text().splitlines() if "run-checks.sh" in line]
+            log.write_text("")
+            return {word for line in checks for word in line.split() if word.startswith("--cpus")}
+
+        (self.project / "docs/adopted-repo.md").unlink()
+        self.table("--image", IMAGE)
+        self.assertEqual(limits(), {"--cpus=2"})
+        for companion in (False, True):
+            with self.subTest(companion=companion):
+                self.layout(companion)
+                self.assertEqual(self.table()[0], set())
+                self.assertEqual(limits(), {"--cpus=8"})
+
+    def test_proof_on_github_counts(self):
+        # AC4, AC6: an older installation has no saved proof. The table looks and saves nothing.
+        home, _ = self.layout(True, proof=False)
+        self.assertEqual(self.table()[0], {PARTS[6]})
+        self.github.side_effect = None
+        self.assertEqual(self.table()[0], set())
+        self.assertEqual(self.github.call_args.args[2], "https://github.com/jimtek/claude-starter.git")
+        self.assertFalse(local.proof_path(home, "x").parent.exists())
+
+    def test_parts_not_used(self):
+        # AC4: only these parts can be "not used", and they do not make the setup incomplete.
+        self.layout(False, mode="authenticated")
+        (self.state / "engine-default").unlink()
+        red, parts, _ = self.table()
+        self.assertEqual(red, set())
+        self.assertEqual({name for name, (status, _) in parts.items() if status == "not used"},
+                         {PARTS[1], PARTS[4], PARTS[5]})
+        (self.state / "engine-default").touch()
+        self.layout(True)
+        team = self.root / "team"
+        git(team, "remote", "set-url", "origin", "https://gitlab.com/acme/app.git")
+        git(team, "config", f"url.{self.remote}.insteadOf", "https://gitlab.com/acme/app.git")
+        (self.state / "login").unlink()
+        red, parts, _ = self.table()
+        self.assertEqual(red, set())
+        self.assertEqual({name for name, (status, _) in parts.items() if status == "not used"}, {PARTS[3]})
+
+    def test_result_and_next_line(self):
+        # AC5: the value agrees with the table and keeps work in progress.
+        self.layout(False)
+        guide = self.project / "CLAUDE.md"
+        cases = [("/anchor setup", (), "/anchor brief", "/anchor setup"),
+                 ("/anchor setup ../team", (), "/anchor brief", "/anchor setup"),
+                 ("/anchor build T2", (), "unchanged", "unchanged"),
+                 ("/anchor build T2", ("--upgrade",), "unchanged", "unchanged"),
+                 ("/anchor setup", ("--upgrade",), "unchanged", "unchanged")]
+        for line, argv, green, red in cases:
+            guide.write_text(f"## Current work\n- Next: {line}\n")
+            with self.subTest(line=line, argv=argv):
+                self.assertEqual(self.table(*argv)[2], "Next: " + green)
+                (self.state / "login").unlink()
+                self.assertEqual(self.table(*argv)[2], "Next: " + red)
+                (self.state / "login").touch()
+
+    def test_table_changes_no_project_file(self):
+        # AC4: in both layouts, after a pass and after a failure.
+        for companion in (False, True):
+            _, team = self.layout(companion)
+            with self.subTest(companion=companion):
+                before = self.state_of(self.project, team)
+                self.table()
+                (self.state / "fail").touch()
+                (self.state / "broken").touch()
+                self.table()
+                (self.state / "fail").unlink()
+                (self.state / "broken").unlink()
+                self.assertEqual(self.state_of(self.project, team), before)
+
+
+class InstructionTests(unittest.TestCase):
+    def read(self, name):
+        return ROOT.joinpath(".claude/skills/anchor", name).read_text()
+
+    def test_help_names_goal_limit(self):
+        # AC7: the limit is in the text before the sections, so each reader sees it.
+        introduction = self.read("help.md").split("\n## ")[0]
+        self.assertIn("Only a command that you type can start `/anchor`. A `/goal` cannot start it.", introduction)
+
+    def test_setup_actions_name_the_commands(self):
+        # AC1, AC5: the early check comes first, then the numbered installation, then the table.
+        for name, change, action in (("setup.md", "\n1. Interview me", "setup"),
+                                     ("adopt.md", "\n1. Check that the path", "adopt"),
+                                     ("upgrade.md", "\n2. Identify the upstream", "upgrade")):
+            with self.subTest(name):
+                text = self.read("actions/" + name)
+                self.assertNotIn("--controller", text)
+                early = text.index("scripts/setup_status.py --early")
+                self.assertLess(early, text.index(change))
+                install = re.search(r"(?m)^[0-9]+[.] Install the controller", text)
+                self.assertTrue(install)
+                step = text[install.start():]
+                self.assertLess(step.index("`prove`"), step.index(f"`{action}`"))
+                self.assertLess(step.index(f"`{action}`"), step.index("python3 scripts/setup_status.py"))
+                self.assertIn("Setup incomplete", step)
+                self.assertNotIn("/anchor brief <first feature>` again", step)
+        for name in ("setup.md", "adopt.md"):
+            # Without an installation, the table knows the approved image and context only from its options.
+            table = self.read("actions/" + name).split("\n10. ")[1].split("\n11. ")[0]
+            self.assertIn("`--image`", table)
+            self.assertIn("`--context`", table)
+            self.assertNotRegex(self.read("actions/" + name), r'"Next:" in\s+CLAUDE.md\s+to `/anchor brief <')
+        # The checker reads the approval of a project from a commit. Without a repo it refuses the approval.
+        setup = " ".join(self.read("actions/setup.md").split())
+        self.assertNotIn("commit once it passes", setup)
+        self.assertRegex(setup, "Commit on this branch, then run `scripts/check-starter.sh`")
+        self.assertRegex(setup, "If I say no, .*cannot be approved until the repo exists")
+        guide = ROOT.joinpath("docs/workflow.md").read_text()
+        for heading in ("### Setup status", "### Build a worker image"):
+            self.assertIn("\n" + heading + "\n", guide)
+
+    def test_setup_says_what_a_no_and_a_red_part_do(self):
+        # AC2, AC5: these two instructions have no live proof, so keep them in the steps that need them.
+        setup = " ".join(self.read("actions/setup.md").split())
+        repo = setup.split(" 8. ")[1].split(" 9. ")[0]
+        self.assertIn("If I say no, create and push nothing.", repo)
+        self.assertIn("Offer to push and open a PR, and name each red part in its text.", setup.split(" 11. ")[1])
+
+    def test_setup_says_how_to_commit_a_repair(self):
+        # AC3, AC5: the checker refuses a separate repair commit after the approval of SPEC.md.
+        setup = " ".join(self.read("actions/setup.md").split())
+        self.assertIn("Repair after the approval", setup)
+        rule = setup.split("Repair after the approval", 1)[1].split("Before the interview:")[0]
+        before, after = rule.split("After the merge", 1)
+        self.assertRegex(before, "Before the merge.* one commit on a new branch from `main`")
+        self.assertRegex(after, "setup task .*`Tests: scripts/run-checks.sh`")
+        last = setup.split(" 11. ")[1]
+        self.assertNotIn("correct the setup and commit again", last)
+        self.assertEqual(last.count("“Repair after the approval”"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

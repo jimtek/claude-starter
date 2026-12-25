@@ -64,6 +64,8 @@ jobs:
         run: python3 scripts/test_risk.py
       - name: Test the merge check
         run: python3 scripts/test_merge_check.py
+      - name: Test the setup checks
+        run: python3 scripts/test_setup_status.py
 
   lint:
     if: github.repository == 'jimtek/claude-starter'

@@ -1,5 +1,5 @@
 """Private controller installed from the independently approved distribution."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import hashlib
 import json
@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1517,6 +1519,147 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         return found
 
 
+def proof_path(home, tree):
+    """Projects on this computer share a proof. Its name is the content that it covers."""
+    return home.parent / ".proofs" / (tree + ".json")
+
+
+def saved_proof(home, tree):
+    """Return the saved proof for exactly this content, or None."""
+    path = proof_path(home, tree)
+    try:
+        folder = path.parent.lstat()
+        if (not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.getuid() or folder.st_mode & 0o077
+                or not stat.S_ISREG(path.lstat().st_mode)):
+            return None
+        proof = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    valid = isinstance(proof, dict) and proof.get("version") == 1 and proof.get("tree") == tree and proof.get("groups")
+    return proof if valid else None
+
+
+def save_proof(home, proof):
+    path = proof_path(home, proof["tree"])
+    # A mode applies to the last folder only, so create each missing folder on its own.
+    for folder in reversed([path.parent, *path.parent.parents]):
+        folder.mkdir(mode=0o700, exist_ok=True)
+    prior = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+    atomic_save(path, json.dumps(proof).encode(), prior)
+    if saved_proof(home, proof["tree"]) != proof:
+        raise ValueError(f"make {path.parent} private to your account and retry")
+    return proof
+
+
+def github_name(url):
+    """Return OWNER/NAME in lowercase for each form of an address on github.com, or None."""
+    found = re.fullmatch(r"(?:[a-z+]+://)?(?:[^/@]*@)?(?:www[.]|ssh[.])?github[.]com(?::[0-9]+/|[:/])"
+                         r"([\w.-]+/[\w.-]+?)(?:[.]git)?/?", (url or "").lower())
+    return found and found[1]
+
+
+def controller_groups(source, pin):
+    workflow = distribution_git(source, "show", pin + ":.github/workflows/starter-checks.yml").decode()
+    groups = re.findall(r"^  (controller_[0-9]+):$", workflow, re.M)
+    if not groups:
+        raise ValueError("this revision has no controller test groups")
+    return groups
+
+
+def github_groups(source, pin, url=None):
+    """Return the tested commit and its groups, or raise when GitHub does not prove this content."""
+    import http.client
+    import urllib.request
+
+    def read(*args):
+        return distribution_git(source, *args).decode().strip()
+
+    groups = controller_groups(source, pin)
+    name = github_name(url or read("remote", "get-url", "origin"))
+    try:
+        tested = read("rev-parse", "--verify", pin + "^2")
+        same = read("rev-parse", tested + "^{tree}") == read("rev-parse", pin + "^{tree}")
+    except ValueError:
+        same = False
+    if not name or not same:
+        raise ValueError("no tested pull request has this content")
+    request = f"https://api.github.com/repos/{name}/commits/{tested}/check-runs?per_page=100"
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            answer = json.load(response)
+    except http.client.HTTPException as error:
+        raise ValueError("GitHub sent an incomplete answer") from error
+    runs = [run for run in answer["check_runs"] if run["name"] in groups]
+    if (answer["total_count"] != len(answer["check_runs"]) or {run["name"] for run in runs} != set(groups)
+            or any(run["conclusion"] != "success" or run["app"]["slug"] != "github-actions" for run in runs)):
+        raise ValueError("a controller group has no pass on GitHub")
+    return tested, groups
+
+
+def local_groups(source, pin):
+    """Run every controller group of the approved revision here, or raise when one fails."""
+    groups = controller_groups(source, pin)
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder) / "source"
+        copy.mkdir()
+        distribution_git(copy, "init", "-q")
+        distribution_git(copy, "fetch", "-q", "--no-tags", source.resolve(strict=True), pin)
+        distribution_git(copy, "checkout", "-q", "--detach", pin)
+        runs = []
+        try:
+            for group in groups:
+                log = Path(folder) / group
+                with log.open("wb") as stream:
+                    command = [sys.executable, "-B", ".github/controller_groups.py", group.rpartition("_")[2]]
+                    # A group starts its own processes. One session per group lets a stop reach all of them.
+                    runs.append((group, log, subprocess.Popen(
+                        command, cwd=copy, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                        start_new_session=True)))
+            failed = [(group, log) for group, log, run in runs if run.wait()]
+        finally:
+            for _, _, run in runs:
+                if run.poll() is None:
+                    # A group that ends at this moment must not protect the others from the stop.
+                    with suppress(OSError):
+                        os.killpg(run.pid, signal.SIGKILL)
+                    run.wait()
+        if failed:
+            raise ValueError("\n".join(f"{group} failed:\n{log.read_text(errors='replace')[-2000:]}"
+                                       for group, log in failed))
+    return groups
+
+
+def approved_tree(source, pin):
+    """Return the content of the approved revision. A branch can move between two reads, a full hash cannot."""
+    if not re.fullmatch(HASH, pin):
+        raise ValueError("expected the full hash of the approved commit")
+    return distribution_git(source, "rev-parse", "--verify", pin + "^{tree}").decode().strip()
+
+
+def prove(home, source, pin, *, run=False):
+    """Find a pass of every controller group for the content of the approved revision."""
+    tree = approved_tree(source, pin)
+    proof = saved_proof(home, tree)
+    if proof:
+        return proof
+    if run:
+        groups = local_groups(source, pin)
+        return save_proof(home, dict(version=1, tree=tree, tested=pin, groups=groups, source="local"))
+    try:
+        tested, groups = github_groups(source, pin)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"no proof on GitHub for {pin}: {error}. "
+                         "Retry, or run the tests here with prove --run") from error
+    return save_proof(home, dict(version=1, tree=tree, tested=tested, groups=groups, source="github"))
+
+
+def require_proof(home, source, pin):
+    """Stop an installation when no saved proof covers the content of the approved revision."""
+    tree = approved_tree(source, pin)
+    if not saved_proof(home, tree):
+        raise ValueError(f"no proof that the controller tests passed for {pin}. Use prove, then retry")
+
+
 def configure(home, project, team, source, pin, *, operation, runtimes, mode=None, github=None):
     """Run only from the approved distribution. The application supplies its runtime profile."""
     args = home, project, team
@@ -1692,13 +1835,14 @@ def command_line():
     import argparse
     parser = argparse.ArgumentParser()
     setup = ("setup", "adopt", "upgrade", "migrate")
-    parser.add_argument("action", choices=(*setup, "status", "review", "pr", "decide", "readiness"))
+    parser.add_argument("action", choices=(*setup, "prove", "status", "review", "pr", "decide", "readiness"))
     for root in ("home", "project", "team"):
         parser.add_argument(root, type=Path)
     parser.add_argument("--source", type=Path)
     parser.add_argument("--pin")
     parser.add_argument("--mode", choices=("local", "authenticated"))
     parser.add_argument("--feature")
+    parser.add_argument("--run", action="store_true")
     parser.add_argument("--base")
     opts = parser.parse_args()
     args = opts.home, opts.project.resolve(strict=True), opts.team.resolve(strict=True)
@@ -1714,8 +1858,17 @@ def command_line():
                     raise ValueError("restore the private worker profile")
                 profile["runtimes"] = json.loads(record.read_bytes())
             profile = local_profile(profile, roots(*args))
+        require_proof(opts.home, opts.source, opts.pin)
         return configure(*args, opts.source, opts.pin, operation=opts.action, mode=opts.mode,
                          runtimes=profile.get("runtimes", []), github=profile.get("github"))
+    if opts.action == "prove":
+        roots(*args)
+        if not opts.source or not opts.pin:
+            raise ValueError("require an independent checkout and approved revision")
+        # A stop must also end the test groups and remove their copy. A background job inherits an ignored SIGINT.
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, lambda *_: sys.exit("Anchor stopped: the test run was stopped"))
+        return prove(opts.home, opts.source, opts.pin, run=opts.run)
     info = status(*args)
     if Path(info["controller"]) != Path(__file__).resolve():
         raise ValueError("restart with the active installed controller")

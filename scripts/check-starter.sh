@@ -815,12 +815,14 @@ starter_path() {
     .anchor/risk-policy.json | .anchor/starter.json | .githooks/pre-commit | \
     .github/controller_groups.py | .github/pull_request_template.md | .github/test_starter_ci.py | \
     .github/workflows/starter-checks.yml | specs/_template/spec.md | specs/_template/plan.md | \
-    specs/_template/tasks.md | scripts/run-checks.sh | scripts/check-starter.sh | \
-    scripts/check-risk.sh | scripts/test-check-starter.sh | scripts/anchor_git.py | \
-    scripts/anchor_local.py | scripts/anchor_parallel.py | scripts/anchor_worker.py | \
-    scripts/pr_candidate.py | scripts/merge_check.py | scripts/test_anchor_local.py | \
-    scripts/test_parallel.py | scripts/test_pr_candidate.py | scripts/test_risk.py | \
-    scripts/test_merge_check.py) return 0 ;;
+    specs/_template/tasks.md) return 0 ;;
+    scripts/*)
+      case ${1#scripts/} in
+        run-checks.sh | check-starter.sh | check-risk.sh | test-check-starter.sh | anchor_git.py | \
+        anchor_local.py | anchor_parallel.py | anchor_worker.py | pr_candidate.py | merge_check.py | \
+        setup_status.py | test_anchor_local.py | test_parallel.py | test_pr_candidate.py | \
+        test_risk.py | test_merge_check.py | test_setup_status.py) return 0 ;;
+      esac ;;
     .claude/skills/anchor/actions/*)
       case ${1#.claude/skills/anchor/actions/} in
         adopt.md | brief.md | build.md | chart.md | diagnose.md | explain.md | feedback.md | \

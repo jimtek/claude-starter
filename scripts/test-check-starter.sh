@@ -3023,6 +3023,38 @@ $green_line" && fact_line "$tf has a Red commit" "Wrong order" && git reset -q -
    red_line="${red_line%1 failure}pass" && red && green && fact_line "$tf has no expected failure" "Wrong result" &&
    git reset -q --hard HEAD~2 && echo x >> "$fp" && fact_line "feature input:" "Unreadable or mismatched record" &&
    git checkout -q "$fp" && verified'
+# formatted WHAT: the refusal WHAT shows how to write a failed and a passed run.
+formatted() { refused "$1" && grep -Fq '  Format: write a failed run as "1 failure" or "2 failures" and a passed run as "pass".' "$tmp/check.out"; }
+run_case "a wrong result shows the format: Red and Green" pass \
+  'project && planned_feature && kept_line=$red_line && red_line="${red_line%Observed:*}Observed: the test failed" && red && green &&
+   formatted "$tf has no expected failure" && git reset -q --hard HEAD~2 && red_line=$kept_line &&
+   kept_line=$green_line && green_line="${green_line%pass}passed" && red && green &&
+   formatted "$tf has a Green record without a passing result" && git reset -q --hard HEAD~1 && green_line=$kept_line &&
+   green && verified && ! grep -q "  Format:" "$tmp/check.out" &&
+   change src/other.txt && refused "commit coverage:" && ! grep -q "  Format:" "$tmp/check.out" &&
+   git reset -q --hard HEAD~1 && verified'
+run_case "a wrong result shows the format: Recovered" pass \
+  'project && planned_feature && combined && recovered && good=$(git log -1 --format=%B) &&
+   git commit -q --amend -m "$(printf "%s\n" "$good" | sed "s/Failure: 1 failure/Failure: it failed/")" &&
+   formatted "$rv lacks matching failure" &&
+   git commit -q --amend -m "$(printf "%s\n" "$good" | sed "s/Result: pass/Result: passed/")" &&
+   formatted "$rv is incomplete: Result" && git commit -q --amend -m "$good" && verified "$rv_notice"'
+run_case "a wrong result shows the format: tests-only" pass \
+  'project && kind_feature AC1 && tests_task && valid=$(tests_proof) &&
+   proof "$(printf "%s" "$valid" | sed "s/Unchanged: pass/Unchanged: ok/")" && formatted "$ep tests-only requires a pass" &&
+   reproof "$(printf "%s" "$valid" | sed "s/Failure: 1 failure/Failure: broken/")" &&
+   formatted "$ep tests-only requires a pass" && reproof "$valid" && verified'
+run_case "a wrong result shows the format: verification-only" pass \
+  'project && kind_feature AC1 && valid=$(ver_proof) && proof "${valid%pass}ok" &&
+   formatted "$ep verification-only requires a passing run" && reproof "$valid" && verified'
+run_case "a wrong result shows the format: setup" pass \
+  'project && kind_feature "" && echo "#!/bin/sh" > scripts/check-format.sh && proof "${setup_proof%pass}ok" &&
+   formatted "$ep setup requires the approved command" && reproof "$setup_proof" && verified'
+run_case "a wrong result shows the format: refactoring" pass \
+  'counted && kind_feature AC1 && before=$(git rev-parse HEAD) && echo "# simpler" >> src/count.py &&
+   commit_all "Simplify the count" && valid=$(refactor_proof "$before" "$(git rev-parse HEAD)") &&
+   proof "$(printf "%s" "$valid" | sed "s/Result: pass/Result: ok/")" &&
+   formatted "$ep refactoring requires passing regression results" && reproof "$valid" && verified'
 for layout in standalone companion; do
   run_case "$layout lists the recorded text for the reviewer" pass \
     'finished $layout && tip=$(git -C "$code_repo" rev-parse HEAD) &&

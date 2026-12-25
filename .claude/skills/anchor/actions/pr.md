@@ -1,3 +1,29 @@
+With `--hotfix` as the argument, follow “Hotfix publication” and nothing else
+in this file.
+
+## Hotfix publication
+`/anchor pr --hotfix` publishes a branch that has hotfixes and no feature folder.
+
+1. Use the code repo, its rules and its pull request template. In a companion that
+   is the team's repo. Stop on the default branch, a detached head or uncommitted
+   changes. Fetch the default branch and the remote branch. Each commit that the
+   fetched `origin/<default branch>` does not have needs a `Hotfix: <reason>` line, except a merge of
+   the default branch. Otherwise name the commit and stop.
+2. Find the report of `/anchor review --hotfix` in this session. Its outcome must
+   be **Review passed**, and its head must be the present head. If not, name
+   `/anchor review --hotfix` and stop. A user's word does not replace the report.
+3. Run `scripts/run-checks.sh`. Stop on a failure.
+4. Show the remote, base branch, source branch, head, commits, title and body. Say
+   in the body that this is a hotfix, what was broken, which checks passed and what
+   no test covers. In a companion keep private paths and spec IDs out. Ask once for
+   approval to push and to open or update this PR. Stop here for the answer. An
+   earlier request is not this approval. If I say no, push nothing.
+5. After a yes, check that the head and the remote branch did not change. Push only
+   this branch, without force. Look for an open PR with the same head and base. Reuse
+   it, or create one with `--body-file`. After a lost reply, look again first.
+6. Give me the link and the state of CI. I merge the PR.
+
+## Feature publication
 For a final request run the installed `status` command in “Local final
 reviews” in the trusted docs/workflow.md before candidate discovery.
 For local mode run the installed `pr` command there. Handle its events

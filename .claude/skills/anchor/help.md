@@ -272,7 +272,10 @@ in `tasks.md` (uncommitted) and confirms the round and location.
 
     /anchor spec-review [folder] [deep] [compact|standard|detailed]
     /anchor review [folder] [deep] [compact|standard|detailed]
+    /anchor review --hotfix [deep] [compact|standard|detailed]
 
+- Use `--hotfix` on a branch that has only hotfixes and no feature folder.
+  Each commit needs a `Hotfix: <reason>` line. Nothing is saved.
 - Omit the folder to use "Spec:" in CLAUDE.md, even with options.
 - `deep` adds architecture and maintainability checks and shows new P3
   findings as optional improvements. A final review saves them at either
@@ -486,6 +489,10 @@ users. Private findings and decision reasons stay out of the PR.
 Run the action again to update the same PR or check its current CI status.
 
     /anchor open-pr [spec folder]
+    /anchor pr --hotfix
+
+With `--hotfix`, first run `/anchor review --hotfix` in the same session. You
+approve the shown text before the push. The controller's isolated checks do not run.
 
 The host supplies the trusted source, full pin, isolated worker, Git
 policy and mode-specific evidence. Check every commit against every

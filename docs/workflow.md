@@ -86,6 +86,12 @@ Claude writes the line in these two cases only.
 `HOTFIX`. The line does not prove that you asked for the hotfix or approved the
 rule. The reviewer looks at each listed commit.
 
+A hotfix on a feature's branch gets its review with that feature. For a branch
+with hotfixes only, type `/anchor review --hotfix`. A fresh reviewer reports to
+you, and nothing is saved in a `tasks.md`. Then type `/anchor pr --hotfix` in the
+same session. It asks before it pushes the branch and opens a PR. A new commit or
+a new session needs a new review. The controller's isolated checks do not run.
+
 ## Switching features for a fix
 
 Diagnosis ends with a report. When the user next runs a planning command for a

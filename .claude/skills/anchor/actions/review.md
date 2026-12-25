@@ -5,6 +5,31 @@ an option, the folder is omitted. Resolve the folder from the argument
 or "Spec:" in CLAUDE.md at the point permitted by the selected mode.
 Only the resolved folder goes to `--feature` and the verification commands.
 
+With `--hotfix` as the first word, follow “Hotfix review” below and nothing
+else in this file, except the application selection that it names.
+
+## Hotfix review
+`/anchor review --hotfix [deep] [compact|standard|detailed]` reviews a branch
+that has hotfixes and no feature folder. It saves no entry in a `tasks.md`, and
+the controller's isolated checks do not run.
+
+1. Use the code repo. In a companion that is the team's repo. Stop on the default
+   branch, a detached head or uncommitted changes. Fetch the default branch.
+2. List the commits that the fetched `origin/<default branch>` does not have. A
+   local default branch can be old, so do not compare with it. Leave out a merge
+   of the default branch. If the list is empty, say so and stop. If a commit has no
+   `Hotfix: <reason>` line, name each such commit and stop. That work needs a
+   feature: name `/anchor review <spec folder>` or `/anchor spec-feature <change>`.
+3. Start a fresh reviewer for this application, as the list after “Use the
+   application handling this request” says. Pass `hotfix`, the code root, the full
+   hashes of the merge base and the head, the depth and the report size. Give no
+   chat history, summary or opinion. If no reviewer can start, report
+   **Verification incomplete** and stop.
+4. Check that the head did not change. Show the whole report unchanged. Then name
+   the next step: `/anchor pr --hotfix` in this session after **Review passed**, or
+   a new request with `--hotfix` for each repair.
+
+## Feature review
 For every fresh reviewer, pass depth (standard by default, or `deep`) and
 report size (the requested size, otherwise let the reviewer choose the
 default) as separate instructions alongside the folder and the original

@@ -1,6 +1,5 @@
 #!/bin/sh
-# Checks that the starter's files and safeguards are intact and that feature
-# approvals are consistent. Needs jq or python3.
+# Checks the starter's files, safeguards and approvals. Needs jq or python3.
 INDEPENDENT_EVIDENCE_PROTOCOL=2
 independent=no
 if [ "${1-}" = --protected-evidence ]; then
@@ -2755,16 +2754,16 @@ EOF
     short=$(brief "$c") || history_failure "commit $c"
     paths=$(git_paths log -1 -m --first-parent --format= "$c") ||
       history_failure "the changes at $short"
-    # This line does not prove that the developer asked.
-    if git -C "$code" log -1 --format=%B "$c" | grep -q '^Hotfix: *[^[:space:]]'; then
-      echo "HOTFIX $short, not verified, review it: $(display_paths "$paths" " ")"
-      continue
-    fi
     parents=$(git -C "$code" rev-list --parents -n 1 "$c" --) || history_failure "the parents of $short"
     parents=${parents#* }
+    case $parents in *" "*) if default_merge "$c" "$parents"; then continue; fi ;; esac
+    # This line does not prove that the developer asked.
+    if git -C "$code" log -1 --format=%B "$c" | grep -q '^Hotfix: *[^[:space:]]'; then
+      echo "HOTFIX $short, not verified, review it: $(display_paths "$(commit_paths "$c")" " ")"
+      continue
+    fi
     case $parents in
       *" "*)
-        if default_merge "$c" "$parents"; then continue; fi
         # Only one matching progress record can authorize a task merge.
         if printf '%s\n' "$named" "$integrations" | awk -v c="$c" '
           $1 == c { next }

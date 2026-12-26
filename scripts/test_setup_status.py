@@ -668,7 +668,8 @@ class StatusTests(Fixture, unittest.TestCase):
                 with out.open("w") as stream, contextlib.redirect_stdout(stream):
                     code = setup_status.main(["--image", IMAGE, *options])
                 self.assertEqual(code, int(verdict == "red"))
-                self.assertIn("Next: unchanged", out.read_text())
+                next_step = "unchanged" if "--upgrade" in options else "/anchor brief"
+                self.assertEqual(out.read_text().splitlines()[-1], f"Next: {next_step}")
 
     def test_private_details_stay_local(self):
         private = str(self.root / "private socket")

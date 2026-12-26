@@ -198,7 +198,8 @@ this action asks for approval or directs a stop for review of a draft or tests.
    record that the plan names. Mark the record accepted and link it from the
    plan. If it replaces a decision, keep the old record and mark it replaced by
    the new one. Set `Status: approved` and `Approval: user` in each file that I
-   approved, and set "Task:" in CLAUDE.md to the first task that isn't done.
+   approved. In CLAUDE.md set "Task:" to the first task that isn't done and
+   "Next:" to the build of that one task, such as `/anchor build T1`.
    Commit them all together, with the line `Approval: user` in the message. Tell
    me the next step is `/anchor build` with that task, such as
    `/anchor build T1`, or with all open tasks, such as `/anchor build T1-T3`.

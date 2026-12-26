@@ -1002,6 +1002,108 @@ class TableTests(Fixture, unittest.TestCase):
         self.assertNotIn(str(team), text)
         self.assertIn("/anchor setup", text)
 
+    def pending_table(self, operation):
+        home, team = self.layout(True)
+        adopted = self.project / "docs/adopted-repo.md"
+        if operation == "adopt":
+            adopted.unlink()
+            commit(self.project)
+            adopted.write_text(self.adopted)
+        path = f"/{team}/tests/**"
+        (self.project / "CLAUDE.md").write_text(f"- Next: /anchor setup\n- Test paths: {path}\n")
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps(dict(permissions=dict(ask=[f"Edit({path})"]))))
+        pending = home / "host-inputs/pending-status.json"
+        pending.parent.mkdir(mode=0o700)
+        pending.write_text(json.dumps(setup_status.pending_inputs(self.project, team, operation)))
+        for change in (patch.dict(os.environ, ANCHOR_PENDING_STATUS=operation),
+                       patch.object(setup_status, "check_controller", return_value=("green", "ready")),
+                       patch.object(setup_status, "check_repo", return_value=("green", "ready")),
+                       patch.object(setup_status, "check_proof", return_value=("green", "ready"))):
+            change.start()
+            self.addCleanup(change.stop)
+        return pending
+
+    def test_pending_status_gates_both_rows(self):
+        pending = self.pending_table("adopt")
+        original = pending.read_bytes()
+        record = json.loads(original)
+        with patch.object(setup_status, "check_container", return_value=("green", "ok")) as worker, \
+                patch.object(setup_status, "check_computer", return_value=("green", "ok")) as computer:
+            def blocked(*options):
+                red, parts, last = self.table(*options)
+                self.assertTrue(set(PARTS[:2]) <= red, parts)
+                worker.assert_not_called()
+                computer.assert_not_called()
+                for name in PARTS[:2]:
+                    self.assertIn("approv", parts[name][1].lower())
+                    self.assertNotIn(str(self.root), parts[name][1])
+                self.assertEqual(last, "Next: unchanged" if "--upgrade" in options else "Next: /anchor setup")
+
+            blocked()
+            blocked("--full", "--upgrade")
+            pending.unlink()
+            blocked("--full")
+            pending.mkdir()
+            blocked("--full")
+            pending.rmdir()
+            pending.write_text("{")
+            blocked("--full")
+            for key in ("roots", "heads", "branch", "paths", "operation"):
+                pending.write_text(json.dumps(dict(record, **{key: "wrong"})))
+                blocked("--full")
+            pending.write_bytes(original)
+            for name in record["files"]:
+                path = self.project / name
+                data = path.read_bytes()
+                path.write_bytes(data + b"\n")
+                blocked("--full")
+                path.write_bytes(data)
+            adopted = self.project / "docs/adopted-repo.md"
+            adopted.write_text(self.adopted.replace("../team", "../other"))
+            blocked("--full")
+            adopted.write_text(self.adopted)
+            with patch.object(setup_status, "private_home", return_value=None):
+                blocked("--full")
+            with patch.object(setup_status, "check_docker", return_value=(("red", "offline"), None)):
+                pending.unlink()
+                blocked("--full")
+                pending.write_bytes(original)
+            self.assertEqual(self.show("--early")[0], 0)
+            worker.assert_not_called()
+            computer.assert_not_called()
+            self.assertEqual(self.table("--full")[0], set())
+            for call in (worker, computer):
+                self.assertTrue(call.call_args.kwargs["full"])
+
+    def test_pending_status_rechecks_before_local_run(self):
+        pending = self.pending_table("relocate")
+        runner = self.project / "scripts/run-checks.sh"
+        record, script = pending.read_bytes(), runner.read_bytes()
+
+        def changed(*args, **kwargs):
+            change()
+            return "green", "ok"
+
+        with patch.object(setup_status, "check_container", side_effect=changed) as worker, \
+                patch.object(setup_status, "check_computer", return_value=("green", "ok")) as computer:
+            for change in (pending.unlink, lambda: runner.write_bytes(script + b"\n"),
+                           lambda: pending.write_bytes(record + b"\n")):
+                self.assertEqual(self.table()[0], {PARTS[0]})
+                computer.assert_not_called()
+                pending.write_bytes(record)
+                runner.write_bytes(script)
+            worker.side_effect = None
+            worker.return_value = ("red", "ordinary test failure")
+            self.assertEqual(self.table()[0], {PARTS[1]})
+            computer.assert_called_once_with(full=False)
+            worker.return_value = ("green", "ok")
+            for args in ((), ("--full",)):
+                self.assertEqual(self.table(*args)[0], set())
+                for call in (worker, computer):
+                    self.assertEqual(call.call_args.kwargs["full"], bool(args))
+
     def pending_layout(self, operation):
         import hashlib
 

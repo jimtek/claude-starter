@@ -884,6 +884,77 @@ class TableTests(Fixture, unittest.TestCase):
         self.assertIn(str(team), text)
         self.assertIn("/anchor setup", text)
 
+    def test_companion_mapping_and_base(self):
+        home, team = self.layout(True)
+        path = f"/{team}/tests/**"
+        guide = self.project / "CLAUDE.md"
+        guide.write_text(f"- Test paths: \u0060{path}\u0060\n")
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"permissions": {"ask": [f"Edit({path})"]}}))
+        revision = commit(self.project)
+        base = git(team, "rev-parse", "HEAD")
+        (team / "feature").write_text("new")
+        commit(team)
+        record = dict(roots=[str(self.project), str(team)],
+                      versions=[dict(workflow=revision, code=base, paths=["tests/**"])])
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        approval = private / "approved.json"
+
+        def approve(data):
+            approval.write_text(json.dumps({"ANCHOR_TEST_APPROVAL": data}))
+            approval.chmod(0o600)
+
+        def check(color):
+            before = self.state_of(self.project, team)
+            result, message = setup_status.check_container(team, self.runtime(), home)
+            self.assertEqual(result, color, message)
+            self.assertEqual(self.state_of(self.project, team), before)
+            if color == "red":
+                self.assertIn("companion", message.lower())
+
+        with patch.object(local, "default_check_base", return_value=base) as lookup, \
+                patch.dict(os.environ, {"ANCHOR_TEST_APPROVAL": "", "ANCHOR_TEAM_TEST_PATHS": "wrong"}):
+            approve(record)
+            check("green")
+            lookup.assert_called_once_with((home, self.project, team), "main")
+            self.assertIn("ANCHOR_TEAM_TEST_PATHS=tests/**", (self.state / "docker.log").read_text())
+            snapshot = self.state / "copy/tree/team"
+            self.assertEqual(git(snapshot, "rev-parse", "refs/anchor/base"), base)
+            self.assertNotIn("refs/anchor/base", git(team, "for-each-ref"))
+            (self.state / "docker.log").write_text("")
+            approval.unlink()
+            for tip in (None, base):
+                lookup.return_value = tip
+                check("red")
+            approve(record)
+            lookup.return_value = None
+            check("red")
+            lookup.return_value = base
+            for bad in (dict(record, roots=[str(team)] * 2),
+                        dict(record, versions=[dict(record["versions"][0], workflow="0" * 40)]),
+                        dict(record, versions=[dict(record["versions"][0], paths=["other/**"])])):
+                approve(bad)
+                check("red")
+            approve(record)
+            original = guide.read_text()
+            guide.write_text(original.replace("tests/", "private/"))
+            check("red")
+            guide.write_text(original)
+            copy = setup_status.clean_copy
+
+            def race(repo, target):
+                copy(repo, target)
+                if repo == team:
+                    guide.write_text(original.replace("tests/", "other/"))
+
+            with patch.object(setup_status, "clean_copy", race):
+                self.assertEqual(setup_status.check_container(team, self.runtime(), home)[0], "red")
+            self.assertEqual((self.state / "docker.log").read_text(), "")
+            guide.write_text(original)
+            check("green")
+
     def test_table_shows_what_the_controller_uses(self):
         # AC4: after the installation, an option cannot turn a part green. An early check can try other values.
         self.layout(False)

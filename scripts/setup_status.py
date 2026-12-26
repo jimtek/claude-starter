@@ -233,6 +233,33 @@ def status_base(args, branch, team_copy):
     return local.default_check_base(args, branch)
 
 
+def committed_paths(revision, team):
+    def document(path):
+        entry = local.distribution_git(PROJECT, "ls-tree", revision, "--", path)
+        if not entry.startswith(b"100644 blob "):
+            raise ValueError("missing regular path protection document")
+        return local.distribution_git(PROJECT, "show", revision + ":" + path)
+
+    return protected_paths(document("CLAUDE.md"), document(".claude/settings.json"), team)
+
+
+def tested_paths(root, team):
+    def document(path):
+        file = root / path
+        if file.resolve() != file:
+            raise ValueError("linked path protection document")
+        return local.read_reference(file)
+
+    return protected_paths(document("CLAUDE.md"), document(".claude/settings.json"), team)
+
+
+def established_approval(home):
+    raw = host_record(home, "approved.json") if home else None
+    if raw is not None:
+        return raw, json.loads(raw)["ANCHOR_TEST_APPROVAL"]
+    return None, os.environ.get("ANCHOR_TEST_APPROVAL")
+
+
 def companion_inputs(team, home, *, full):
     """Bind the mapping before moving a companion. Keep host records off the worker."""
     if PROJECT == team:
@@ -248,18 +275,14 @@ def companion_inputs(team, home, *, full):
     lines = re.findall(pattern, declared)
     if lines != re.findall(pattern, recorded):
         raise ValueError("test paths changed")
-    if not lines:
-        return None
+    raw, approval = established_approval(home)
+    if not lines and raw is None and not approval:
+        return None  # A legacy companion with no declaration or approval.
+    if not lines or not approval:
+        raise ValueError("incomplete path approval")
     if not home or local.policy(home, PROJECT, team) != "local":
         raise ValueError("missing companion registration")
     active = local.installation(home, PROJECT, team)
-    raw = host_record(home, "approved.json")
-    if raw is None:
-        approval = os.environ.get("ANCHOR_TEST_APPROVAL")
-    else:
-        approval = json.loads(raw)["ANCHOR_TEST_APPROVAL"]
-    if not approval:
-        raise ValueError("missing path approval")
     # Use the installed verifier with the actual registered roots. Its private
     # environment cannot inherit root overrides or change the caller's environment.
     validate = """
@@ -278,7 +301,7 @@ if not paths or verifier.mapped_test_paths(project, team, approved["workflow"]) 
     raise ValueError("stale mapping")
 for repo, key in ((project, "workflow"), (team, "code")):
     verifier.git(repo, "merge-base", "--is-ancestor", approved[key], "HEAD")
-print(json.dumps(paths))
+print(json.dumps([paths, approved["workflow"]]))
 """
     checked = subprocess.run([sys.executable, "-ISB", "-c", validate, active.launcher.parent,
                               PROJECT, team, revision], check=True, capture_output=True, text=True,
@@ -286,10 +309,13 @@ print(json.dumps(paths))
                              env=dict(PATH=os.environ["PATH"], GIT_NO_REPLACE_OBJECTS="1",
                                       GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull))
     adopted = local.distribution_git(PROJECT, "show", revision + ":docs/adopted-repo.md")
-    paths = json.loads(checked.stdout)
-    if protected_paths(declared, local.read_reference(PROJECT / ".claude/settings.json"), team) != paths:
+    paths, approved_revision = json.loads(checked.stdout)
+    for commit in {approved_revision, revision}:
+        if committed_paths(commit, team) != paths:
+            raise ValueError("committed paths differ from the approved mapping")
+    if tested_paths(PROJECT, team) != paths:
         raise ValueError("working paths differ from the approved mapping")
-    return active, paths, default_branch(adopted), raw, None
+    return active, paths, default_branch(adopted), (raw, approval), None
 
 
 def snapshot_state(repo):
@@ -310,13 +336,17 @@ def bind_companion(team, home, copies, runtime, inputs):
     active, paths, branch, raw, operation = inputs
     base = status_base((home, PROJECT, team), branch, copies[1])
     local.trusted_base(dict(base_sha=base))
-    name = "pending-status.json" if operation else "approved.json"
-    if active != local.installation(home, PROJECT, team) or raw != host_record(home, name):
-        raise ValueError("changed registration or approval")
+    if active != local.installation(home, PROJECT, team):
+        raise ValueError("changed registration")
     if operation:
+        if raw != host_record(home, "pending-status.json"):
+            raise ValueError("changed pending approval")
         approved = json.loads(raw)
         if any(pending_inputs(root, team, operation) != approved for root in (PROJECT, copies[0])):
             raise ValueError("pending inputs changed during copy")
+    elif (raw != established_approval(home) or tested_paths(PROJECT, team) != paths
+          or tested_paths(copies[0], team) != paths):
+        raise ValueError("changed path protection or approval")
     for repo, copy in zip((PROJECT, team), copies):
         if local.distribution_git(repo, "rev-parse", "HEAD") != local.distribution_git(copy, "rev-parse", "HEAD"):
             raise ValueError("changed revision")

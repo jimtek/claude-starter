@@ -955,6 +955,61 @@ class TableTests(Fixture, unittest.TestCase):
             guide.write_text(original)
             check("green")
 
+    def test_table_levels(self):
+        self.layout(False)
+        runner = self.project / "scripts/run-checks.sh"
+        legacy = runner.read_text()
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        marker = self.state / "commands"
+        seen = []
+
+        def run_copy(runtime, tree, directory, checks):
+            seen.append(checks[-1])
+            subprocess.run(checks[-1], cwd=tree / directory, stdout=sys.stderr,
+                           stderr=sys.stderr, check=True)
+
+        def configure(smoke, test="true"):
+            script = template.replace("{{TEST_COMMAND}}", f"echo test >> {marker} && {test}")
+            if smoke is not None:
+                script = script.replace("{{SMOKE_COMMAND}}", smoke)
+            runner.write_text("".join(l for l in script.splitlines(True) if "{{" not in l))
+
+        def check(args, level, red, calls):
+            marker.write_text("")
+            before = self.state_of(self.project)
+            failed, parts, last = self.table(*args)
+            self.assertEqual(failed, set(PARTS[:2]) if red else set())
+            self.assertEqual(self.state_of(self.project), before)
+            for row in PARTS[:2]:
+                self.assertIn(level, parts[row][1].lower())
+            self.assertEqual(marker.read_text().splitlines(), calls)
+            if "--upgrade" in args:
+                self.assertEqual(last, "Next: unchanged")
+
+        with patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = run_copy
+            configure(f"echo smoke >> {marker}", "exit 9")
+            self.assertEqual(len(self.show("--early")[1]), 3)
+            self.assertFalse(seen)
+            check([], "readiness", False, ["smoke"] * 2)
+            check(["--upgrade"], "readiness", False, ["smoke"] * 2)
+            for args in (["--full"], ["--full", "--upgrade"]):
+                check(args, "full", True, ["test", "smoke"] * 2)
+            configure("exit 1")
+            check([], "readiness", True, [])
+            for smoke in (None, ""):
+                configure(smoke)
+                check([], "full", False, ["test"] * 2)
+                configure(smoke, "exit 9")
+                check(["--upgrade"], "full", True, ["test"] * 2)
+            runner.write_text(legacy)
+            check([], "full", False, [])
+            self.assertEqual(seen[-1], ["./scripts/run-checks.sh"])
+            (self.state / "broken").touch()
+            check([], "full", True, [])
+            (self.state / "broken").unlink()
+            check([], "full", False, [])
+
     def test_table_shows_what_the_controller_uses(self):
         # AC4: after the installation, an option cannot turn a part green. An early check can try other values.
         self.layout(False)

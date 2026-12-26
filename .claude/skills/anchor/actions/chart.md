@@ -96,7 +96,10 @@ this action asks for approval or directs a stop for review of a draft or tests.
    If the finding is behavior the spec doesn't cover, stop and suggest revising
    it with `/anchor brief <folder>`. The rule under "When things go wrong" covers
    every action, even one without an example. If `plan.md` and `tasks.md` are both
-   approved and there's no finding, say so and stop.
+   approved and there's no finding, say so and stop. The exception is a plan
+   without the one approval, which `build.md` describes. Return both files to
+   draft, write "Files to change" in the template's form, change nothing else
+   and ask for the one approval as step 5 says.
    For a finding, reread `spec.md`, `plan.md` and `tasks.md` and recheck
    current revisions in each applicable repo first, including after a lost
    reply, restart or duplicate request. If any read or save fails, explain
@@ -167,13 +170,11 @@ this action asks for approval or directs a stop for review of a draft or tests.
      show the alternatives, chosen approach, reason and consequences under
      "Decisions". Link an accepted record if it already covers the choice.
      A routine edit that follows an existing pattern needs no new record.
-   Show the plan and apply the current approval decision. Include any decision
-   record paths in the scope before approval.
-4. After plan approval, use `docs/decisions/0000-template.md` for each new
-   consequential choice. Mark the record accepted and link it from the plan.
-   If it replaces a decision, keep the old record and mark it replaced by the
-   new one. Commit the records and links with the approved plan
-   (`Status: approved`).
+   - Under "Files to change", write one line for each file, in the form that
+     `specs/_template/plan.md` gives. Include test files.
+   Leave the plan as a draft. Don't ask about it before the tasks are written.
+4. For each new consequential choice, name the path of its decision record in
+   the plan. Write the record at step 6, after the approval.
 5. Write or update `tasks.md`: ordered tasks, each listing its criteria, with
    every criterion covered. Keep finished tasks and the `Reviews` and `Later`
    sections, including all finding details and user decisions, as they are.
@@ -187,7 +188,18 @@ this action asks for approval or directs a stop for review of a draft or tests.
    it starts. Size each so its implementation is one small commit that can be
    reviewed and reverted on its own. If a task changes approved tests, first try
    the change in a scratch copy outside the repo and run all tests there. List
-   every approved test that conflicts. Show the tasks and apply the current decision.
-6. After approval, set `Status: approved`, set "Task:" in CLAUDE.md to the
-   first task that isn't done and commit. Tell me the next step is `/anchor build`
-   with that task, such as `/anchor build T1`.
+   every approved test that conflicts.
+   Then show the plan and the tasks together in one message and ask one question
+   that covers both. Only my decision gives this approval, also with
+   `workflowApprovals: true`. If I ask for a change, correct the drafts, show both
+   again and ask once. If the plan was already approved, show and ask about the
+   tasks only.
+6. After approval, use `docs/decisions/0000-template.md` for each decision
+   record that the plan names. Mark the record accepted and link it from the
+   plan. If it replaces a decision, keep the old record and mark it replaced by
+   the new one. Set `Status: approved` and `Approval: user` in each file that I
+   approved. In CLAUDE.md set "Task:" to the first task that isn't done and
+   "Next:" to the build of that one task, such as `/anchor build T1`.
+   Commit them all together, with the line `Approval: user` in the message. Tell
+   me the next step is `/anchor build` with that task, such as
+   `/anchor build T1`, or with all open tasks, such as `/anchor build T1-T3`.

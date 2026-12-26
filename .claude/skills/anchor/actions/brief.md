@@ -133,4 +133,5 @@ this action asks for approval or directs a stop for review of a draft or tests.
    the commit fails, unstage the files that you staged for it, so that no
    approved version stays staged. Then set `Status: draft` and
    `Approval: pending` again, show me the error and say that the spec isn't
-   approved. Otherwise tell me the next step is `/anchor chart`.
+   approved. Otherwise go on in the same answer: read `chart.md` in this folder,
+   write the plan and the tasks, and ask for the one approval of both.

@@ -10,8 +10,8 @@ local feature-stage handoffs. Setup, publication and release retain their own ap
 | `/anchor setup` (once) | `SPEC.md`, `REVIEW.md`, CLAUDE.md placeholders, `scripts/run-checks.sh` | project spec |
 | `/anchor setup <path>` (once, for a team's existing repo) | the same files, `docs/adopted-repo.md` and permission rules | project spec |
 | `/anchor spec-feature <feature or folder>` | `specs/NNN-name/spec.md` (standard or Accelerated path) | feature spec |
-| `/anchor plan-feature` | `plan.md`, then `tasks.md` | each in turn |
-| `/anchor build-feature T1` (per task) | a diagram and failing tests, then code; or check proof on unchanged code | the diagram and tests, or proof |
+| `/anchor plan-feature` | `plan.md` and `tasks.md` | both together |
+| `/anchor build-feature T1` or `T1-T5` (a task or a range) | for each task a diagram and failing tests, then code; or check proof on unchanged code | nothing more, if you approved the plan and tasks together; otherwise the diagram and tests, or proof |
 | `/anchor parallel start` | one batch of isolated builds and verified local integration | each task and the combined change under the existing policy |
 | `/anchor spec-review` | dated entry with findings for the interim task range or local or authenticated final review scope | final scope questions and non-blocking decisions |
 | `/anchor open-pr` | verified sources, coverage and commit history, PR and CI result | publication (never waives findings) |
@@ -34,7 +34,8 @@ Use these at any time. They aren't stages:
 A file is approved when its `Status:` line reads `approved`. Changing an
 approved spec, plan or task list sets it and every later file in its folder back
 to `draft`; recording progress in `tasks.md`, or a task's sequence in `plan.md`,
-doesn't count. To revise a spec,
+doesn't count. Neither does a path that you accept during a build, which the
+build adds to "Files to change". To revise a spec,
 run `/anchor spec-feature <folder>`. `scripts/check-starter.sh` fails while a file is approved
 before the one it depends on, or while approved tasks miss a criterion.
 
@@ -989,6 +990,9 @@ Use `/anchor parallel status` to inspect an interruption.
 - Before stopping partway, type `/anchor handoff`. It rewrites the note and commits
   it alone. Unfinished work stays uncommitted, and nothing is pushed.
 - If a session ends without it, the note may be incomplete: check `git status`.
+- To continue a range after a session ends, type the same range in a new session, also
+  in Codex or Antigravity. It confirms that the earlier session has stopped. The
+  build skips finished tasks and continues at the open one.
 - For single-task builds, start a fresh session for each task, or type `/clear`. Progress lives in
   files, not in the chat: "Current work" in CLAUDE.md names the spec, the task
   and the next step, and each command picks up where it stopped.
@@ -1484,7 +1488,13 @@ those rules and where they fall short: see `docs/permissions.md`.
 Use this procedure for local brief, chart and build work. It governs the stops
 for stage approval in all three actions. Always stop on an unresolved product
 decision, a failed verification or a change to an approved test. Continue local
-stages only within the user's request. Stop at the end of the selected task or explicitly requested parallel batch.
+stages only within the user's request. Stop at the end of the selected task, the range of tasks or the explicitly requested parallel batch.
+
+The developer approves the plan and the task list together. This one approval
+covers the failing tests, the sequence and any other proof of each task, for one
+task or for a range such as `/anchor build T1-T3`. “One approval” in
+`.claude/skills/anchor/actions/build.md` gives its conditions. The risk
+policy below has no part in it. A plan without it keeps each stop below.
 
 A new project starts with `workflowApprovals: false`, so every stage approval
 is manual. Only the developer turns automatic approvals on. This setting is

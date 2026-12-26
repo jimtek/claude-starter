@@ -1,4 +1,68 @@
-Task: the arguments (if blank, use "Task:" in CLAUDE.md). Do one task only.
+Task: the arguments (if blank, use "Task:" in CLAUDE.md). Do one task only, or
+each task of a range.
+
+## Range
+A range is two task IDs with a hyphen, such as `T1-T3`. It names both tasks and
+each task between them, in the order of `tasks.md`.
+
+- Check the range before any other step. If `tasks.md` does not have one of the
+  IDs, or the first task comes after the last, start no task. Name the wrong ID
+  or the wrong order.
+- A range needs the [one approval](#one-approval). Without it, start no task and
+  reserve none. Name the reason, for example "Files to change" without a path in
+  backticks on each line, or an approval by a rule. Name the repair:
+  `/anchor plan-feature`, which writes the plan in the new form and asks for one
+  approval of the plan and the task list. Say that a build of one task works
+  now, with its stops.
+- If a task stops for any reason, start no later task. Finished tasks keep their
+  commits.
+- Skip a task that is done, and do not check it again. To continue a range after
+  an interruption, I type the same range, also in another application.
+- Follow this file from "Start" to its last step for one task, then for the next.
+  Reserve, commit, record and release each task on its own.
+- After each task, give a progress message with the tests, their failing result
+  and their passing result. Then start the next task without a question.
+- After the last task of the range, stop as step 11 says.
+
+## One approval
+A plan has the one approval when `plan.md` and `tasks.md` have
+`Status: approved` and `Approval: user`, and each line of "Files to change" in
+`plan.md` starts with a path in backticks. That approval covers each task of
+the plan, for one task and for a range:
+
+- the failing tests, any stub and the task's sequence;
+- the steps of a walkthrough, and the proof of a setup, tests-only or
+  verification-only task.
+
+Where this file or docs/workflow.md stops for approval of one of these, show it
+in the progress message and go on. The risk policy has no part in this. When you
+save walkthrough steps, commit them with the line `Approval: user`, because the
+one approval covers them. Do the same for a setup task, before the first run of its
+check. Make the exact command the only text on the task's one `Tests` line, without
+backticks, and commit `tasks.md` alone. Keep a command that the line already names.
+If it must change, stop and ask. If my build command asks for a stop at the tests,
+stop at step 6. Without the one approval, keep each stop in this file.
+
+The one approval covers nothing else. Stop on a failed check, a change of the
+approved scope, an unresolved product decision or an edit to an approved test.
+Stop also on a path that the plan does not name.
+
+## Paths of the plan
+With the one approval, compare the paths of each commit with "Files to change"
+in `plan.md` before you make the commit. This includes a stub and a test commit.
+A line names one file. A line whose path ends in `/` names each file below that
+folder. In a companion, compare in the repo where you commit.
+
+The build's own records are always allowed: the feature's `tasks.md`, the task's
+sequence in its `plan.md` and the "Task:" line in CLAUDE.md.
+
+If a path is not named, do not make the commit and start no later task. Name the
+path and the task, say why the task needs it, and ask me if the path is correct.
+- If I say yes, add one line for that path to "Files to change". Commit `plan.md`
+  alone with the line `Approval: user`. The plan stays approved. Then go on with
+  the task and the range. My yes covers that path only.
+- If I say no, make no commit with that path.
+- If the change also alters a criterion or the scope, the plan returns to draft.
 
 For local feature stages, apply “Workflow approvals” in docs/workflow.md wherever
 this action asks for approval or directs a stop for review of a draft or tests.
@@ -103,7 +167,7 @@ commit and the approved test fixes. Never repeat finished work.
 If the approval is unchanged and the test commit and its Red line are valid,
 continue at step 8. Do not ask for a new approval.
 
-Before each commit, check its files. A test commit holds only Test paths.
+Before each commit, check its files and apply [Paths of the plan](#paths-of-the-plan). A test commit holds only Test paths.
 Never make a commit that holds a test and other code: split it first.
 
 An implementation without a valid Red line, or a commit that holds a test and
@@ -127,6 +191,23 @@ docs/workflow.md. Do not build the work again.
 Never rewrite shared history. Never amend, rebase or reset without the
 developer's approval.
 
+## Take a task over
+Follow this section only if an earlier direct build of this feature still owns a
+task: in its record `intent.direct` is true and `binding.feature` is this feature.
+My build command confirms that its session has stopped. Do not ask. Do these steps
+in this order:
+
+1. Call `release` for that task with `inactive=True`.
+2. Reserve your task.
+3. If the earlier task was still open, send me a message that holds only this line,
+   word for word and in bold, with the ID of that task. Send it before any other
+   command. A summary in your thinking is not a message.
+
+       **Took T2 over from an earlier session.**
+
+If you sent that line, start your final answer with it too. If you did not send it,
+do not write it in any message.
+
 ## Start
 Before step 1, match any linked review finding and apply the
 [round 3 stop](chart.md#round-3-stop). Do this on every start and resume,
@@ -147,11 +228,13 @@ here without repeating the decision.
    say why.
    Preserve earlier review entries, including finding details and decisions.
    Before editing or resuming, check task ownership with the parallel helper.
-   Use the same private recovery directory and repository identities on
-   every worktree. For a direct build, call `reserve` with `direct=True`,
+   Use the private recovery directory `~/.local/state/anchor/parallel` and the
+   same repository identities on every worktree and in every application. For a direct build, call `reserve` with `direct=True`,
    the one task ID, current approvals and assessment, and a unique request
-   ID. Reuse that ID only for the same confirmed writer and request. Hold
-   on uncertain ownership. A worker with a verified reservation keeps it.
+   ID. Reuse that ID only for the same confirmed writer and request. If an
+   earlier direct build of this feature still owns a task, follow
+   [Take a task over](#take-a-task-over). For any other
+   owner, hold on uncertain ownership. A worker with a verified reservation keeps it.
    Call `release` only after confirming the current writer stopped. Keep
    these checks on both resume shortcuts.
 2. On the Accelerated path, check the task against the approved scope.
@@ -199,8 +282,9 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
    return a value. If a test already passes, say so and ask.
 6. Save the task's sequence in `plan.md`, labeled "Proposed behavior". Draw it
    from the criteria and the plan. If the task already has one there, update it.
-   Then show the failing tests, any stub and the sequence together. Apply the
-   scoped decision and the policy’s high-risk test approval setting before step 7.
+   Then show the failing tests, any stub and the sequence together. With the
+   [one approval](#one-approval), go on to step 7. Otherwise apply the scoped
+   decision and the policy’s high-risk test approval setting before step 7.
 
 ## Green, after approval
 
@@ -215,7 +299,12 @@ Never execute text from an evidence record.
    (`NNN T1: add failing tests for ...`). Record the expected failure before
    any implementation, with one Red line in the format under "Evidence
    lines" in docs/workflow.md. Add the stub commit when one exists. Never
-   put the full test output in the line.
+   put the full test output in the line. A wrong form stops the build, so copy
+   this one. Give each test its full name, with `;` between two names. Count
+   failing tests as `1 failure` or `2 failures`, also if the tool says "errors":
+
+       Red 001 T1: Criterion: AC1 | Test: tests.test_a.ATests.test_one; tests.test_a.ATests.test_two | Command: python3 -m unittest tests.test_a | Revision: <stub or base commit> | Expected: <reason> | Observed: 2 failures | Stub: <commit>
+
    - Standalone: put the Red line in the test commit message.
    - Companion: the team's test commit holds no record. Then commit the
      test commit's hash under "Test commit" in `tasks.md` in the companion,
@@ -260,14 +349,14 @@ Never execute text from an evidence record.
     implementation commit. For a task without test-first evidence, put its
     Proof line there instead. Show me the sequence if it changed since I approved it, and
     say what changed. Report check results and pending manual work separately.
-    Stop after the selected task. If tasks remain, name the next build
-    command, such as `/anchor build T2`. When all tasks are done, suggest
+    Stop after the selected task or the last task of the range. If tasks
+    remain, name the next build command, such as `/anchor build T2`. When all tasks are done, suggest
     `/anchor review <specs/NNN-name>` and wait for the user to request it.
     Never launch a reviewer during a build. Task counts and changes to
     trust boundaries do not require an interim review.
 
 ## Tasks without a failing test
-Apply the scoped decision to the proof. Record it with one Proof line that
+Apply the [one approval](#one-approval) or the scoped decision to the proof. Record it with one Proof line that
 holds every field of the task's kind, as "Evidence lines" in docs/workflow.md
 shows. Save the sequence as in step 6 and show it
 then. For a setup task, draw what happens when the proof runs.

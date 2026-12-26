@@ -73,11 +73,16 @@ Run `/anchor help <action>` (or `-h`) for details on a specific action.
 ```
 
 ## While an action runs
+- Some applications don't load the project rules on their own. Before an action
+  that changes something, make sure that you have read `CLAUDE.md` in the project
+  root and each file that it imports with a line that starts with `@`. Follow
+  them as the project's rules in every application.
 - For a proposed change, read “Workflow approvals” in docs/workflow.md.
   Apply it before acting, at each local approval step and before committing.
 - "The arguments" in an action file are the ones above. "Blank" means there are
   none.
 - If the chat was compacted, read the action's file again before you go on.
 - When you name a next step, write the exact command, such as `/anchor build T2`.
-  Use the real task, folder or finding if you know it.
-  Continue brief, chart and one build task or one explicit parallel batch within the authorized scope by reading the next action file. Stop at review or a decision that needs me.
+  Use the real task, folder or finding if you know it. On the "Next:" line in
+  CLAUDE.md name one task, not a range: the checker refuses a range there.
+  Continue brief, chart and one build task, one range of build tasks or one explicit parallel batch within the authorized scope by reading the next action file. Stop at review or a decision that needs me.

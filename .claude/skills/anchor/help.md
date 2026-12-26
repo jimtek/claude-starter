@@ -66,7 +66,8 @@ Examples:
 
 ## plan-feature / chart
 Turn the current approved spec into `plan.md` and `tasks.md`, or add a task for a
-review finding. The project policy determines which approvals need you.
+review finding. You see both files together and approve them once. That
+approval covers the tests, the diagram and any other proof of each task.
 On the Accelerated path, agreed deferrals stay out of tasks, tests and
 implementation. Required recovery and safety checks stay in scope.
 
@@ -206,7 +207,7 @@ the background. Decisions stay in the main conversation. The commands are the
 same, but no windows open.
 
 ## build-feature / build
-Build one task. Run the required checks without starting a reviewer.
+Build one task or a range of tasks. Run the required checks without starting a reviewer.
 If tasks remain, continue with the next build. After the last task,
 request a final review before publication.
 
@@ -215,20 +216,31 @@ If work stops, Anchor explains how to continue. After the last task,
 it walks you through the feature and identifies any checks still pending.
 
 Anchor draws the task's sequence, writes failing tests, and shows
-the evidence. After workflow approval, it implements the task, then checks
-the diagram against the code. For an approved verification-only task on
+the evidence. Then it implements the task and checks the diagram against the
+code. If you approved the plan and the tasks together, it does not stop for
+the tests. Add "stop at the tests" to the command if you want that stop. For an approved verification-only task on
 unchanged code, it runs the required checks and records the tested revision and
 observations in the progress commit with `Test commit: none`.
 
-    /anchor build-feature [task]
+    /anchor build-feature [task or range]
 
 - `task` (optional): a task ID from the current `tasks.md`, such as `T2`. For a
   task that is already done, it checks the task again and updates its diagram.
   If omitted: uses "Task:" in CLAUDE.md.
+- `range` (optional): the first and the last task, such as `T1-T5`. Anchor builds
+  them in order and skips finished ones. It stops at a failed check, a file that
+  the plan does not name, a change of scope or an edit to an approved test. A
+  range needs a plan and tasks that you approved together. For an older plan, it
+  names `/anchor plan-feature` as the repair.
 
-Example:
+To continue after an interruption, type the same command in a new session, also in
+another application. Close the earlier session first.
+
+Examples:
 
     /anchor build-feature T2
+    /anchor build-feature T1-T5
+    /anchor build-feature T2, stop at the tests
 
 ## diagnose / investigate
 Investigate a symptom or failed command and report the cause or next experiment.

@@ -118,21 +118,32 @@ In Claude Code, `/anchor review` starts the forked spec-review skill.
 For reviews in Google Antigravity, open the same project or companion root
 and run `/anchor review`. Anchor starts a fresh Gemini 4 Carbon session
 through the Antigravity CLI. Your account needs access to Carbon.
+The other `/anchor` commands work in Antigravity too, such as `/anchor build T1-T3`.
 If the selected reviewer cannot complete the review, Anchor reports the
 failure and leaves the review history untouched.
+
+You can continue a build in another application, for example when your tokens
+run out. Close the first session, open the same folder in the other application
+and type the same command again. The build skips the finished tasks and continues
+at the open one. Two sessions at the same time would write in the same files.
 
 ## Workflow
 `/anchor` is the only command to learn. Type `/anchor help` to see every action, or
 `/anchor help build-feature` for one action's details and examples.
 
-`/anchor spec-feature` → `/anchor plan-feature` → `/anchor build-feature` (once per task) →
+`/anchor spec-feature` → `/anchor plan-feature` → `/anchor build-feature` (a task or a range) →
 `/anchor spec-review` (before publication) → `/anchor open-pr` → merge → `/anchor retro`
 
 Builds run checks without starting reviewers. Request an optional interim
 review or the required final review with `/anchor review`. Anchor uses
 the reviewer for the application handling that request.
 
-A new project asks for your approval at each local stage. You can turn on
+You approve the spec, and then the plan and the task list together. That second
+approval covers the tests of each task, so `/anchor build T1-T5` builds five
+tasks without a stop for them. The build still stops at a failed check, a file
+that the plan does not name or an edit to an approved test.
+
+For other local changes, a new project asks for your approval each time. You can turn on
 automatic approvals: set `workflowApprovals` to true in `.anchor/risk-policy.json`.
 Then eligible low- and medium-risk work can advance automatically, and
 high-risk work waits for your approval. An upgrade keeps your value. The

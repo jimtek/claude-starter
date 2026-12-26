@@ -21,7 +21,7 @@ If this file still has double-brace placeholders, ask me to run `/anchor setup`.
 ## Workflow
 - `--hotfix` in my request means that you finish these steps now, without a spec, plan or task: (1) repair the code, text or instruction, (2) run `scripts/run-checks.sh`, (3) if it passes, commit with the line `Hotfix: <reason>` in the message. A hotfix is not done until it is committed. See “Hotfixes” in docs/workflow.md. The label covers that request only. Never assume it.
 Start with my request. Continue approved local stages under “Workflow approvals” in docs/workflow.md.
-- `/anchor` steps: brief, chart, build (one task) or parallel (one batch), review, pr, merge, retro. `/anchor help`.
+- `/anchor` steps: brief, chart, build (a task or a range) or parallel (one batch), review, pr, merge, retro. `/anchor help`.
 - Record each approval source and set Status to approved only with that evidence.
 - Draft the spec, plan and tasks in order, then code. Changes to approved files return them and later files
   in the folder to draft, except when recording progress, a task's sequence or a path that I accept in a build.

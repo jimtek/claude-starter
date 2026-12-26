@@ -495,7 +495,8 @@ required full checks. Only the trusted host can reuse eligible results for
   keep Next unchanged even on failure.
 - Before the installation, give the approved image with `--image` and an approved
   Docker context with `--context`. After it, the table shows what the controller
-  uses. `--early` checks only the prerequisites.
+  uses. To check only Docker, GitHub login and the worker image, run
+  `python3 scripts/setup_status.py --early`.
 - A controller from before this rule has no proof and continues to work. If the
   table finds none on GitHub either, use `prove --run` from “Local final reviews”.
 

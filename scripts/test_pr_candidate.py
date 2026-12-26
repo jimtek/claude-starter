@@ -756,6 +756,50 @@ class CandidateTests(unittest.TestCase):
                 self.assertNotEqual(missing.returncode, 0)
                 self.assertNotIn(str(root.resolve()), missing.stdout.splitlines())
 
+    def test_readiness_runs_only_project_smoke(self):
+        import os
+
+        def invoke(*args, workflow=0):
+            return subprocess.run([self.check, *args], cwd=self.root, capture_output=True, text=True,
+                                  env=dict(os.environ, VALIDATION_STATUS=str(workflow)))
+
+        team = self.root / "team repo"
+        team.mkdir()
+        for target in (self.repo, team):
+            self.project_runner(target == team, test="echo project")
+            plain = self.check.read_text()
+            def smoke(command):
+                self.check.write_text(plain.replace("check lint 'echo lint'",
+                                                    f"check lint 'echo lint'\ncheck smoke '{command}'"))
+
+            smoke("pwd -P")
+            result = invoke("--readiness")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("workflow", result.stdout.splitlines())
+            self.assertIn(str(target.resolve()), result.stdout.splitlines())
+            self.assertNotIn("== test:", result.stdout)
+            self.assertNotIn("== lint:", result.stdout)
+            for command in ("", "   ", None):
+                if command is None:
+                    self.check.write_text(plain)
+                else:
+                    smoke(command)
+                for args in ([], ["--readiness"]):
+                    full = invoke(*args)
+                    self.assertEqual(full.returncode, 0, full.stderr)
+                    self.assertIn("project", full.stdout.splitlines())
+                    self.assertIn("lint", full.stdout.splitlines())
+            smoke("exit 6")
+            failed = invoke("--readiness")
+            self.assertEqual(failed.returncode, 1)
+            self.assertIn("smoke exit code: 6", failed.stdout)
+            self.assertNotIn("== test:", failed.stdout)
+            self.assertIn("project", invoke().stdout.splitlines())
+            self.assertNotIn("== smoke:", invoke("--readiness", workflow=2).stdout)
+            self.check.write_text(plain.replace("check test 'echo project'", "")
+                                  .replace("check lint 'echo lint'", "check smoke ''"))
+            self.assertIn("Verification incomplete", invoke("--readiness").stderr)
+
     def test_workflow_failure_limits_project_execution(self):
         import os
         self.project_runner()

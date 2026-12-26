@@ -244,6 +244,103 @@ run_case "validate both checker files and reject a lookalike" pass '
             selected.extend(checker_jobs.positions(rows, i, count))
         self.assertEqual(sorted(selected), rows)
 
+    def test_python_worker_interruption(self):
+        import contextlib
+        import signal
+        import sys
+        import time
+
+        helper = self.root / "helper.py"
+        helper.write_text("""from pathlib import Path
+import sys
+sys.path.insert(0, str(Path.cwd() / "scripts"))
+from checker_jobs import run_python_suite
+if __name__ == "__main__":
+    sys.exit(run_python_suite(Path(sys.argv[1]), int(sys.argv[2])))
+""")
+        suite = self.root / "scripts/test_hold.py"
+        suite.write_text("""import os, subprocess, tempfile, time, unittest
+from pathlib import Path
+
+class Hold(unittest.TestCase):
+    def hold(self):
+        key = os.environ['TRIAL']
+        if key == 'retry':
+            return
+        repo = tempfile.mkdtemp()
+        subprocess.run(['git', 'init', '-q', repo], check=True)
+        child = subprocess.Popen(['sleep', '40'])
+        pid = os.getpid()
+        marker = Path(f'{key}-{pid}.tmp')
+        marker.write_text(f'{pid} {child.pid} {repo}')
+        marker.rename(marker.with_suffix('.ready'))
+        try:
+            while not Path(key + '.release').exists():
+                time.sleep(0.01)
+            Path(key + '.completed').touch()
+        finally:
+            child.terminate()
+            child.wait()
+
+    def test_one(self):
+        self.hold()
+
+    def test_two(self):
+        if int(os.environ['COUNT']) > 1:
+            self.hold()
+""")
+        def start(key, count):
+            return subprocess.Popen([sys.executable, "-B", helper, suite, str(count)], cwd=self.root,
+                                    env=dict(os.environ, TRIAL=key, COUNT=str(count)),
+                                    start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def ready(key, count):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                files = list(self.root.glob(f"{key}-*.ready"))
+                if len(files) == count:
+                    return [p.read_text().split(" ", 2) for p in files]
+                time.sleep(0.02)
+            self.fail("missing held workers")
+
+        for count in (1, 2):
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                key = f"held-{count}-{sig}"
+                other = "other-" + key
+                processes = []
+                try:
+                    target = start(key, count)
+                    processes.append(target)
+                    held = ready(key, count)
+                    independent = start(other, 1)
+                    processes.append(independent)
+                    survivor = ready(other, 1)[0]
+                    for pid, child, repo in held:
+                        self.assertTrue((Path(repo) / ".git").is_dir())
+                    target.send_signal(sig)
+                    self.assertNotEqual(target.wait(timeout=10), 0)
+                    for pid, child, repo in held:
+                        for owned in (pid, child):
+                            with self.assertRaises(ProcessLookupError):
+                                os.kill(int(owned), 0)
+                        self.assertFalse(Path(repo).exists())
+                    self.assertFalse((self.root / (key + ".completed")).exists())
+                    os.kill(int(survivor[0]), 0)
+                    (self.root / (other + ".release")).touch()
+                    self.assertEqual(independent.wait(timeout=10), 0)
+                    self.assertTrue((self.root / (other + ".completed")).exists())
+                    self.assertEqual(start("retry", count).wait(timeout=10), 0)
+                finally:
+                    for proc in processes:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        proc.wait(timeout=5)
+                    for name in (key, other):
+                        for marker in self.root.glob(name + "-*.ready"):
+                            repo = Path(marker.read_text().split(" ", 2)[2])
+                            if repo.is_dir() and repo.parent.resolve() == Path(tempfile.gettempdir()).resolve():
+                                shutil.rmtree(repo)
+
     def test_candidate_suite_and_budget(self):
         import sys
 

@@ -37,8 +37,11 @@ the plan, for one task and for a range:
 Where this file or docs/workflow.md stops for approval of one of these, show it
 in the progress message and go on. The risk policy has no part in this. When you
 save walkthrough steps, commit them with the line `Approval: user`, because the
-one approval covers them. If the command asks for a stop at the tests, stop at
-step 6. Without the one approval, keep each stop in this file.
+one approval covers them. Do the same for a setup task, before the first run of its
+check. Make the exact command the only text on the task's one `Tests` line, without
+backticks, and commit `tasks.md` alone. Keep a command that the line already names.
+If it must change, stop and ask. If my build command asks for a stop at the tests,
+stop at step 6. Without the one approval, keep each stop in this file.
 
 The one approval covers nothing else. Stop on a failed check, a change of the
 approved scope, an unresolved product decision or an edit to an approved test.

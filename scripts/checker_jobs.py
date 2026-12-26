@@ -1,6 +1,8 @@
 """Read the checker suite's case stream in the shell's own execution order."""
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
 from contextlib import ExitStack
+from io import StringIO
+from pathlib import Path
 import json
 import os
 import re
@@ -8,6 +10,7 @@ import signal
 import subprocess
 import tempfile
 import sys
+import unittest
 import time
 
 # Keep fixture input and output separate from the selection protocol.
@@ -163,8 +166,74 @@ def run(rows, indices, count):
     return int(bool(failed))
 
 
+def python_cases(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from python_cases(test)
+        else:
+            yield test
+
+
+def python_batch(names):
+    """Load a fixture group once in its own worker and report actual starts."""
+    started = []
+
+    class Result(unittest.TextTestResult):
+        def startTest(self, test):
+            started.append(test.id())
+            super().startTest(test)
+
+    output = StringIO()
+    suite = unittest.defaultTestLoader.loadTestsFromNames(names)
+    result = unittest.TextTestRunner(stream=output, verbosity=2, resultclass=Result).run(suite)
+    ok = result.wasSuccessful() and not result.skipped and started == names
+    failures = len(result.failures) + len(result.errors) + len(result.unexpectedSuccesses) + len(result.skipped)
+    return started, failures if ok else max(1, failures), output.getvalue()
+
+
 def run_python_suite(script, workers):
-    raise NotImplementedError("not implemented")
+    """Run one candidate suite. The caller supplies the shared worker limit."""
+    script = Path(script)
+    root = Path.cwd() / "scripts"
+    if (workers < 1 or script.resolve(strict=True) != root / script.name
+            or script.parent.resolve() != root or script.suffix != ".py"):
+        raise ValueError("Expected a test file in the current checkout and a positive worker count")
+    sys.path.insert(0, str(root))
+    loader = unittest.TestLoader()
+    suite = loader.discover(str(root), pattern=script.name)
+    cases = list(python_cases(suite))
+    expected = [case.id() for case in cases]
+    if loader.errors or not expected or len(set(expected)) != len(expected):
+        raise ValueError(f"Invalid candidate test discovery: {loader.errors or expected}")
+
+    batches = {}
+    for case in cases:
+        cls = type(case)
+        module = sys.modules[cls.__module__]
+        if Path(module.__file__).resolve() != script.resolve():
+            raise ValueError("Test imported from outside the selected suite")
+        if any(hasattr(module, hook) for hook in ("setUpModule", "tearDownModule", "load_tests")):
+            batches = {"module": expected}
+            break
+        shared = any(getattr(getattr(cls, attr), "__func__", None) is not getattr(unittest.TestCase, attr).__func__
+                     for attr in ("setUpClass", "tearDownClass"))
+        batches.setdefault(cls if shared else case.id(), []).append(case.id())
+
+    completed = []
+    failed = 0
+    start = time.monotonic()
+    with ProcessPoolExecutor(max_workers=min(workers, len(batches))) as pool:
+        pending = [pool.submit(python_batch, names) for names in batches.values()]
+        for future in as_completed(pending):
+            names, errors, output = future.result()
+            completed.extend(names)
+            failed += errors
+            print(output, end="", flush=True)
+    if sorted(completed) != sorted(expected):
+        raise ValueError("Incomplete candidate suite, check test discovery and fixture errors")
+    print(f"Controller: {len(expected)} tests, {failed} failed")
+    print(f"{script.name}: elapsed {time.monotonic() - start:.2f}s")
+    return bool(failed)
 
 
 def main(args):

@@ -591,6 +591,40 @@ class Fixture:
 
 
 class StatusTests(Fixture, unittest.TestCase):
+    def test_redirected_progress_before_completion(self):
+        output = self.root / "status.txt"
+        container = "Project checks in the review container"
+        computer = "Project checks on this computer"
+        repair = "Restore the worker image and retry."
+        private = self.root / "private" / "container.log"
+
+        def held(**options):
+            current = output.read_text()
+            self.assertIn(container, current)
+            self.assertIn(repair, current)
+            self.assertIn(computer, current)
+            self.assertNotIn(str(private), current)
+            self.assertNotIn("Setup incomplete", current)
+            deadline = time.monotonic() + 2
+            while "still running" not in output.read_text() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertIn("still running", output.read_text())
+            return "green", "Readiness checks succeeded."
+
+        with patch.object(setup_status, "check_container", return_value=("red", f"Read {private}. {repair}")), \
+                patch.object(setup_status, "check_computer", side_effect=held), \
+                patch.object(setup_status, "PROGRESS_INTERVAL", 0.02, create=True), \
+                patch.object(setup_status, "check_repo", return_value=("green", "Repo exists.")), \
+                output.open("w") as stream, contextlib.redirect_stdout(stream):
+            code = setup_status.main(["--upgrade", "--image", IMAGE])
+        text = output.read_text()
+        self.assertEqual(code, 1)
+        self.assertEqual([l[2:].split(": ")[0] for l in text.splitlines() if l.startswith(("🟢", "🔴", "⚪"))],
+                         list(PARTS))
+        self.assertIn("elapsed", text.lower())
+        self.assertIn("Setup incomplete", text)
+        self.assertEqual(text.splitlines()[-1], "Next: unchanged")
+
     def test_early_missing_parts(self):
         # AC1: each missing part is red with its repair, and the others stay green.
         green = {"Docker": "green", "GitHub login": "green", "Worker image": "green"}

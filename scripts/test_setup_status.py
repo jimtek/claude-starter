@@ -1044,6 +1044,70 @@ class TableTests(Fixture, unittest.TestCase):
             (self.state / "broken").unlink()
             check([], "full", False, [])
 
+    def test_upgrade_keeps_custom_checks(self):
+        skills = ROOT / ".claude/skills/anchor"
+        def commands(text):
+            return [s.split() for s in re.findall(r"\x60python3 scripts/setup_status\.py([^\x60]*)\x60", text)]
+
+        def action(name):
+            return (skills / "actions" / (name + ".md")).read_text()
+
+        upgrade, = commands(action("upgrade").split("8. Install the controller")[1])
+        self.assertEqual(upgrade, ["--upgrade"])
+        runner = self.project / "scripts/run-checks.sh"
+        tool = self.tools / "project-lint"
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+        available = False
+        def isolated(runtime, tree, directory, checks):
+            path = str(self.tools) + os.pathsep + os.defpath if available else os.defpath
+            subprocess.run(checks[-1], cwd=tree / directory, env=dict(os.environ, PATH=path),
+                           stdout=sys.stderr, stderr=sys.stderr, check=True)
+
+        for name in ("setup", "adopt"):
+            home, team = self.layout(name == "adopt")
+            intro, final = action(name).split("\n10. ", 1)
+            repeat = commands(intro)[0]
+            first, = commands(final.split("\n11. ")[0])
+            template = (ROOT / "scripts/run-checks.sh").read_text()
+            if team != self.project:
+                template = template.replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")/../../team"')
+            custom = (template.replace("{{TEST_COMMAND}}", "true").replace("{{LINT_COMMAND}}", "project-lint")
+                      .replace("{{BUILD_COMMAND}}", "true").replace("{{SMOKE_COMMAND}}", "true"))
+            runner.write_text(custom)
+            with patch.object(setup_status, "review_worker") as worker:
+                worker.return_value.run_container.side_effect = isolated
+                available = False
+                self.assertEqual(self.table(*first)[0], {PARTS[1]}, name)
+                available = True
+                self.assertEqual(self.table(*first)[0], set())
+                available = False
+                self.assertEqual(self.table(*repeat)[0], set())
+                current = (home / "current").read_bytes()
+                args = home, self.project, team, self.source, self.pin
+                with patch.object(local, "install", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                    local.configure(*args, operation="upgrade", runtimes=[self.runtime()])
+                self.assertEqual((home / "current").read_bytes(), current)
+                self.assertEqual(local.configure(*args, operation="upgrade",
+                                                 runtimes=[self.runtime()])["pin"], self.pin)
+                self.assertEqual(self.table(*upgrade)[0], set())
+                self.assertEqual(runner.read_text(), custom)
+                runner.write_text(custom.replace("check smoke 'true'", ""))
+                self.assertEqual(self.table(*upgrade)[0], {PARTS[1]})
+                runner.write_text(custom.replace("check smoke 'true'", "check smoke 'false'"))
+                self.assertEqual(self.table(*upgrade)[0], set(PARTS[:2]))
+                runner.write_text(custom)
+                self.assertEqual(self.table(*upgrade)[0], set())
+
+        help_section = (skills / "help.md").read_text().split("## setup / kickoff")[1].split("\n## ")[0]
+        examples = commands(help_section)
+        self.assertIn([], examples)
+        self.assertIn(["--full"], examples)
+        with patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = isolated
+            for args in examples:
+                self.assertEqual(self.table(*args)[0], {PARTS[1]} if "--full" in args else set())
+
     def test_table_shows_what_the_controller_uses(self):
         # AC4: after the installation, an option cannot turn a part green. An early check can try other values.
         self.layout(False)

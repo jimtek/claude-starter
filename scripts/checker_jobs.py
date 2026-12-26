@@ -1,9 +1,14 @@
 """Read the checker suite's case stream in the shell's own execution order."""
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from contextlib import ExitStack
 import json
+import os
 import re
+import signal
 import subprocess
 import tempfile
 import sys
+import time
 
 # Keep fixture input and output separate from the selection protocol.
 STREAM = "exec 3>&1 4<&0; exec scripts/test-check-starter.sh --case-stream </dev/null"
@@ -42,39 +47,120 @@ def positions(rows, index, count):
     return rows[index - 1::count]
 
 
-def shard(rows, index, count):
-    assigned = positions(rows, index, count)
-    expected = {position for position, _, _ in assigned}
-    # The harness writes normal output through stderr. A file avoids filling a
-    # pipe while waiting for the next selection request on stdout.
-    with tempfile.TemporaryFile() as log:
-        with subprocess.Popen(["sh", "-c", STREAM + " >&2"], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=log) as proc:
-            for position, section, name in rows:
-                if (field(proc.stdout), field(proc.stdout)) != (section, name):
-                    raise ValueError(f"Inventory changed at case {position}")
-                proc.stdin.write(b"run\n" if position in expected else b"skip\n")
-                proc.stdin.flush()
-            if field(proc.stdout):
-                raise ValueError("Unexpected additional case")
-            proc.stdin.close()
-            status = proc.wait()
-        log.seek(0)
-        output = log.read().decode("utf-8", errors="replace")
-    results = []
-    for line in output.split("\n"):
-        if line.startswith(("  PASS  ", "  FAIL  ")):
-            i = len(results)
-            if i >= len(assigned) or line[8:] != assigned[i][2]:
-                raise ValueError(f"Unexpected result in group {index}/{count}: {line}")
-            results.append(line.startswith("  PASS"))
-            print(f"[{assigned[i][0]}]{line}")
-        elif line.startswith("        "):
-            print(line)
-    if len(results) != len(assigned) or status != int(not all(results)):
-        raise ValueError(f"Incomplete or inconsistent results for group {index}/{count} (exit {status})")
-    print(f"Group {index}/{count}: {len(results)} cases, {results.count(False)} failed")
-    return status
+def verdict(log, offset, row, started):
+    position, _, name = row
+    data = os.pread(log.fileno(), os.fstat(log.fileno()).st_size - offset, offset)
+    lines = data.decode("utf-8", errors="replace").split("\n")
+    reports = [line for line in lines if line.startswith(("  PASS  ", "  FAIL  "))]
+    if len(reports) != 1 or reports[0][8:] != name:
+        raise ValueError(f"Missing, duplicate or wrong result at case {position}: {name}")
+    ok = reports[0].startswith("  PASS")
+    details = [line for line in lines if line.startswith("        ")]
+    print("\n".join([f"[{position}]{reports[0]}", *details]), flush=True)
+    return ok, time.monotonic() - started
+
+
+def run_group(proc, log, rows, index, count):
+    expected = {row[0] for row in positions(rows, index, count)}
+    results = {}
+    active = None
+    try:
+        for row in rows:
+            section = field(proc.stdout)
+            name = field(proc.stdout)
+            if (section, name) != row[1:]:
+                raise ValueError(f"Inventory changed at case {row[0]}")
+            if active:
+                results[active[0]] = verdict(log, offset, active, started)
+            active = row if row[0] in expected else None
+            if active:
+                offset = os.fstat(log.fileno()).st_size
+                started = time.monotonic()
+            proc.stdin.write(b"run\n" if active else b"skip\n")
+            proc.stdin.flush()
+        if field(proc.stdout):
+            raise ValueError("Unexpected additional case")
+        if active:
+            results[active[0]] = verdict(log, offset, active, started)
+    finally:
+        proc.stdin.close()
+    status = proc.wait()
+    failed = sum(not ok for ok, _ in results.values())
+    if results.keys() != expected or status != int(bool(failed)):
+        raise ValueError(f"Inconsistent checker results (exit {status})")
+    print(f"Group {index}/{count}: {len(results)} cases, {failed} failed", flush=True)
+    return results
+
+
+def stop(procs):
+    # Each child leads a private session, including the case's shell and Git.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for proc in procs:
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                pass
+        if sig == signal.SIGTERM:
+            time.sleep(0.15)
+
+
+def run(rows, indices, count):
+    started = time.monotonic()
+    interrupted = False
+
+    def cancel(*_):
+        nonlocal interrupted
+        interrupted = True
+
+    signal.signal(signal.SIGTERM, cancel)
+    signal.signal(signal.SIGINT, cancel)
+    expected = set()
+    results = {}
+    workers = {}
+    with ExitStack() as stack:
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(indices)))
+        try:
+            for i in indices:
+                if interrupted:
+                    break
+                expected.update(row[0] for row in positions(rows, i, count))
+                label = f"Group {i}/{count}"
+                print(f"{label} starting", file=sys.stderr, flush=True)
+                scratch = stack.enter_context(tempfile.TemporaryDirectory())
+                log = stack.enter_context(tempfile.TemporaryFile())
+                proc = stack.enter_context(subprocess.Popen(
+                    ["sh", "-c", STREAM + " >&2"], stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=log, start_new_session=True,
+                    env=dict(os.environ, TMPDIR=scratch)))
+                workers[pool.submit(run_group, proc, log, rows, i, count)] = (label, proc)
+            while workers and not interrupted:
+                done, _ = wait(workers, timeout=0.2, return_when=FIRST_COMPLETED)
+                for future in done:
+                    label, proc = workers[future]
+                    try:
+                        batch = future.result()
+                    except (ValueError, OSError) as error:
+                        raise ValueError(f"{label}: {error}") from error
+                    if results.keys() & batch.keys():
+                        raise ValueError(f"{label}: duplicate results")
+                    results.update(batch)
+                    del workers[future]
+            if interrupted:
+                print("Interrupted: " + ", ".join(label for label, _ in workers.values()),
+                      file=sys.stderr)
+                return 130
+        finally:
+            if workers:
+                stop([proc for _, proc in workers.values()])
+                wait(workers)
+    if not results or results.keys() != expected:
+        raise ValueError("Incomplete checker run")
+    failed = sum(not ok for ok, _ in results.values())
+    print(f"{len(results)} cases, {failed} failed, elapsed {time.monotonic() - started:.2f}s")
+    print("Slowest cases:")
+    for pos in sorted(results, key=lambda k: results[k][1], reverse=True)[:5]:
+        print(f"  {results[pos][1]:.2f}s  {pos}  {rows[pos-1][2]}")
+    return int(bool(failed))
 
 
 def main(args):
@@ -82,9 +168,18 @@ def main(args):
         for row in inventory():
             print(json.dumps(row))
         return 0
-    if len(args) == 2 and args[0] == "--shard" and re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", args[1]):
-        return shard(inventory(), *map(int, args[1].split("/")))
-    raise ValueError("Usage: scripts/test-check-starter.sh --list | --shard I/N")
+    if len(args) == 2:
+        option, value = args
+        if option == "--shard" and re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", value):
+            i, count = map(int, value.split("/"))
+            return run(inventory(), [i], count)
+        if option == "--jobs" and re.fullmatch(r"[1-9][0-9]*", value):
+            count = int(value)
+            rows = inventory()
+            if count > len(rows):
+                raise ValueError("More workers than checker cases")
+            return run(rows, range(1, count + 1), count)
+    raise ValueError("Usage: scripts/test-check-starter.sh --list | --shard I/N | --jobs N")
 
 
 if __name__ == "__main__":

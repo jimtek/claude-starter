@@ -918,6 +918,97 @@ class TableTests(Fixture, unittest.TestCase):
         self.assertIn(str(team), text)
         self.assertIn("/anchor setup", text)
 
+    def pending_layout(self, operation):
+        import hashlib
+
+        home, team = self.layout(True)
+        adoption = self.project / "docs/adopted-repo.md"
+        guide = self.project / "CLAUDE.md"
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        path = f"/{team}/tests/**"
+
+        def declare(pattern):
+            guide.write_text(f"- Test paths: \u0060{pattern}\u0060\n")
+            settings.write_text(json.dumps({"permissions": {"ask": [f"Edit({pattern})"]}}))
+
+        if operation == "adopt":
+            adoption.unlink()
+        else:
+            adoption.write_text(self.adopted.replace("../team", "../old-team"))
+            declare(f"/{self.root}/old-team/tests/**")
+        start = commit(self.project)
+        adoption.write_text(self.adopted)
+        declare(path)
+        tip = git(team, "rev-parse", "HEAD")
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        pending = private / "pending-status.json"
+        record = dict(operation=operation, roots=[str(self.project), str(team)],
+                      heads=[start, tip], branch="main", paths=["tests/**"],
+                      files={str(p.relative_to(self.project)): hashlib.sha256(p.read_bytes()).hexdigest()
+                             for p in (guide, settings, adoption, self.project / "scripts/run-checks.sh")})
+        args = ["--full"] if operation == "adopt" else []
+        log = self.state / "docker.log"
+
+        def authorize(data):
+            pending.write_text(json.dumps(data))
+            pending.chmod(0o600)
+
+        def refuse():
+            log.write_text("")
+            self.assertEqual(setup_status.check_container(team, self.runtime(), home, full=bool(args))[0], "red")
+            self.assertEqual(log.read_text(), "")
+
+        with patch.object(setup_status, "status_base", create=True, return_value=tip), \
+                patch.dict(os.environ, ANCHOR_PENDING_STATUS=operation, ANCHOR_TEST_APPROVAL=""):
+            authorize(record)
+            self.assertEqual(self.table(*args)[0], set())
+            self.assertIn("ANCHOR_TEAM_TEST_PATHS=tests/**", log.read_text())
+            copy = self.state / "copy/tree"
+            self.assertEqual(git(copy / "team", "rev-parse", "refs/anchor/base"), tip)
+            self.assertFalse(list(copy.rglob("pending-status.json")))
+            self.assertNotIn("ANCHOR_PENDING_STATUS", log.read_text())
+            pending.unlink()
+            refuse()
+            fake = self.project / "pending-status.json"
+            fake.write_text(json.dumps(record))
+            refuse()
+            fake.unlink()
+            for key, value in (("roots", [str(team)] * 2), ("heads", [start, "0" * 40]),
+                               ("branch", "other"), ("paths", ["other/**"]), ("operation", "other")):
+                authorize(dict(record, **{key: value}))
+                refuse()
+            authorize(record)
+            with patch.dict(os.environ, ANCHOR_PENDING_STATUS=""):
+                refuse()
+            for file in (guide, settings, adoption, self.project / "scripts/run-checks.sh"):
+                old = file.read_bytes()
+                file.write_bytes(old.replace(b"tests/", b"private/") if b"tests/" in old else old + b"\n")
+                refuse()
+                file.write_bytes(old)
+            real = setup_status.clean_copy
+            def changed(repo, target):
+                real(repo, target)
+                if repo == self.project:
+                    (target / "CLAUDE.md").write_text("- Test paths: other/**\n")
+            with patch.object(setup_status, "clean_copy", changed):
+                refuse()
+            self.assertEqual(self.table(*args)[0], set())
+            new = commit(self.project)
+            refuse()
+            pending.unlink()
+            saved = dict(roots=record["roots"], versions=[dict(workflow=new, code=tip, paths=record["paths"])])
+            (private / "approved.json").write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=saved)))
+            with patch.dict(os.environ, ANCHOR_PENDING_STATUS=""):
+                self.assertEqual(self.table()[0], set())
+
+    def test_pending_adoption_before_commit(self):
+        self.pending_layout("adopt")
+
+    def test_pending_relocation_before_commit(self):
+        self.pending_layout("relocate")
+
     def test_companion_mapping_and_base(self):
         home, team = self.layout(True)
         path = f"/{team}/tests/**"

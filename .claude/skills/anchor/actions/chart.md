@@ -96,7 +96,10 @@ this action asks for approval or directs a stop for review of a draft or tests.
    If the finding is behavior the spec doesn't cover, stop and suggest revising
    it with `/anchor brief <folder>`. The rule under "When things go wrong" covers
    every action, even one without an example. If `plan.md` and `tasks.md` are both
-   approved and there's no finding, say so and stop.
+   approved and there's no finding, say so and stop. The exception is a plan
+   without the one approval, which `build.md` describes. Return both files to
+   draft, write "Files to change" in the template's form, change nothing else
+   and ask for the one approval as step 5 says.
    For a finding, reread `spec.md`, `plan.md` and `tasks.md` and recheck
    current revisions in each applicable repo first, including after a lost
    reply, restart or duplicate request. If any read or save fails, explain

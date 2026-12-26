@@ -34,7 +34,8 @@ Use these at any time. They aren't stages:
 A file is approved when its `Status:` line reads `approved`. Changing an
 approved spec, plan or task list sets it and every later file in its folder back
 to `draft`; recording progress in `tasks.md`, or a task's sequence in `plan.md`,
-doesn't count. To revise a spec,
+doesn't count. Neither does a path that you accept during a build, which the
+build adds to "Files to change". To revise a spec,
 run `/anchor spec-feature <folder>`. `scripts/check-starter.sh` fails while a file is approved
 before the one it depends on, or while approved tasks miss a criterion.
 

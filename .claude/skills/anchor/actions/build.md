@@ -32,6 +32,24 @@ step 6. Without the one approval, keep each stop in this file.
 
 The one approval covers nothing else. Stop on a failed check, a change of the
 approved scope, an unresolved product decision or an edit to an approved test.
+Stop also on a path that the plan does not name.
+
+## Paths of the plan
+With the one approval, compare the paths of each commit with "Files to change"
+in `plan.md` before you make the commit. This includes a stub and a test commit.
+A line names one file. A line whose path ends in `/` names each file below that
+folder. In a companion, compare in the repo where you commit.
+
+The build's own records are always allowed: the feature's `tasks.md`, the task's
+sequence in its `plan.md` and the "Task:" line in CLAUDE.md.
+
+If a path is not named, do not make the commit and start no later task. Name the
+path and the task, say why the task needs it, and ask me if the path is correct.
+- If I say yes, add one line for that path to "Files to change". Commit `plan.md`
+  alone with the line `Approval: user`. The plan stays approved. Then go on with
+  the task and the range. My yes covers that path only.
+- If I say no, make no commit with that path.
+- If the change also alters a criterion or the scope, the plan returns to draft.
 
 For local feature stages, apply “Workflow approvals” in docs/workflow.md wherever
 this action asks for approval or directs a stop for review of a draft or tests.
@@ -136,7 +154,7 @@ commit and the approved test fixes. Never repeat finished work.
 If the approval is unchanged and the test commit and its Red line are valid,
 continue at step 8. Do not ask for a new approval.
 
-Before each commit, check its files. A test commit holds only Test paths.
+Before each commit, check its files and apply [Paths of the plan](#paths-of-the-plan). A test commit holds only Test paths.
 Never make a commit that holds a test and other code: split it first.
 
 An implementation without a valid Red line, or a commit that holds a test and

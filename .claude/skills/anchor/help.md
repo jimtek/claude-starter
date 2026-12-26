@@ -18,7 +18,13 @@ On a finished project, setup requests readiness. Run
 level that ran. With an older runner or an absent or empty smoke command,
 the table runs full checks. A failed smoke check stays red. A project
 needs at least one project command. Readiness cannot replace a required
-full check.
+full check. Run `scripts/run-checks.sh` for full verification on this
+computer. To check only Docker, GitHub login and the worker image, run
+`python3 scripts/setup_status.py --early`.
+
+Results appear as checks finish. Repair a red part and repeat the same
+command. If setup is pending, the final Next line suggests `/anchor brief`
+on success or `/anchor setup` on failure. It preserves work in progress.
 
     /anchor setup [path]
 

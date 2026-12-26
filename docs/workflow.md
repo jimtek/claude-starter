@@ -452,14 +452,27 @@ refusal and retry the same action after restoring the prerequisite.
   retrying. No approval covers a merge or a changed proposal.
 
 ### Setup status
-`python3 scripts/setup_status.py` checks each part again and prints a table. It
-changes no project file. Setup and adoption end with it, and so does an upgrade
-with `--upgrade`.
+First setup and adoption run `python3 scripts/setup_status.py --full`.
+This catches a missing tool in the review image even if the smoke check passes.
+Setup on a finished project requests readiness. An upgrade requests readiness
+with `python3 scripts/setup_status.py --upgrade`.
+
+Run `python3 scripts/setup_status.py` to check readiness again. The command
+prints the request first, then results as they arrive and a final table.
+It changes no project file. Read the level on each project row. Readiness
+runs the smoke command. An older runner or a missing or empty smoke command
+selects full checks. If smoke fails, repair the cause and repeat the command.
+A failure does not select a second run at a different level.
+
+Run `scripts/run-checks.sh` for full project checks here. Use the full table
+to check both environments. Neither readiness nor a focused test replaces
+required full checks. Only the trusted host can reuse eligible results for
+[targeted local follow-ups](#targeted-local-follow-up-checks).
 
 | Part | Green means |
 |---|---|
-| Project checks on this computer | `scripts/run-checks.sh` passed here |
-| Project checks in the review container | the same command passed on a clean copy, with no network |
+| Project checks on this computer | the reported level passed here |
+| Project checks in the review container | the reported level passed on a clean copy, with no network |
 | Repo | it exists, and the project uses it as `origin` |
 | GitHub login | the login works |
 | Docker | it answers |
@@ -476,7 +489,10 @@ with `--upgrade`.
   a feature. The final review and the PR stop without the controller. A new project
   needs its repo before you can approve its setup, because the checks compare the
   work with the default branch of `origin`.
-- The last line is the value for "Next:" in CLAUDE.md. `unchanged` keeps the line.
+- The last line gives the suggested Next value in CLAUDE.md. If setup is
+  pending, success gives `/anchor brief` and failure gives `/anchor setup`.
+  Work in progress keeps its next step. Add `--upgrade` to either table to
+  keep Next unchanged even on failure.
 - Before the installation, give the approved image with `--image` and an approved
   Docker context with `--context`. After it, the table shows what the controller
   uses. `--early` checks only the prerequisites.

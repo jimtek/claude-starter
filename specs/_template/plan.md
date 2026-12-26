@@ -6,6 +6,8 @@ Approval: pending
 ## Approach
 
 ## Files to change
+One line for each file, with its full path from the repo root in backticks
+first. A path that ends in `/` names a folder and each file below it.
 
 ## Test strategy
 The test level for each criterion, and anything that can't be tested

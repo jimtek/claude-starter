@@ -36,7 +36,7 @@ Start with my request. Continue approved local stages under “Workflow approval
 
 ## What to read
 - For feature work, read the current spec folder or the one I explicitly target.
-  Work only on the selected task or explicitly requested parallel batch.
+  Work only on the selected task, the requested range or the explicitly requested parallel batch.
 - Only when needed: SPEC.md (purpose, scope), docs/workflow.md (full process),
   docs/lessons-learned.md (before planning), docs/decisions/ (before changing
   a design choice), docs/permissions.md (before changing permission rules).

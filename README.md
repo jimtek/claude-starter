@@ -171,8 +171,8 @@ Use these at any time:
   approve it.
 
 `/anchor build-feature` also draws what each task does, as a Mermaid diagram in `plan.md`.
-You review it with the failing tests. See
-[docs/workflow.md](docs/workflow.md#diagrams).
+You see it with the tests in the progress message. If a build stops at the tests, you see
+both before the code. See [docs/workflow.md](docs/workflow.md#diagrams).
 
 Either name on a menu line works. Older names such as `/anchor spec`,
 `/anchor feature-plan`, `/anchor test-first` and `/anchor adopt` still work,

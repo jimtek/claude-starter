@@ -230,7 +230,46 @@ def pending_companion(team, home, operation, full):
 
 
 def status_base(args, branch, team_copy):
-    return local.default_check_base(args, branch)
+    """Run the installed base check against disposable storage, including its fetch."""
+    if team_copy.resolve() != team_copy or team_copy.samefile(args[2]):
+        raise ValueError("expected a separate status snapshot")
+    # Use the installed Git policy's transport only on the host. Supply the
+    # remote and credentials as process settings. Neither belongs in the copy.
+    lookup = """
+import json, os, subprocess, sys
+from pathlib import Path
+scripts = Path(sys.argv[1])
+sys.path.insert(0, str(scripts))
+import anchor_git as policy
+session = Path(os.environ["ANCHOR_SESSION"])
+request = json.loads((session / "request").read_bytes())
+team = Path(request["roots"][1])
+policy.ENV = dict(PATH=os.environ["PATH"], TMPDIR=str(session), GIT_CONFIG_NOSYSTEM="1",
+                  GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0",
+                  GIT_ALLOW_PROTOCOL="file:https", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
+policy.check_activation(session, scripts, request)
+policy.check_config(team)
+branch = request["default"]
+policy.read(team, "check-ref-format", "refs/heads/" + branch)
+url, = policy.read(team, "remote", "get-url", "--all", "origin").splitlines()
+policy.require(url.startswith("https://"))
+options = policy.transport(url, session, request)
+settings = ["remote.origin.url=" + url, "core.hooksPath=/dev/null", "core.fsmonitor=false",
+            "fetch.fsckObjects=true", "fetch.recurseSubmodules=false", *options[1::2]]
+env = dict(policy.ENV, GIT_CONFIG_COUNT=str(len(settings)))
+for i, option in enumerate(settings):
+    env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = option.split("=", 1)
+result = subprocess.check_output([sys.executable, "-ISB", scripts / "merge_check.py",
+                                  "check", "--base", branch], env=env)
+policy.check_activation(session, scripts, request)
+policy.require(policy.read(team, "remote", "get-url", "--all", "origin") == url)
+sys.stdout.buffer.write(result)
+"""
+    with local.git_session(*args, default_branch=branch) as (active, env):
+        result = subprocess.run([sys.executable, "-ISB", "-c", lookup, active.git_policy.parent],
+                                cwd=team_copy, env=env, check=True, capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=LIMIT)
+        return local.trusted_base(json.loads(result.stdout))
 
 
 def committed_paths(revision, team):

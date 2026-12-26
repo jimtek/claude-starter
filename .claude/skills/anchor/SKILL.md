@@ -73,6 +73,10 @@ Run `/anchor help <action>` (or `-h`) for details on a specific action.
 ```
 
 ## While an action runs
+- Some applications don't load the project rules on their own. Before an action
+  that changes something, make sure that you have read `CLAUDE.md` in the project
+  root and each file that it imports with a line that starts with `@`. Follow
+  them as the project's rules in every application.
 - For a proposed change, read “Workflow approvals” in docs/workflow.md.
   Apply it before acting, at each local approval step and before committing.
 - "The arguments" in an action file are the ones above. "Blank" means there are

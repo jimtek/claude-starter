@@ -244,6 +244,84 @@ run_case "validate both checker files and reject a lookalike" pass '
             selected.extend(checker_jobs.positions(rows, i, count))
         self.assertEqual(sorted(selected), rows)
 
+    def test_candidate_suite_and_budget(self):
+        import sys
+
+        # Launch outside the candidate script directory, like a separate runner.
+        scripts = self.root / "scripts"
+        suite = scripts / "test_sample.py"
+        (scripts / "control.py").write_text("source = 'candidate'\n")
+        other = self.root / "other"
+        other.mkdir()
+        (other / "control.py").write_text("source = 'installed'\n")
+        runner = other / "runner.py"
+        runner.write_text("""from pathlib import Path
+import sys
+sys.path.insert(0, str(Path.cwd() / 'scripts'))
+from checker_jobs import run_python_suite
+if __name__ == '__main__':
+    sys.exit(run_python_suite(Path(sys.argv[1]), int(sys.argv[2])))
+""")
+        events = self.root / "events"
+        source = """from pathlib import Path
+import os, unittest, control
+
+def record(label):
+    with Path("events").open("a") as sink:
+        print(os.getpid(), label, file=sink)
+
+class Shared(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        record('start')
+    @classmethod
+    def tearDownClass(cls):
+        record('end')
+    def test_one(self):
+        record(self.id())
+        self.assertEqual(control.source, 'candidate')
+    def test_two(self):
+        record(self.id())
+
+class Independent(unittest.TestCase):
+    def test_three(self):
+        record(self.id())
+    def test_four(self):
+        record(self.id())
+"""
+        expected = ["test_sample.Shared.test_one", "test_sample.Shared.test_two",
+                    "test_sample.Independent.test_three", "test_sample.Independent.test_four"]
+
+        def run(count, path=suite):
+            events.write_text("")
+            return subprocess.run([sys.executable, "-B", runner, path, str(count)], cwd=self.root,
+                                  text=True, capture_output=True)
+
+        for module in ("", "\ndef setUpModule(): record('module')\n"):
+            suite.write_text(source + module)
+            for workers in (1, 2):
+                result = run(workers)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                seen = [line.split() for line in events.read_text().splitlines()]
+                self.assertCountEqual([name for _, name in seen],
+                                      expected + ["start", "end"] + (["module"] if module else []))
+                self.assertLessEqual(len({pid for pid, _ in seen}), 1 if module else workers)
+                shared = [(pid, name) for pid, name in seen if "Independent" not in name and name != "module"]
+                self.assertEqual(len(set(pid for pid, _ in shared)), 1)
+                self.assertEqual([name for _, name in shared], ["start", *expected[:2], "end"])
+                self.assertIn("4 tests, 0 failed", result.stdout)
+
+        suite.write_text(source.replace("record(self.id())", "self.fail('candidate failure')", 1))
+        failed = run(2)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("candidate failure", failed.stdout + failed.stderr)
+        self.assertIn("Traceback", failed.stdout + failed.stderr)
+        (other / suite.name).write_text(source)
+        self.assertNotEqual(run(1, other / suite.name).returncode, 0)
+        self.assertEqual(events.read_text(), "")
+        suite.write_text("")
+        self.assertNotEqual(run(1).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

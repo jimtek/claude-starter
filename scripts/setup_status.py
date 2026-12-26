@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Show which parts of the setup work. Changes no project file.
 
-    python3 scripts/setup_status.py            every part, the result and the "Next:" value
+    python3 scripts/setup_status.py            readiness, with full checks when smoke is absent
+    python3 scripts/setup_status.py --full     full project checks in both applicable environments
     python3 scripts/setup_status.py --early    Docker, the GitHub login and the worker image
 """
 import argparse
@@ -250,9 +251,32 @@ def bind_companion(team, home, copies, runtime, inputs):
     return dict(runtime, test_paths=paths)
 
 
-def check_container(team, runtime, home=None):
+def project_command(root, full):
+    """Only an opted-in runner understands --readiness. Older ones run as before."""
+    command = ["./scripts/run-checks.sh"]
+    if not full:
+        with contextlib.suppress(OSError):
+            if b"# anchor-readiness-v1" in (root / command[0]).read_bytes().splitlines():
+                command.append("--readiness")
+    return command
+
+
+def project_level(log, command):
+    if "--readiness" not in command:
+        return "Full checks"
+    with log.open("rb") as stream:
+        for line in stream:
+            if line.rstrip() == b"== project level: full":
+                return "Full checks"
+            if line.rstrip() == b"== project level: readiness":
+                return "Readiness checks"
+    return "Readiness requested"
+
+
+def check_container(team, runtime, home=None, *, full=True):
     """Run the project checks in the review container, with only the files that Git has or would get."""
     log = log_file("container")
+    command = None
     try:
         with tempfile.TemporaryDirectory() as folder, log.open("w") as stream, contextlib.redirect_stderr(stream):
             folder = Path(folder).resolve()
@@ -275,16 +299,19 @@ def check_container(team, runtime, home=None):
                                "branch base. Restore missing inputs and retry with stable files.")
             (folder / "client").mkdir()
             tree = folder / "copy/tree"
+            command = project_command(copies[0], full)
             review_worker(home, team).run_container(dict(runtime, client=str(folder / "client")), tree,
                                                     str(copies[0].relative_to(tree)),
-                                                    [*runtime.get("setup", []), ["./scripts/run-checks.sh"]])
+                                                    [*runtime.get("setup", []), command])
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         with log.open("a") as stream:
             print(type(error).__name__, getattr(error, "returncode", error), file=stream)
-        return "red", (f"The checks do not pass in the container. Read {log}. The container has no network and no "
+        level = project_level(log, command) if command else "Snapshot preparation"
+        return "red", (f"{level} failed in the container. Read {log}. The container has no network and no "
                        "ignored files, such as .venv. Call tools by name and put them in the worker image.")
+    level = project_level(log, command)
     shutil.rmtree(log.parent)
-    return "green", "The checks pass on a clean copy in the container."
+    return "green", f"{level} succeeded on a clean copy in the container."
 
 
 def engine(command, context):
@@ -294,20 +321,22 @@ def engine(command, context):
     return dict(socket=found[7:]) if found.startswith("unix:///") else None
 
 
-def check_computer():
+def check_computer(*, full=True):
+    command = project_command(PROJECT, full)
     log = log_file("computer")
     with log.open("w") as stream:
         try:
-            passed = subprocess.run([PROJECT / "scripts/run-checks.sh"], cwd=PROJECT, stdin=subprocess.DEVNULL,
+            passed = subprocess.run(command, cwd=PROJECT, stdin=subprocess.DEVNULL,
                                     stdout=stream, stderr=stream,
                                     env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1")).returncode == 0
         except OSError as error:
             print(error, file=stream)
             passed = False
+    level = project_level(log, command)
     if not passed:
-        return "red", f"scripts/run-checks.sh does not pass here. Read {log}, correct the cause and retry."
+        return "red", f"{level} failed here. Read {log}, correct the cause and retry scripts/run-checks.sh."
     shutil.rmtree(log.parent)
-    return "green", "scripts/run-checks.sh passes here."
+    return "green", f"{level} succeeded here."
 
 
 def starter_url():
@@ -376,7 +405,9 @@ def next_line(red, upgrade):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Show which parts of the setup work.")
-    parser.add_argument("--early", action="store_true", help="check only Docker, the GitHub login and the image")
+    levels = parser.add_mutually_exclusive_group()
+    levels.add_argument("--early", action="store_true", help="check only Docker, the GitHub login and the image")
+    levels.add_argument("--full", action="store_true", help="run full project checks even when smoke is configured")
     parser.add_argument("--image", help="the approved image ID, before the controller is installed")
     parser.add_argument("--context", help="the approved Docker context, before the controller is installed")
     parser.add_argument("--home", type=Path, help="the private installation, if it is not in the usual place")
@@ -405,11 +436,11 @@ def main(argv=None):
     else:
         found = runtime or engine(command, opts.context)
         docker_file = str(Path(command[0]).resolve())
-        container = (check_container(team, dict(found, docker=docker_file, image=image), home) if found
+        container = (check_container(team, dict(found, docker=docker_file, image=image), home, full=opts.full) if found
                      else ("red", "The Docker context is not a local socket. Select a local one."))
     parts = [("Docker", *docker), ("GitHub login", *login), ("Worker image", *worker)]
     if not opts.early:
-        parts = [("Project checks on this computer", *check_computer()),
+        parts = [("Project checks on this computer", *check_computer(full=opts.full)),
                  ("Project checks in the review container", *container),
                  ("Repo", *check_repo(team, origin)), ("GitHub login", *login), ("Docker", *docker),
                  ("Worker image", *worker), ("Proof for the controller's own tests", *check_proof(home)),

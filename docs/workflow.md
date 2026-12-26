@@ -992,8 +992,9 @@ Use `/anchor parallel status` to inspect an interruption.
   it alone. Unfinished work stays uncommitted, and nothing is pushed.
 - If a session ends without it, the note may be incomplete: check `git status`.
 - To continue a range after a session ends, type the same range in a new session, also
-  in Codex or Antigravity. It confirms that the earlier session has stopped. The
-  build skips finished tasks and continues at the open one.
+  in Codex or Antigravity. In Codex, start the command with `$anchor`. It confirms that
+  the earlier session has stopped. The build skips finished tasks and continues at the
+  open one.
 - For single-task builds, start a fresh session for each task, or type `/clear`. Progress lives in
   files, not in the chat: "Current work" in CLAUDE.md names the spec, the task
   and the next step, and each command picks up where it stopped.

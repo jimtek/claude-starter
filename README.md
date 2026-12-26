@@ -124,8 +124,9 @@ failure and leaves the review history untouched.
 
 You can continue a build in another application, for example when your tokens
 run out. Close the first session, open the same folder in the other application
-and type the same command again. The build skips the finished tasks and continues
-at the open one. Two sessions at the same time would write in the same files.
+and type the same command again. In Codex, start it with `$anchor`, such as
+`$anchor build T1-T3`. The build skips the finished tasks and continues at the open
+one. Two sessions at the same time would write in the same files.
 
 ## Workflow
 `/anchor` is the only command to learn. Type `/anchor help` to see every action, or

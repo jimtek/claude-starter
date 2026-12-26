@@ -6,6 +6,8 @@
 # shellcheck disable=SC2016
 cd "$(dirname "$0")/.." || exit 2
 command -v python3 >/dev/null 2>&1 || { echo "Needs python3"; exit 2; }
+# The review worker sets these for the code under review. Each case sets its own.
+unset ANCHOR_TEAM_TEST_PATHS ANCHOR_PATH_HISTORY ANCHOR_UPGRADE_COMMIT
 
 # Match a literal substring of a section or case name. No arguments runs all cases.
 case_filter=''

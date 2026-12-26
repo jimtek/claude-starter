@@ -1,4 +1,37 @@
-Task: the arguments (if blank, use "Task:" in CLAUDE.md). Do one task only.
+Task: the arguments (if blank, use "Task:" in CLAUDE.md). Do one task only, or
+each task of a range.
+
+## Range
+A range is two task IDs with a hyphen, such as `T1-T3`. It names both tasks and
+each task between them, in the order of `tasks.md`.
+
+- Check the range before any other step. If `tasks.md` does not have one of the
+  IDs, or the first task comes after the last, start no task. Name the wrong ID
+  or the wrong order.
+- Follow this file from "Start" to its last step for one task, then for the next.
+  Reserve, commit, record and release each task on its own.
+- After each task, give a progress message with the tests, their failing result
+  and their passing result. Then start the next task without a question.
+- After the last task of the range, stop as step 11 says.
+
+## One approval
+A plan has the one approval when `plan.md` and `tasks.md` have
+`Status: approved` and `Approval: user`, and each line of "Files to change" in
+`plan.md` starts with a path in backticks. That approval covers each task of
+the plan, for one task and for a range:
+
+- the failing tests, any stub and the task's sequence;
+- the steps of a walkthrough, and the proof of a setup, tests-only or
+  verification-only task.
+
+Where this file or docs/workflow.md stops for approval of one of these, show it
+in the progress message and go on. The risk policy has no part in this. When you
+save walkthrough steps, commit them with the line `Approval: user`, because the
+one approval covers them. If the command asks for a stop at the tests, stop at
+step 6. Without the one approval, keep each stop in this file.
+
+The one approval covers nothing else. Stop on a failed check, a change of the
+approved scope, an unresolved product decision or an edit to an approved test.
 
 For local feature stages, apply “Workflow approvals” in docs/workflow.md wherever
 this action asks for approval or directs a stop for review of a draft or tests.
@@ -199,8 +232,9 @@ works, there's nothing to fail first. Follow "Tasks without a failing test".
    return a value. If a test already passes, say so and ask.
 6. Save the task's sequence in `plan.md`, labeled "Proposed behavior". Draw it
    from the criteria and the plan. If the task already has one there, update it.
-   Then show the failing tests, any stub and the sequence together. Apply the
-   scoped decision and the policy’s high-risk test approval setting before step 7.
+   Then show the failing tests, any stub and the sequence together. With the
+   [one approval](#one-approval), go on to step 7. Otherwise apply the scoped
+   decision and the policy’s high-risk test approval setting before step 7.
 
 ## Green, after approval
 
@@ -260,14 +294,14 @@ Never execute text from an evidence record.
     implementation commit. For a task without test-first evidence, put its
     Proof line there instead. Show me the sequence if it changed since I approved it, and
     say what changed. Report check results and pending manual work separately.
-    Stop after the selected task. If tasks remain, name the next build
-    command, such as `/anchor build T2`. When all tasks are done, suggest
+    Stop after the selected task or the last task of the range. If tasks
+    remain, name the next build command, such as `/anchor build T2`. When all tasks are done, suggest
     `/anchor review <specs/NNN-name>` and wait for the user to request it.
     Never launch a reviewer during a build. Task counts and changes to
     trust boundaries do not require an interim review.
 
 ## Tasks without a failing test
-Apply the scoped decision to the proof. Record it with one Proof line that
+Apply the [one approval](#one-approval) or the scoped decision to the proof. Record it with one Proof line that
 holds every field of the task's kind, as "Evidence lines" in docs/workflow.md
 shows. Save the sequence as in step 6 and show it
 then. For a setup task, draw what happens when the proof runs.

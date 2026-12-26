@@ -1484,7 +1484,13 @@ those rules and where they fall short: see `docs/permissions.md`.
 Use this procedure for local brief, chart and build work. It governs the stops
 for stage approval in all three actions. Always stop on an unresolved product
 decision, a failed verification or a change to an approved test. Continue local
-stages only within the user's request. Stop at the end of the selected task or explicitly requested parallel batch.
+stages only within the user's request. Stop at the end of the selected task, the range of tasks or the explicitly requested parallel batch.
+
+The developer approves the plan and the task list together. This one approval
+covers the failing tests, the sequence and any other proof of each task, for one
+task or for a range such as `/anchor build T1-T3`. “One approval” in
+`.claude/skills/anchor/actions/build.md` gives its conditions. The risk
+policy below has no part in it. A plan without it keeps each stop below.
 
 A new project starts with `workflowApprovals: false`, so every stage approval
 is manual. Only the developer turns automatic approvals on. This setting is

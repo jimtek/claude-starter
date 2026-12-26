@@ -197,4 +197,5 @@ this action asks for approval or directs a stop for review of a draft or tests.
    the new one. Set `Status: approved` and `Approval: user` in each file that I
    approved, and set "Task:" in CLAUDE.md to the first task that isn't done.
    Commit them all together, with the line `Approval: user` in the message. Tell
-   me the next step is `/anchor build` with that task, such as `/anchor build T1`.
+   me the next step is `/anchor build` with that task, such as
+   `/anchor build T1`, or with all open tasks, such as `/anchor build T1-T3`.

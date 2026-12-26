@@ -80,4 +80,4 @@ Run `/anchor help <action>` (or `-h`) for details on a specific action.
 - If the chat was compacted, read the action's file again before you go on.
 - When you name a next step, write the exact command, such as `/anchor build T2`.
   Use the real task, folder or finding if you know it.
-  Continue brief, chart and one build task or one explicit parallel batch within the authorized scope by reading the next action file. Stop at review or a decision that needs me.
+  Continue brief, chart and one build task, one range of build tasks or one explicit parallel batch within the authorized scope by reading the next action file. Stop at review or a decision that needs me.

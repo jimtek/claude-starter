@@ -1,5 +1,5 @@
 """Read the checker suite's case stream in the shell's own execution order."""
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from io import StringIO
 from pathlib import Path
@@ -99,6 +99,9 @@ def stop(procs):
     # Each child leads a private session, including the case's shell and Git.
     for sig in (signal.SIGTERM, signal.SIGKILL):
         for proc in procs:
+            # On macOS an exited, unreaped group leader can make killpg
+            # report EPERM. Reap it first, but still signal any descendants.
+            proc.poll()
             try:
                 os.killpg(proc.pid, sig)
             except ProcessLookupError:
@@ -191,6 +194,80 @@ def python_batch(names):
     return started, failures if ok else max(1, failures), output.getvalue()
 
 
+def python_worker(directory):
+    """Run one worker's fixture groups and publish a receipt only on completion."""
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    root = Path(directory)
+    completed = []
+    failed = 0
+    try:
+        for names in json.loads((root / "groups").read_text()):
+            started, errors, output = python_batch(names)
+            print(output, end="", flush=True)
+            completed.extend(started)
+            failed += errors
+        (root / "result").write_text(json.dumps([completed, failed]))
+    except KeyboardInterrupt:
+        # The supervisor signals the whole session. Reap terminated children
+        # before exiting, even in containers without a separate init process.
+        try:
+            while True:
+                os.wait()
+        except ChildProcessError:
+            raise SystemExit(130)
+
+
+def python_pool(batches, workers, root):
+    """Retain process handles and scratch ownership until all children exit."""
+    interrupted = False
+
+    def cancel(*_):
+        nonlocal interrupted
+        interrupted = True
+
+    completed = []
+    failed = 0
+    size = min(workers, len(batches))
+    active = {}
+    with ExitStack() as stack:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            stack.callback(signal.signal, sig, signal.signal(sig, cancel))
+        try:
+            for index in range(size):
+                if interrupted:
+                    break
+                scratch = stack.enter_context(tempfile.TemporaryDirectory())
+                directory = Path(scratch)
+                (directory / "groups").write_text(json.dumps(batches[index::size]))
+                command = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                           "from checker_jobs import python_worker; python_worker(sys.argv[2])")
+                proc = subprocess.Popen([sys.executable, "-B", "-c", command, root, scratch],
+                                        env=dict(os.environ, TMPDIR=scratch, TMP=scratch, TEMP=scratch),
+                                        stdin=subprocess.DEVNULL, start_new_session=True)
+                active[proc] = directory
+            while active and not interrupted:
+                for proc, directory in list(active.items()):
+                    status = proc.poll()
+                    if status is None:
+                        continue
+                    if status or not (directory / "result").is_file():
+                        raise ValueError(f"Incomplete Python worker (exit {status})")
+                    names, errors = json.loads((directory / "result").read_text())
+                    completed.extend(names)
+                    failed += errors
+                    del active[proc]
+                if active:
+                    time.sleep(0.02)
+        finally:
+            if active:
+                stop(active)
+                for proc in active:
+                    proc.wait()
+        if interrupted:
+            raise SystemExit("Interrupted: incomplete Python suite")
+    return completed, failed
+
+
 def run_python_suite(script, workers):
     """Run one candidate suite. The caller supplies the shared worker limit."""
     script = Path(script)
@@ -219,16 +296,8 @@ def run_python_suite(script, workers):
                      for attr in ("setUpClass", "tearDownClass"))
         batches.setdefault(cls if shared else case.id(), []).append(case.id())
 
-    completed = []
-    failed = 0
     start = time.monotonic()
-    with ProcessPoolExecutor(max_workers=min(workers, len(batches))) as pool:
-        pending = [pool.submit(python_batch, names) for names in batches.values()]
-        for future in as_completed(pending):
-            names, errors, output = future.result()
-            completed.extend(names)
-            failed += errors
-            print(output, end="", flush=True)
+    completed, failed = python_pool(list(batches.values()), workers, root)
     if sorted(completed) != sorted(expected):
         raise ValueError("Incomplete candidate suite, check test discovery and fixture errors")
     print(f"Controller: {len(expected)} tests, {failed} failed")

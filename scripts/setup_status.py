@@ -439,7 +439,21 @@ def project_level(log, command):
     return "Readiness requested"
 
 
-def check_container(team, runtime, home=None, *, full=True):
+class InputRefusal(LocalDetail):
+    """Preparation rejected the inputs before any worker command ran."""
+
+
+def pending_decision(team, home, operation, opts):
+    """Read the host decision, including the files it authorizes, at each dispatch."""
+    if opts.upgrade or team == PROJECT or operation != os.environ.get("ANCHOR_PENDING_STATUS"):
+        return None
+    try:
+        return pending_companion(team, home, operation, opts.full)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+def check_container(team, runtime, home=None, *, full=True, pending=None):
     """Run the project checks in the review container, with only the files that Git has or would get."""
     log = log_file("container")
     command = None
@@ -451,6 +465,8 @@ def check_container(team, runtime, home=None, *, full=True):
                 pair = PROJECT, team
                 before = [snapshot_state(r) for r in pair] if PROJECT != team else None
                 inputs = companion_inputs(team, home, full=full)
+                if pending is not None and inputs != pending:
+                    raise ValueError("pending decision changed")
                 for repo, target in dict(zip(pair, copies)).items():
                     clean_copy(repo, target)
                 if before and before != [snapshot_state(r) for r in pair]:
@@ -463,7 +479,7 @@ def check_container(team, runtime, home=None, *, full=True):
                 shutil.rmtree(log.parent)
                 repair = ("Check the companion registration, approved test paths and default "
                           "branch base. Restore missing inputs and retry with stable files.")
-                return "red", LocalDetail(repair, repair)
+                return "red", InputRefusal(repair, repair)
             (folder / "client").mkdir()
             tree = folder / "copy/tree"
             command = project_command(copies[0], full)
@@ -639,6 +655,7 @@ def main(argv=None):
                       else "Check the local runner and retry scripts/run-checks.sh.")
             message = LocalDetail(message, repair)
         report(name, (status, message))
+        return message
 
     computer = "Project checks on this computer"
     container = "Project checks in the review container"
@@ -659,10 +676,15 @@ def main(argv=None):
     run("GitHub login", check_login, origin)
     order = ["Docker", "GitHub login", "Worker image"]
     if not opts.early:
-        if authenticated:
+        operation = os.environ.get("ANCHOR_PENDING_STATUS")
+        pending = pending_decision(team, home, operation, opts) if operation else None
+        refused = bool(operation and pending is None)
+        blocked = ("red", "Check the pending approval and registered files. Retry adoption with "
+                   "--full or repeat relocation. Finish pending work before upgrading.")
+        if refused:
+            report(container, blocked)
+        elif authenticated:
             report(container, unused)
-        elif opts.upgrade and os.environ.get("ANCHOR_PENDING_STATUS"):
-            report(container, ("red", "End the pending adoption or relocation before upgrading."))
         elif docker[0] == "red" or results["Worker image"][0] == "red":
             missing = "Docker" if docker[0] == "red" else "the worker image"
             report(container, ("red", f"It needs {missing}. Repair that part first."))
@@ -670,10 +692,14 @@ def main(argv=None):
             found = runtime or engine(command, opts.context)
             if found:
                 profile = dict(found, docker=str(Path(command[0]).resolve()), image=image)
-                run(container, check_container, team, profile, home, full=opts.full)
+                detail = run(container, check_container, team, profile, home, full=opts.full, pending=pending)
+                refused = bool(operation and isinstance(detail, InputRefusal))
             else:
                 report(container, ("red", "The Docker context is not a local socket. Select a local one."))
-        run(computer, check_computer, full=opts.full)
+        if refused or (operation and pending_decision(team, home, operation, opts) != pending):
+            report(computer, blocked)
+        else:
+            run(computer, check_computer, full=opts.full)
         run("Repo", check_repo, team, origin)
         run(proof, check_proof, home)
         run(controller, check_controller, home, team)

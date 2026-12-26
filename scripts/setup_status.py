@@ -67,6 +67,27 @@ def saved(home, name):
         return None
 
 
+class LocalDetail(str):
+    """Keep the full diagnostic for local callers and a separate public repair."""
+
+    def __new__(cls, detail, repair):
+        result = super().__new__(cls, detail)
+        result.repair = repair
+        return result
+
+
+def shareable(message):
+    if not isinstance(message, LocalDetail):
+        return message
+    # Identify the owner-only diagnostic by its random ID, without a path.
+    try:
+        log = log_file("detail")
+        log.write_text(message + "\n")
+    except OSError:
+        return message.repair
+    return f"{message.repair} Local diagnostic ID: {log.parent.name}."
+
+
 def check_docker(runtime, context):
     """Return the result and the command that reaches the engine."""
     # An upgrade can remove the saved tool. The controller line reports that. Any Docker can ask the saved engine.
@@ -81,12 +102,13 @@ def check_docker(runtime, context):
         command = [docker, "-H", "unix://" + runtime["socket"]]
         if answers(*command[1:]):
             return ("green", "Docker answers."), command
-        return ("red", f"Docker does not answer at {runtime['socket']}. Start it and retry."), None
+        return ("red", LocalDetail(f"Docker does not answer at {runtime['socket']}. Start it and retry.",
+                                   "Docker does not answer. Start it and retry.")), None
     command = [docker, *(["--context", context] if context else [])]
     if answers(*command[1:]):
         return ("green", "Docker answers."), command
     for name in (ask(docker, "context", "ls", "--format", "{{.Name}}") or "").splitlines():
-        if name != context and answers("--context", name):
+        if name != context and re.fullmatch(r"[a-zA-Z0-9_.-]+", name) and answers("--context", name):
             return ("red", f"The selected context has no engine, but the context {name} answers. "
                            f"Approve its use, then retry with --context {name}."), None
     return ("red", "Docker does not answer. Start it and retry."), None
@@ -100,7 +122,7 @@ def check_image(command, image):
     if re.fullmatch("sha256:[0-9a-f]{64}", image) and ask(*command, "image", "inspect", "--format", "{{.Id}}",
                                                           image) == image:
         return "green", "The approved image is available."
-    return "red", f"Docker does not have the image {image}. Follow “Build a worker image” in docs/workflow.md."
+    return "red", "Docker lacks the approved worker image. Follow “Build a worker image” in docs/workflow.md."
 
 
 def check_login(origin):
@@ -439,8 +461,9 @@ def check_container(team, runtime, home=None, *, full=True):
                 if PROJECT == team:
                     raise
                 shutil.rmtree(log.parent)
-                return "red", ("Check the companion registration, approved test paths and default "
-                               "branch base. Restore missing inputs and retry with stable files.")
+                repair = ("Check the companion registration, approved test paths and default "
+                          "branch base. Restore missing inputs and retry with stable files.")
+                return "red", LocalDetail(repair, repair)
             (folder / "client").mkdir()
             tree = folder / "copy/tree"
             command = project_command(copies[0], full)
@@ -451,8 +474,9 @@ def check_container(team, runtime, home=None, *, full=True):
         with log.open("a") as stream:
             print(type(error).__name__, getattr(error, "returncode", error), file=stream)
         level = project_level(log, command) if command else "Snapshot preparation"
-        return "red", (f"{level} failed in the container. Read {log}. The container has no network and no "
-                       "ignored files, such as .venv. Call tools by name and put them in the worker image.")
+        return "red", LocalDetail(
+            f"{level} failed in the container. Read {log}. Call tools by name and put them in the worker image.",
+            f"{level} failed in the offline container. Call tools by name. Restore the worker image and retry.")
     level = project_level(log, command)
     shutil.rmtree(log.parent)
     return "green", f"{level} succeeded on a clean copy in the container."
@@ -479,7 +503,8 @@ def check_computer(*, full=True):
             passed = False
     level = project_level(log, command)
     if not passed:
-        return "red", f"{level} failed here. Read {log}, correct the cause and retry scripts/run-checks.sh."
+        return "red", LocalDetail(f"{level} failed here. Read {log}, correct the cause and retry scripts/run-checks.sh.",
+                                  f"{level} failed here. Correct the cause and retry scripts/run-checks.sh.")
     shutil.rmtree(log.parent)
     return "green", f"{level} succeeded here."
 
@@ -491,7 +516,8 @@ def starter_url():
 def check_repo(team, origin):
     """The address can hold a token, so never show it."""
     if not team.is_dir():
-        return "red", f"The team's repo is not at {team}. Run /anchor setup with its path."
+        return "red", LocalDetail(f"The team's repo is not at {team}. Run /anchor setup with its path.",
+                                  "The team folder is missing. Run /anchor setup with its path.")
     if not origin and team != PROJECT:
         return "red", "The team's repo has no remote named origin. Add the address that your team uses."
     if not origin:
@@ -518,7 +544,7 @@ def check_proof(home):
         local.github_groups(source, pin, starter_url())
         return "green", "The controller tests passed on GitHub for this content."
     except (OSError, ValueError, KeyError, TypeError):
-        return "red", (f"There is no proof for the installed content {pin}. Run the six test groups with "
+        return "red", ("There is no proof for the installed content. Run the six test groups with "
                        "prove --run, as described in docs/workflow.md. The controller continues to work.")
 
 
@@ -528,15 +554,16 @@ def check_controller(home, team):
     try:
         controller = local.status(home, PROJECT, team)["controller"]
     except (OSError, ValueError) as error:
-        return "red", f"The installed controller does not pass its check: {error}."
+        return "red", LocalDetail(f"The installed controller does not pass its check: {error}.",
+                                  "Restore the approved controller installation and retry.")
     if ask(sys.executable, "-IS", controller, "status", home, PROJECT, team) is None:
         return "red", "The installed controller does not start. Restore the approved installation."
-    paths = [runtime["docker"] for runtime in saved(home, "runtimes.json") or []]
-    paths += [(saved(home, "github.json") or {}).get("gh")]
-    for path in paths:
+    tools = [("Docker", runtime["docker"]) for runtime in saved(home, "runtimes.json") or []]
+    tools.append(("gh", (saved(home, "github.json") or {}).get("gh")))
+    for tool, path in tools:
         if path and not os.access(path, os.X_OK):
-            return "red", (f"The controller uses {path}, which no longer exists. An upgrade of the tool can move it. "
-                           "Correct the saved path after you approve the change.")
+            return "red", LocalDetail(f"The controller uses {path}, which no longer exists.",
+                                      f"Restore {tool} or approve its updated location for the controller.")
     return "green", "The controller is installed and passes its check."
 
 
@@ -593,18 +620,25 @@ def main(argv=None):
     began = time.monotonic()
     results = {}
 
+    requested = "prerequisites" if opts.early else "full" if opts.full else "readiness"
+    print(f"Requested level: {requested}", flush=True)
+
     def report(name, result):
-        results[name] = result
         status, message = result
-        # The final local table gives the log location. Do not repeat it in
-        # progress or forward output from a project's commands.
-        repair = re.sub(r"Read .*?\.log[.,] ?", "", message) if status == "red" else ""
-        print(f"{name} — {status}. {repair}".rstrip(), flush=True)
+        public = shareable(message)
+        results[name] = status, public
+        print(f"{name} — {status}. {public}", flush=True)
 
     def run(name, check, *args, **kwargs):
         with progress(name):
             result = check(*args, **kwargs)
-        report(name, result)
+        status, message = result
+        if status == "red" and name in (container, computer) and not isinstance(message, LocalDetail):
+            # Never relay an unstructured project failure to a shared stream.
+            repair = ("Restore the worker image and retry." if name == container
+                      else "Check the local runner and retry scripts/run-checks.sh.")
+            message = LocalDetail(message, repair)
+        report(name, (status, message))
 
     computer = "Project checks on this computer"
     container = "Project checks in the review container"

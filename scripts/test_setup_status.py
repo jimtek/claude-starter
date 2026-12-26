@@ -1102,6 +1102,8 @@ class TableTests(Fixture, unittest.TestCase):
         (private / "approved.json").write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=approval)))
         upstream = self.root / "upstream"
         git(self.root, "clone", "-q", "-b", "main", self.remote, upstream)
+        git(upstream, "config", "user.name", "Test")
+        git(upstream, "config", "user.email", "test@example.invalid")
         real = shutil.which("git")
         move = self.state / "move"
         shim = self.tools / "git"

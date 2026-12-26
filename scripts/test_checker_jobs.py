@@ -184,6 +184,37 @@ run_case "new" pass ':'
         self.assertEqual(list(scratch.iterdir()), [])
         self.assertEqual(self.invoke("--jobs", "2", HOLD="", **env).returncode, 0)
 
+    def test_upgrade_includes_checker_driver(self):
+        # Exercise the real upgrade fixture without changing the serial suite.
+        checker = ROOT / "scripts/check-starter.sh"
+        self.assertLessEqual(checker.stat().st_size, 130497)
+        source = (ROOT / RUNNER).read_text()
+        boundary = 'section "Upgrade coverage boundary"'
+        case = """
+section "Checker driver upgrade"
+run_case "validate both checker files and reject a lookalike" pass '
+    project && base=$(git rev-parse HEAD) &&
+    upgrade scripts/checker_jobs.py scripts/test_checker_jobs.py && verified &&
+    git update-ref refs/anchor/base "$base" &&
+    validator=$(git show "$base:scripts/check-starter.sh") &&
+    ! sh -c "$validator" checker --protected-evidence "$base" . > "$tmp/refusal" &&
+    grep -Fq "is uncovered" "$tmp/refusal" &&
+    ANCHOR_UPGRADE_COMMIT=$(git rev-parse HEAD) sh -c "$validator" checker --protected-evidence "$base" . &&
+    git update-ref -d refs/anchor/base &&
+    git reset -q --hard "$base" &&
+    upgrade scripts/checker_jobs.py scripts/test_checker_jobs.py scripts/checker_jobs_local.py &&
+    refused "commit coverage: $(short) is uncovered: scripts/checker_jobs_local.py" &&
+    git reset -q --hard "$base" && upgrade scripts/checker_jobs.py scripts/test_checker_jobs.py &&
+    verified'
+"""
+        suite = self.root / "upgrade.sh"
+        suite.write_text(source.replace(boundary, case + boundary, 1))
+        result = subprocess.run(["sh", "-c", '. "$SUITE"', str(RUNNER), "--match",
+                                 "Checker driver upgrade"], cwd=ROOT, capture_output=True,
+                                text=True, env=dict(os.environ, SUITE=str(suite)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("All 1 cases passed", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

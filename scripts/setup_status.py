@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -403,6 +405,28 @@ def next_line(red, upgrade):
     return "/anchor setup" if red else "/anchor brief"
 
 
+PROGRESS_INTERVAL = 30
+
+
+@contextlib.contextmanager
+def progress(name):
+    started = time.monotonic()
+    finished = threading.Event()
+
+    def update():
+        while not finished.wait(PROGRESS_INTERVAL):
+            print(f"{name} still running — {time.monotonic() - started:.0f}s elapsed", flush=True)
+
+    print(f"Starting {name}", flush=True)
+    thread = threading.Thread(target=update, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        finished.set()
+        thread.join()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Show which parts of the setup work.")
     levels = parser.add_mutually_exclusive_group()
@@ -423,34 +447,67 @@ def main(argv=None):
     # The table shows what the installed controller uses. Only an early check can try other approved values.
     if opts.early and (opts.image or opts.context):
         runtime, image = None, opts.image or image
-    docker, command = check_docker(runtime, opts.context)
-    origin = ask("git", "config", "--get", "remote.origin.url", cwd=team)
-    login = check_login(origin)
-    worker = check_image(command, image)
-    if (local.policy(home, PROJECT, team) if home else opts.mode) == "authenticated":
-        docker = worker = container = "not used", "The project uses the authenticated review mode."
-    elif opts.early:
-        container = None
-    elif docker[0] == "red" or worker[0] == "red":
-        container = "red", f"It needs {'Docker' if docker[0] == 'red' else 'the worker image'}. Repair that part first."
+    began = time.monotonic()
+    results = {}
+
+    def report(name, result):
+        results[name] = result
+        status, message = result
+        # The final local table gives the log location. Do not repeat it in
+        # progress or forward output from a project's commands.
+        repair = re.sub(r"Read .*?\.log[.,] ?", "", message) if status == "red" else ""
+        print(f"{name} — {status}. {repair}".rstrip(), flush=True)
+
+    def run(name, check, *args, **kwargs):
+        with progress(name):
+            result = check(*args, **kwargs)
+        report(name, result)
+
+    computer = "Project checks on this computer"
+    container = "Project checks in the review container"
+    proof = "Proof for the controller's own tests"
+    controller = "Installed controller"
+    authenticated = (local.policy(home, PROJECT, team) if home else opts.mode) == "authenticated"
+    unused = "not used", "The project uses the authenticated review mode."
+    if authenticated:
+        report("Docker", unused)
+        report("Worker image", unused)
     else:
-        found = runtime or engine(command, opts.context)
-        docker_file = str(Path(command[0]).resolve())
-        container = (check_container(team, dict(found, docker=docker_file, image=image), home, full=opts.full) if found
-                     else ("red", "The Docker context is not a local socket. Select a local one."))
-    parts = [("Docker", *docker), ("GitHub login", *login), ("Worker image", *worker)]
+        with progress("Docker"):
+            docker, command = check_docker(runtime, opts.context)
+        report("Docker", docker)
+        run("Worker image", check_image, command, image)
+
+    origin = ask("git", "config", "--get", "remote.origin.url", cwd=team)
+    run("GitHub login", check_login, origin)
+    order = ["Docker", "GitHub login", "Worker image"]
     if not opts.early:
-        parts = [("Project checks on this computer", *check_computer(full=opts.full)),
-                 ("Project checks in the review container", *container),
-                 ("Repo", *check_repo(team, origin)), ("GitHub login", *login), ("Docker", *docker),
-                 ("Worker image", *worker), ("Proof for the controller's own tests", *check_proof(home)),
-                 ("Installed controller", *check_controller(home, team))]
+        if authenticated:
+            report(container, unused)
+        elif docker[0] == "red" or results["Worker image"][0] == "red":
+            missing = "Docker" if docker[0] == "red" else "the worker image"
+            report(container, ("red", f"It needs {missing}. Repair that part first."))
+        else:
+            found = runtime or engine(command, opts.context)
+            if found:
+                profile = dict(found, docker=str(Path(command[0]).resolve()), image=image)
+                run(container, check_container, team, profile, home, full=opts.full)
+            else:
+                report(container, ("red", "The Docker context is not a local socket. Select a local one."))
+        run(computer, check_computer, full=opts.full)
+        run("Repo", check_repo, team, origin)
+        run(proof, check_proof, home)
+        run(controller, check_controller, home, team)
+        order = [computer, container, "Repo", "GitHub login", "Docker", "Worker image", proof, controller]
+    parts = [(name, *results[name]) for name in order]
+    failed = sum(status == "red" for _, status, _ in parts)
+    print(f"\n{len(parts)} parts, {failed} failed, elapsed {time.monotonic() - began:.2f}s", flush=True)
     for name, status, text in parts:
         print(f"{MARKS[status]} {name}: {status}. {text}")
     red = any(status == "red" for _, status, _ in parts)
     if not opts.early:
         print("\nSetup incomplete" if red else "\nSetup complete")
-        print(f"Next: {next_line(red, opts.upgrade) or 'unchanged'}")
+        print(f"Next: {next_line(red, opts.upgrade) or 'unchanged'}", flush=True)
     return int(red)
 
 

@@ -1009,6 +1009,74 @@ class TableTests(Fixture, unittest.TestCase):
     def test_pending_relocation_before_commit(self):
         self.pending_layout("relocate")
 
+    def test_established_mapping_requires_protections(self):
+        home, team = self.layout(True)
+        base = git(team, "rev-parse", "HEAD")
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        saved = private / "approved.json"
+        guide = self.project / "CLAUDE.md"
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        path = f"/{team}/tests/**"
+        declaration = f"- Test paths: {path}\n"
+        log = self.state / "docker.log"
+
+        def rule(key, pattern=path):
+            settings.write_text(json.dumps(dict(permissions={key: [f"Edit({pattern})"]})))
+
+        def check(revision, valid):
+            decision = dict(roots=[str(self.project), str(team)],
+                            versions=[dict(workflow=revision, code=base, paths=["tests/**"])])
+            for file in (True, False):
+                if file:
+                    saved.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=decision)))
+                    saved.chmod(0o600)
+                else:
+                    saved.unlink()
+                for full in (False, True):
+                    log.write_text("")
+                    with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(decision)), \
+                            patch.object(setup_status, "status_base", return_value=base) as lookup:
+                        status, message = setup_status.check_container(team, self.runtime(), home, full=full)
+                    self.assertEqual(status, "green" if valid else "red", message)
+                    if valid:
+                        lookup.assert_called_once()
+                        self.assertIn("ANCHOR_TEAM_TEST_PATHS=tests/**", log.read_text())
+                    else:
+                        self.assertIn("companion", message.lower())
+                        self.assertEqual(log.read_text(), "")
+
+        guide.write_text(declaration)
+        rule("ask", "other/**")
+        invalid = commit(self.project)
+        rule("ask")
+        approved = commit(self.project)
+        check(invalid, False)  # A later commit cannot supply a missing rule at approval.
+        check(approved, True)
+        rule("allow")
+        commit(self.project)
+        rule("deny")
+        check(approved, False)  # The worktree alone has the repair.
+        commit(self.project)
+        check(approved, True)
+        guide.write_text("# Paths removed\n")
+        commit(self.project)
+        check(approved, False)
+        guide.write_text(declaration)
+        commit(self.project)
+        rule("ask", "wrong/**")
+        check(approved, False)
+        rule("deny")
+        original = setup_status.clean_copy
+        def strip(repo, target):
+            original(repo, target)
+            if repo == self.project:
+                (target / ".claude/settings.json").write_text("{}")
+        with patch.object(setup_status, "clean_copy", strip):
+            check(approved, False)
+        check(approved, True)
+
     def test_companion_mapping_and_base(self):
         home, team = self.layout(True)
         path = f"/{team}/tests/**"

@@ -344,6 +344,12 @@ def companion_inputs(team, home, *, full):
     if not home or local.policy(home, PROJECT, team) != "local":
         raise ValueError("missing companion registration")
     active = local.installation(home, PROJECT, team)
+    versions = validated_history(active, team, revision, approval)
+    adopted = local.distribution_git(PROJECT, "show", revision + ":docs/adopted-repo.md")
+    return active, versions[-1]["paths"], default_branch(adopted), (raw, approval), None
+
+
+def validated_history(active, team, revision, approval):
     # Use the installed verifier with the actual registered roots. Its private
     # environment cannot inherit root overrides or change the caller's environment.
     validate = """
@@ -356,27 +362,28 @@ revision = sys.argv[4]
 os.environ["ANCHOR_TEST_APPROVAL"] = sys.stdin.read()
 if verifier.team_repo(project) != team:
     raise ValueError("wrong team")
-approved = verifier.path_approvals(project, team)[-1]
+versions = verifier.path_approvals(project, team)
+approved = versions[-1]
 paths = verifier.mapped_test_paths(project, team, revision)
 if not paths or verifier.mapped_test_paths(project, team, approved["workflow"]) != paths:
     raise ValueError("stale mapping")
 for repo, key in ((project, "workflow"), (team, "code")):
     verifier.git(repo, "merge-base", "--is-ancestor", approved[key], "HEAD")
-print(json.dumps([paths, approved["workflow"]]))
+print(json.dumps(versions))
 """
     checked = subprocess.run([sys.executable, "-ISB", "-c", validate, active.launcher.parent,
                               PROJECT, team, revision], check=True, capture_output=True, text=True,
                              input=approval if isinstance(approval, str) else json.dumps(approval),
                              env=dict(PATH=os.environ["PATH"], GIT_NO_REPLACE_OBJECTS="1",
                                       GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull))
-    adopted = local.distribution_git(PROJECT, "show", revision + ":docs/adopted-repo.md")
-    paths, approved_revision = json.loads(checked.stdout)
-    for commit in {approved_revision, revision}:
+    versions = json.loads(checked.stdout)
+    paths = versions[-1]["paths"]
+    for commit in {versions[-1]["workflow"], revision}:
         if committed_paths(commit, team) != paths:
             raise ValueError("committed paths differ from the approved mapping")
     if tested_paths(PROJECT, team) != paths:
         raise ValueError("working paths differ from the approved mapping")
-    return active, paths, default_branch(adopted), (raw, approval), None
+    return versions
 
 
 def snapshot_state(repo):
@@ -505,16 +512,46 @@ def engine(command, context):
     return dict(socket=found[7:]) if found.startswith("unix:///") else None
 
 
-def check_computer(*, full=True):
+def local_history(home):
+    """Only the portable checker needs the relative history. Never forward the host record."""
+    team = team_repo()
+    if os.environ.get("ANCHOR_PENDING_STATUS"):
+        return None
+    if team != PROJECT:
+        raw, approval = established_approval(home)
+        if raw is not None or approval:
+            if not home or not approval:
+                raise ValueError("missing companion approval")
+            active = local.installation(home, PROJECT, team)
+            revision = local.distribution_git(PROJECT, "rev-parse", "HEAD").decode().strip()
+            return json.dumps(validated_history(active, team, revision, approval))
+    return os.environ.get("ANCHOR_PATH_HISTORY")
+
+
+def run_local(command, home, stream):
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("ANCHOR_") or key == "ANCHOR_CHECK_JOBS"}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    history = local_history(home)
+    checker = PROJECT / "scripts/check-starter.sh"
+    options = dict(cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
+    if history and checker.is_file():
+        validation = dict(env, ANCHOR_PATH_HISTORY=history)
+        if b"# anchor-private-history-v1" in (PROJECT / command[0]).read_bytes().splitlines():
+            env = validation
+        else:
+            # An older runner cannot clear history before its project commands.
+            subprocess.run([checker, "--portable"], env=validation, check=True, **options)
+    return subprocess.run(command, env=env, **options).returncode == 0
+
+
+def check_computer(*, full=True, home=None):
     command = project_command(PROJECT, full)
     log = log_file("computer")
     with log.open("w") as stream:
         try:
-            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-            env.pop("ANCHOR_PENDING_STATUS", None)
-            passed = subprocess.run(command, cwd=PROJECT, stdin=subprocess.DEVNULL,
-                                    stdout=stream, stderr=stream, env=env).returncode == 0
-        except OSError as error:
+            passed = run_local(command, home, stream)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
             print(error, file=stream)
             passed = False
     level = project_level(log, command)
@@ -699,7 +736,7 @@ def main(argv=None):
         if refused or (operation and pending_decision(team, home, operation, opts) != pending):
             report(computer, blocked)
         else:
-            run(computer, check_computer, full=opts.full)
+            run(computer, check_computer, full=opts.full, **({} if pending else {"home": home}))
         run("Repo", check_repo, team, origin)
         run(proof, check_proof, home)
         run(controller, check_controller, home, team)

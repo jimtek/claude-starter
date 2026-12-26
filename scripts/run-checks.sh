@@ -85,6 +85,10 @@ if [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ] || [ -f "$ANCHOR_SCRIPTS/anchor_loc
   esac
 fi
 
+# anchor-private-history-v1
+# The portable checker consumes this history. Project commands do not need it.
+unset ANCHOR_PATH_HISTORY ANCHOR_TEST_APPROVAL
+
 cd "$(dirname "$0")/.." || exit 2
 # Call tools by name, so the checks also work on GitHub and in the review container.
 # If the project has its own tool folder, put it first, such as:

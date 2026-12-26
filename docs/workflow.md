@@ -9,7 +9,7 @@ local feature-stage handoffs. Setup, publication and release retain their own ap
 |---|---|---|
 | `/anchor setup` (once) | `SPEC.md`, `REVIEW.md`, CLAUDE.md placeholders, `scripts/run-checks.sh` | project spec |
 | `/anchor setup <path>` (once, for a team's existing repo) | the same files, `docs/adopted-repo.md` and permission rules | project spec |
-| `/anchor spec-feature <feature or folder>` | `specs/NNN-name/spec.md` (standard or Accelerated path) | feature spec |
+| `/anchor spec-feature <feature or folder>` | `specs/NNN-name/spec.md` (standard or Accelerated path); after your approval it goes on with `/anchor plan-feature` | feature spec |
 | `/anchor plan-feature` | `plan.md` and `tasks.md` | both together |
 | `/anchor build-feature T1` or `T1-T5` (a task or a range) | for each task a diagram and failing tests, then code; or check proof on unchanged code | nothing more, if you approved the plan and tasks together; otherwise the diagram and tests, or proof |
 | `/anchor parallel start` | one batch of isolated builds and verified local integration | each task and the combined change under the existing policy |
@@ -899,7 +899,8 @@ as text, and GitHub draws it. In a terminal, Claude shows it as plain text.
 - `plan.md`, under "Task sequences": one per task, under the task's ID and title.
 
 `/anchor build-feature T2` saves the diagram as "Proposed behavior" and shows it with the
-failing tests. Apply the scoped decision to both. After the code passes, Claude compares the
+failing tests. If you approved the plan and the task list together, that approval covers
+both. Otherwise apply the scoped decision to both. After the code passes, Claude compares the
 diagram with the code, corrects it and changes the label to "Implemented
 behavior". If the code conflicts with the approved spec, Claude stops and asks you.
 To update a diagram later, run `/anchor build-feature T2` again: each task keeps one.
@@ -991,8 +992,9 @@ Use `/anchor parallel status` to inspect an interruption.
   it alone. Unfinished work stays uncommitted, and nothing is pushed.
 - If a session ends without it, the note may be incomplete: check `git status`.
 - To continue a range after a session ends, type the same range in a new session, also
-  in Codex or Antigravity. It confirms that the earlier session has stopped. The
-  build skips finished tasks and continues at the open one.
+  in Codex or Antigravity. In Codex, start the command with `$anchor`. It confirms that
+  the earlier session has stopped. The build skips finished tasks and continues at the
+  open one.
 - For single-task builds, start a fresh session for each task, or type `/clear`. Progress lives in
   files, not in the chat: "Current work" in CLAUDE.md names the spec, the task
   and the next step, and each command picks up where it stopped.
@@ -1265,7 +1267,7 @@ the corrective work.
   import or setup error.
 - If the code under test doesn't exist yet, a stub declares what the tests use
   and raises "not implemented". It never returns a value, which could let a
-  test pass. It's reviewed with the tests and committed alone before them.
+  test pass. It's shown with the tests and committed alone before them.
 - Approved tests don't change to make code pass. A wrong test is discussed,
   fixed, shown failing again, committed on its own and listed under "Test
   fixes" in `tasks.md`.
@@ -1322,7 +1324,7 @@ rules override the other files. What each command writes:
 | Command | In the companion | In the team's repo |
 |---|---|---|
 | `/anchor setup <path>` | `SPEC.md`, `REVIEW.md`, CLAUDE.md, `docs/adopted-repo.md`, `scripts/run-checks.sh`, `.claude/settings.json` (permission rules) | nothing, except what its own checks write and what an install you approved writes |
-| `/anchor spec-feature` | spec and current pointers; pause note when switching features | fix branch when switching features |
+| `/anchor spec-feature` | spec and current pointers; after your approval also what `/anchor plan-feature` writes; pause note when switching features | fix branch when switching features |
 | `/anchor plan-feature` | plan, tasks and current pointers; pause note when switching features | fix branch when switching features |
 | `/anchor parallel` | decisions, sequences and task progress after verification | isolated task branches, test and code commits, checked local integration |
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |

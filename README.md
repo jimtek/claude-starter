@@ -124,8 +124,9 @@ failure and leaves the review history untouched.
 
 You can continue a build in another application, for example when your tokens
 run out. Close the first session, open the same folder in the other application
-and type the same command again. The build skips the finished tasks and continues
-at the open one. Two sessions at the same time would write in the same files.
+and type the same command again. In Codex, start it with `$anchor`, such as
+`$anchor build T1-T3`. The build skips the finished tasks and continues at the open
+one. Two sessions at the same time would write in the same files.
 
 ## Workflow
 `/anchor` is the only command to learn. Type `/anchor help` to see every action, or
@@ -171,8 +172,8 @@ Use these at any time:
   approve it.
 
 `/anchor build-feature` also draws what each task does, as a Mermaid diagram in `plan.md`.
-You review it with the failing tests. See
-[docs/workflow.md](docs/workflow.md#diagrams).
+You see it with the tests in the progress message. If a build stops at the tests, you see
+both before the code. See [docs/workflow.md](docs/workflow.md#diagrams).
 
 Either name on a menu line works. Older names such as `/anchor spec`,
 `/anchor feature-plan`, `/anchor test-first` and `/anchor adopt` still work,

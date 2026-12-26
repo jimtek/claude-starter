@@ -234,7 +234,7 @@ observations in the progress commit with `Test commit: none`.
   names `/anchor plan-feature` as the repair.
 
 To continue after an interruption, type the same command in a new session, also in
-another application. Close the earlier session first.
+another application. In Codex, start it with `$anchor`. Close the earlier session first.
 
 Examples:
 

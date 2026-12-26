@@ -48,7 +48,7 @@ Usage: /anchor <action> [arguments]
     plan-feature    / chart           Turn an approved spec into a plan and tasks.
 
   Build and verify
-    build-feature   / build           Write failing tests, pause for review, then implement.
+    build-feature   / build           Write failing tests, then implement a task or a range.
     build-parallel  / parallel        Coordinate independent tasks in one feature.
     diagnose        / investigate     Trace a symptom to its cause or the next experiment.
     test-feature    / test            Run tests for a task, criterion, or spec.

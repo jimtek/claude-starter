@@ -3724,6 +3724,13 @@ run_case "a failing selected case returns failure" pass \
    ! scripts/test-check-starter.sh --match "only command a user can type" > result &&
    grep -Fq "1 of 1 cases failed" result &&
    skill_field spec-review user-invocable false'
+# The review worker sets these for the code under review. The start of this script clears them.
+run_case "no case sees a setting from outside" pass \
+  '[ -z "${ANCHOR_TEAM_TEST_PATHS-}${ANCHOR_PATH_HISTORY-}${ANCHOR_UPGRADE_COMMIT-}" ]'
+run_case "the settings of the review worker do not reach the cases" pass \
+  'export ANCHOR_TEAM_TEST_PATHS=other ANCHOR_PATH_HISTORY=other ANCHOR_UPGRADE_COMMIT=other &&
+   scripts/test-check-starter.sh --match "no case sees a setting from outside" > result &&
+   grep -Fq "All 1 cases passed" result'
 
 total=$((passed + failed))
 if [ "$total" -eq 0 ]; then

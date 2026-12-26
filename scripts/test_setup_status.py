@@ -1077,6 +1077,91 @@ class TableTests(Fixture, unittest.TestCase):
             check(approved, False)
         check(approved, True)
 
+    def test_status_fetch_preserves_originals(self):
+        # Use the installed policy. Route only the test URL to the local bare remote.
+        shutil.copy2(ROOT / "scripts/anchor_git.py", self.source / "scripts/anchor_git.py")
+        self.pin = commit(self.source)
+        home, team = self.layout(True)
+        for repo in (self.project, team):
+            git(repo, "config", "--unset-all", f"url.{self.remote}.insteadOf")
+        tip = git(team, "rev-parse", "HEAD")
+        git(team, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        git(team, "update-ref", "refs/remotes/origin/main", tip)
+        (team / "candidate").write_text("branch")
+        candidate = commit(team)
+        (team / ".git/FETCH_HEAD").write_text("preserve\n")
+        path = f"/{team}/tests/**"
+        (self.project / "CLAUDE.md").write_text(f"- Test paths: {path}\n")
+        (self.project / ".claude").mkdir()
+        (self.project / ".claude/settings.json").write_text(json.dumps(
+            {"permissions": {"ask": [f"Edit({path})"]}}))
+        approval = dict(roots=[str(self.project), str(team)], versions=[
+            dict(workflow=commit(self.project), code=tip, paths=["tests/**"])])
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        (private / "approved.json").write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=approval)))
+        upstream = self.root / "upstream"
+        git(self.root, "clone", "-q", "-b", "main", self.remote, upstream)
+        real = shutil.which("git")
+        move = self.state / "move"
+        shim = self.tools / "git"
+        shim.write_text(f"""#!/bin/sh
+set -e
+case " $* " in
+  *" fetch "*|*" ls-remote "*)
+    "{real}" -c "url.{self.remote}.insteadOf=https://github.com/acme/app.git" "$@"
+    case " $* " in
+      *" fetch "*" refs/heads/main "*)
+        if [ -f "{move}" ]; then
+          "{real}" -C "{self.remote}" update-ref refs/heads/main "$(cat "{move}")"
+          "{real}" -C "{team}" update-ref refs/heads/concurrent "{candidate}"
+        fi ;;
+    esac ;;
+  *) exec "{real}" "$@" ;;
+esac
+""")
+        shim.chmod(0o755)
+
+        def state():
+            return self.state_of(self.project, team), (team / ".git/FETCH_HEAD").read_bytes()
+
+        def check(expected=None, concurrent=False):
+            before = state()
+            log = self.state / "docker.log"
+            log.write_text("")
+            result, detail = setup_status.check_container(team, self.runtime(), home)
+            if concurrent:
+                self.assertEqual(git(team, "rev-parse", "refs/heads/concurrent"), candidate)
+                git(team, "update-ref", "-d", "refs/heads/concurrent", candidate)
+            self.assertEqual(state(), before)
+            if expected is None:
+                self.assertEqual(result, "red")
+                self.assertEqual(log.read_text(), "")
+            else:
+                self.assertEqual(result, "green", detail)
+                copy = self.state / "copy/tree/team"
+                self.assertEqual(git(copy, "rev-parse", "refs/anchor/base"), expected)
+                self.assertEqual(git(copy, "cat-file", "-t", expected), "commit")
+                self.assertEqual(git(copy, "rev-parse", "HEAD"), candidate)
+                self.assertEqual(git(copy, "remote"), "")
+
+        check(tip)
+        (upstream / "advanced").write_text("advanced")
+        advanced = commit(upstream)
+        git(upstream, "push", "-q", "origin", "main")
+        check(advanced)
+        move.write_text(tip)
+        check(concurrent=True)
+        move.unlink()
+        git(self.remote, "update-ref", "-d", "refs/heads/main")
+        check()
+        git(self.remote, "update-ref", "refs/heads/main", advanced)
+        missing = self.root / "offline"
+        self.remote.rename(missing)
+        check()
+        missing.rename(self.remote)
+        check(advanced)
+
     def test_companion_mapping_and_base(self):
         home, team = self.layout(True)
         path = f"/{team}/tests/**"
@@ -1107,11 +1192,12 @@ class TableTests(Fixture, unittest.TestCase):
             if color == "red":
                 self.assertIn("companion", message.lower())
 
-        with patch.object(local, "default_check_base", return_value=base) as lookup, \
+        with patch.object(setup_status, "status_base", return_value=base) as lookup, \
                 patch.dict(os.environ, {"ANCHOR_TEST_APPROVAL": "", "ANCHOR_TEAM_TEST_PATHS": "wrong"}):
             approve(record)
             check("green")
-            lookup.assert_called_once_with((home, self.project, team), "main")
+            lookup.assert_called_once_with((home, self.project, team), "main", unittest.mock.ANY)
+            self.assertNotEqual(lookup.call_args.args[2], team)
             self.assertIn("ANCHOR_TEAM_TEST_PATHS=tests/**", (self.state / "docker.log").read_text())
             snapshot = self.state / "copy/tree/team"
             self.assertEqual(git(snapshot, "rev-parse", "refs/anchor/base"), base)

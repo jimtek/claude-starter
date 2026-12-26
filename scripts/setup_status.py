@@ -155,6 +155,101 @@ def review_worker(home, team):
     return worker
 
 
+def companion_inputs(team, home):
+    """Bind the mapping before moving a companion. Keep host records off the worker."""
+    if PROJECT == team:
+        return None
+    guide = PROJECT / "CLAUDE.md"
+    declared = local.read_reference(guide) or b""
+    revision = local.distribution_git(PROJECT, "rev-parse", "HEAD").decode().strip()
+    recorded = local.distribution_git(PROJECT, "show", revision + ":CLAUDE.md")
+    pattern = rb"(?m)^- Test paths:.*$"
+    lines = re.findall(pattern, declared)
+    if lines != re.findall(pattern, recorded):
+        raise ValueError("test paths changed")
+    if not lines:
+        return None
+    if not home or local.policy(home, PROJECT, team) != "local":
+        raise ValueError("missing companion registration")
+    active = local.installation(home, PROJECT, team)
+    record = home / "host-inputs/approved.json"
+    if record.resolve() != record:
+        raise ValueError("invalid path approval location")
+    raw = local.read_reference(record)
+    if raw is None:
+        approval = os.environ.get("ANCHOR_TEST_APPROVAL")
+    else:
+        approval = json.loads(raw)["ANCHOR_TEST_APPROVAL"]
+    if not approval:
+        raise ValueError("missing path approval")
+    # Use the installed verifier with the actual registered roots. Its private
+    # environment cannot inherit root overrides or change the caller's environment.
+    validate = """
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import pr_candidate as verifier
+project, team = map(Path, sys.argv[2:4])
+revision = sys.argv[4]
+os.environ["ANCHOR_TEST_APPROVAL"] = sys.stdin.read()
+if verifier.team_repo(project) != team:
+    raise ValueError("wrong team")
+approved = verifier.path_approvals(project, team)[-1]
+paths = verifier.mapped_test_paths(project, team, revision)
+if not paths or verifier.mapped_test_paths(project, team, approved["workflow"]) != paths:
+    raise ValueError("stale mapping")
+for repo, key in ((project, "workflow"), (team, "code")):
+    verifier.git(repo, "merge-base", "--is-ancestor", approved[key], "HEAD")
+print(json.dumps(paths))
+"""
+    checked = subprocess.run([sys.executable, "-ISB", "-c", validate, active.launcher.parent,
+                              PROJECT, team, revision], check=True, capture_output=True, text=True,
+                             input=approval if isinstance(approval, str) else json.dumps(approval),
+                             env=dict(PATH=os.environ["PATH"], GIT_NO_REPLACE_OBJECTS="1",
+                                      GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull))
+    adopted = local.distribution_git(PROJECT, "show", revision + ":docs/adopted-repo.md")
+    branch, = re.findall(rb"(?m)^- Default branch:[ \t]*(\S+)", adopted)
+    branch = branch.rstrip(b".").strip(b"`")
+    paths = json.loads(checked.stdout)
+    settings = json.loads(local.read_reference(PROJECT / ".claude/settings.json") or b"{}")
+    rules = settings.get("permissions", {})
+    for path in lines[0].decode().split(":", 1)[1].replace("`", "").split(","):
+        if not any(isinstance(rules.get(k), list) and f"Edit({path.strip()})" in rules[k]
+                   for k in ("ask", "deny")):
+            raise ValueError("missing edit protection")
+    base = local.default_check_base((home, PROJECT, team), branch.decode())
+    local.trusted_base(dict(base_sha=base))
+    return active, paths, base, raw
+
+
+def snapshot_state(repo):
+    """Detect changes while creating the pair, including uncommitted inputs."""
+    names = local.distribution_git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    state = {}
+    for name in names.split(b"\0"):
+        if not name:
+            continue
+        path = repo / os.fsdecode(name)
+        if path.is_symlink() or path.is_file():
+            st = path.lstat()
+            state[name] = st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    return local.distribution_git(repo, "rev-parse", "HEAD"), state
+
+
+def bind_companion(team, home, copies, runtime, inputs):
+    active, paths, base, raw = inputs
+    if (active != local.installation(home, PROJECT, team)
+            or raw != local.read_reference(home / "host-inputs/approved.json")):
+        raise ValueError("changed registration or approval")
+    for repo, copy in zip((PROJECT, team), copies):
+        if local.distribution_git(repo, "rev-parse", "HEAD") != local.distribution_git(copy, "rev-parse", "HEAD"):
+            raise ValueError("changed revision")
+    # Only the disposable team copy receives the protected ref.
+    local.distribution_git(copies[1], "cat-file", "-e", base + "^{commit}")
+    local.distribution_git(copies[1], "update-ref", "refs/anchor/base", base)
+    return dict(runtime, test_paths=paths)
+
+
 def check_container(team, runtime, home=None):
     """Run the project checks in the review container, with only the files that Git has or would get."""
     log = log_file("container")
@@ -162,8 +257,22 @@ def check_container(team, runtime, home=None):
         with tempfile.TemporaryDirectory() as folder, log.open("w") as stream, contextlib.redirect_stderr(stream):
             folder = Path(folder).resolve()
             copies = snapshot_roots((PROJECT, team), folder / "copy")
-            for repo, target in dict(zip((PROJECT, team), copies)).items():
-                clean_copy(repo, target)
+            try:
+                pair = PROJECT, team
+                before = [snapshot_state(r) for r in pair] if PROJECT != team else None
+                inputs = companion_inputs(team, home)
+                for repo, target in dict(zip(pair, copies)).items():
+                    clean_copy(repo, target)
+                if before and before != [snapshot_state(r) for r in pair]:
+                    raise ValueError("inputs changed during copy")
+                if inputs:
+                    runtime = bind_companion(team, home, copies, runtime, inputs)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+                if PROJECT == team:
+                    raise
+                shutil.rmtree(log.parent)
+                return "red", ("Check the companion registration, approved test paths and default "
+                               "branch base. Restore missing inputs and retry with stable files.")
             (folder / "client").mkdir()
             tree = folder / "copy/tree"
             review_worker(home, team).run_container(dict(runtime, client=str(folder / "client")), tree,

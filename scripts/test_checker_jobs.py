@@ -215,6 +215,35 @@ run_case "validate both checker files and reject a lookalike" pass '
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("All 1 cases passed", result.stdout)
 
+    def test_required_checker_assignments(self):
+        import re
+        import runpy
+        import checker_jobs
+
+        ci = runpy.run_path(str(ROOT / ".github/test_starter_ci.py"))
+        jobs = ci["JOBS"]
+        groups = ["starter"] + [f"checker_{i}" for i in range(2, 7)]
+        expected = {name: [f"--shard {i}/6"] for i, name in enumerate(groups, 1)}
+        actual = {}
+        for name, steps in jobs.items():
+            calls = re.findall(r"(?m)^\s*(?:- )?run: scripts/test-check-starter\.sh(.*)$", steps)
+            if calls:
+                actual[name] = [args.strip() for args in calls]
+                self.assertNotIn("continue-on-error", steps)
+        self.assertEqual(actual, expected)
+        self.assertIn("python3 -B scripts/test_checker_jobs.py", jobs["starter"])
+        self.assertEqual(ci["CONTROLLERS"], [f"controller_{i}" for i in range(1, 7)])
+        required = groups + ci["CONTROLLERS"] + ["verification", "lint"]
+        self.assertCountEqual(ci["REQUIRED"], required)
+        self.assertEqual(set(jobs), {*required, "checks"})
+
+        rows = checker_jobs.inventory()
+        selected = []
+        for calls in actual.values():
+            i, count = map(int, calls[0].split()[1].split("/"))
+            selected.extend(checker_jobs.positions(rows, i, count))
+        self.assertEqual(sorted(selected), rows)
+
 
 if __name__ == "__main__":
     unittest.main()

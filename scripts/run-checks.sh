@@ -6,9 +6,22 @@
 ANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd) || exit 2
 export ANCHOR_SCRIPTS
 
+# anchor-readiness-v1
+level=full
+ran_smoke=no
 failures=0
 project_checks=0
 check() {
+  if [ "$1" = smoke ] && [ "$#" -eq 2 ]; then
+    case $2 in *[![:space:]]*) ;; *) return 0 ;; esac
+  fi
+  if [ "$level" = readiness ]; then
+    [ "$1" = smoke ] || return 0
+    if [ "$ran_smoke" = no ]; then
+      echo "== project level: readiness"
+      ran_smoke=yes
+    fi
+  fi
   case "$#:${2-}" in
     2:*[![:space:]]*) ;;
     *) echo "$1 needs one quoted command" >&2; exit 2 ;;
@@ -45,9 +58,11 @@ check() {
   [ "$code" -eq 0 ] || failures=$((failures + 1))
 }
 
-if [ "$#" -gt 0 ]; then
+if [ "$#" -eq 1 ] && [ "$1" = --readiness ]; then
+  level=readiness
+elif [ "$#" -gt 0 ]; then
   if [ "$#" -ne 1 ] || [ "$1" != --controller ]; then
-    echo "Usage: scripts/run-checks.sh [--controller]" >&2
+    echo "Usage: scripts/run-checks.sh [--controller | --readiness]" >&2
     exit 2
   fi
   cd "$ANCHOR_SCRIPTS/.." || exit 2
@@ -74,10 +89,23 @@ cd "$(dirname "$0")/.." || exit 2
 # Call tools by name, so the checks also work on GitHub and in the review container.
 # If the project has its own tool folder, put it first, such as:
 # PATH=$PWD/.venv/bin:$PATH; export PATH
+# Keep the command list in one place for both levels.
+project_commands() {
+:
 check test '{{TEST_COMMAND}}'
 check lint '{{LINT_COMMAND}}'
 check build '{{BUILD_COMMAND}}'
 check smoke '{{SMOKE_COMMAND}}'
+}
+
+if [ "$level" = readiness ]; then
+  project_commands
+fi
+if [ "$ran_smoke" = no ]; then
+  level=full
+  echo "== project level: full"
+  project_commands
+fi
 
 if [ "$project_checks" -eq 0 ]; then
   echo "Verification incomplete. No project commands are configured." >&2
@@ -88,4 +116,8 @@ if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"
   exit 1
 fi
-echo "All checks passed"
+if [ "$level" = readiness ]; then
+  echo "Readiness checks passed"
+else
+  echo "All checks passed"
+fi

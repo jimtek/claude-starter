@@ -7,6 +7,7 @@
 """
 import argparse
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -158,10 +159,87 @@ def review_worker(home, team):
     return worker
 
 
-def companion_inputs(team, home):
+def host_record(home, name):
+    record = home / "host-inputs" / name
+    if record.resolve() != record:
+        raise ValueError("invalid path approval location")
+    return local.read_reference(record)
+
+
+def default_branch(adopted):
+    branch, = re.findall(rb"(?m)^- Default branch:[ \t]*(\S+)", adopted)
+    return branch.rstrip(b".").strip(b"`").decode()
+
+
+def protected_paths(guide, settings, team):
+    """Read one declaration and require the corresponding literal Edit rules."""
+    line, = re.findall(r"(?m)^- Test paths:(.*)$", guide.decode())
+    rules = json.loads(settings)["permissions"]
+    paths = []
+    for item in line.replace("`", "").split(","):
+        path = item.strip()
+        if not any(isinstance(rules.get(kind), list) and f"Edit({path})" in rules[kind]
+                   for kind in ("ask", "deny")):
+            raise ValueError("missing edit protection")
+        relative = path.removeprefix(f"/{team}/")
+        if (not relative.isprintable() or "\\" in relative or relative in paths
+                or any(part in ("", ".", "..") for part in relative.split("/"))):
+            raise ValueError("invalid companion test path")
+        paths.append(relative)
+    return paths
+
+
+def pending_inputs(project, team, operation):
+    """Describe only the files and revisions covered by the host's pending decision."""
+    def read(path):
+        file = project / path
+        if file.resolve() != file or not file.is_file():
+            raise ValueError("missing or linked adoption input")
+        return file.read_bytes()
+
+    files = {name: read(name) for name in ("CLAUDE.md", ".claude/settings.json",
+                                          "docs/adopted-repo.md", "scripts/run-checks.sh")}
+    adopted = files["docs/adopted-repo.md"]
+    name, = re.findall(r"(?m)^- Code repo: *`?([^`\r\n]+?)`? *$", adopted.decode())
+    if os.path.isabs(name) or os.path.normpath(name) != os.path.relpath(team, PROJECT):
+        raise ValueError("wrong adopted repository")
+    return dict(operation=operation, roots=[str(PROJECT), str(team)],
+                heads=[local.distribution_git(root, "rev-parse", "HEAD").decode().strip()
+                       for root in (PROJECT, team)],
+                branch=default_branch(adopted),
+                paths=protected_paths(files["CLAUDE.md"], files[".claude/settings.json"], team),
+                files={name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
+
+
+def pending_companion(team, home, operation, full):
+    if operation not in ("adopt", "relocate") or (operation == "adopt" and not full):
+        raise ValueError("wrong pending operation")
+    if not home or local.policy(home, PROJECT, team) != "local":
+        raise ValueError("missing companion registration")
+    active = local.installation(home, PROJECT, team)
+    raw = host_record(home, "pending-status.json")
+    if not raw:
+        raise ValueError("missing pending approval")
+    approved = json.loads(raw)
+    if approved != pending_inputs(PROJECT, team, operation):
+        raise ValueError("pending approval changed")
+    has_record = local.distribution_git(PROJECT, "ls-tree", "HEAD", "--", "docs/adopted-repo.md")
+    if bool(has_record) != (operation == "relocate"):
+        raise ValueError("operation does not match the starting revision")
+    return active, approved["paths"], approved["branch"], raw, operation
+
+
+def status_base(args, branch, team_copy):
+    return local.default_check_base(args, branch)
+
+
+def companion_inputs(team, home, *, full):
     """Bind the mapping before moving a companion. Keep host records off the worker."""
     if PROJECT == team:
         return None
+    operation = os.environ.get("ANCHOR_PENDING_STATUS")
+    if operation:
+        return pending_companion(team, home, operation, full)
     guide = PROJECT / "CLAUDE.md"
     declared = local.read_reference(guide) or b""
     revision = local.distribution_git(PROJECT, "rev-parse", "HEAD").decode().strip()
@@ -175,10 +253,7 @@ def companion_inputs(team, home):
     if not home or local.policy(home, PROJECT, team) != "local":
         raise ValueError("missing companion registration")
     active = local.installation(home, PROJECT, team)
-    record = home / "host-inputs/approved.json"
-    if record.resolve() != record:
-        raise ValueError("invalid path approval location")
-    raw = local.read_reference(record)
+    raw = host_record(home, "approved.json")
     if raw is None:
         approval = os.environ.get("ANCHOR_TEST_APPROVAL")
     else:
@@ -211,18 +286,10 @@ print(json.dumps(paths))
                              env=dict(PATH=os.environ["PATH"], GIT_NO_REPLACE_OBJECTS="1",
                                       GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull))
     adopted = local.distribution_git(PROJECT, "show", revision + ":docs/adopted-repo.md")
-    branch, = re.findall(rb"(?m)^- Default branch:[ \t]*(\S+)", adopted)
-    branch = branch.rstrip(b".").strip(b"`")
     paths = json.loads(checked.stdout)
-    settings = json.loads(local.read_reference(PROJECT / ".claude/settings.json") or b"{}")
-    rules = settings.get("permissions", {})
-    for path in lines[0].decode().split(":", 1)[1].replace("`", "").split(","):
-        if not any(isinstance(rules.get(k), list) and f"Edit({path.strip()})" in rules[k]
-                   for k in ("ask", "deny")):
-            raise ValueError("missing edit protection")
-    base = local.default_check_base((home, PROJECT, team), branch.decode())
-    local.trusted_base(dict(base_sha=base))
-    return active, paths, base, raw
+    if protected_paths(declared, local.read_reference(PROJECT / ".claude/settings.json"), team) != paths:
+        raise ValueError("working paths differ from the approved mapping")
+    return active, paths, default_branch(adopted), raw, None
 
 
 def snapshot_state(repo):
@@ -240,10 +307,16 @@ def snapshot_state(repo):
 
 
 def bind_companion(team, home, copies, runtime, inputs):
-    active, paths, base, raw = inputs
-    if (active != local.installation(home, PROJECT, team)
-            or raw != local.read_reference(home / "host-inputs/approved.json")):
+    active, paths, branch, raw, operation = inputs
+    base = status_base((home, PROJECT, team), branch, copies[1])
+    local.trusted_base(dict(base_sha=base))
+    name = "pending-status.json" if operation else "approved.json"
+    if active != local.installation(home, PROJECT, team) or raw != host_record(home, name):
         raise ValueError("changed registration or approval")
+    if operation:
+        approved = json.loads(raw)
+        if any(pending_inputs(root, team, operation) != approved for root in (PROJECT, copies[0])):
+            raise ValueError("pending inputs changed during copy")
     for repo, copy in zip((PROJECT, team), copies):
         if local.distribution_git(repo, "rev-parse", "HEAD") != local.distribution_git(copy, "rev-parse", "HEAD"):
             raise ValueError("changed revision")
@@ -286,7 +359,7 @@ def check_container(team, runtime, home=None, *, full=True):
             try:
                 pair = PROJECT, team
                 before = [snapshot_state(r) for r in pair] if PROJECT != team else None
-                inputs = companion_inputs(team, home)
+                inputs = companion_inputs(team, home, full=full)
                 for repo, target in dict(zip(pair, copies)).items():
                     clean_copy(repo, target)
                 if before and before != [snapshot_state(r) for r in pair]:
@@ -328,9 +401,10 @@ def check_computer(*, full=True):
     log = log_file("computer")
     with log.open("w") as stream:
         try:
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            env.pop("ANCHOR_PENDING_STATUS", None)
             passed = subprocess.run(command, cwd=PROJECT, stdin=subprocess.DEVNULL,
-                                    stdout=stream, stderr=stream,
-                                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1")).returncode == 0
+                                    stdout=stream, stderr=stream, env=env).returncode == 0
         except OSError as error:
             print(error, file=stream)
             passed = False
@@ -484,6 +558,8 @@ def main(argv=None):
     if not opts.early:
         if authenticated:
             report(container, unused)
+        elif opts.upgrade and os.environ.get("ANCHOR_PENDING_STATUS"):
+            report(container, ("red", "End the pending adoption or relocation before upgrading."))
         elif docker[0] == "red" or results["Worker image"][0] == "red":
             missing = "Docker" if docker[0] == "red" else "the worker image"
             report(container, ("red", f"It needs {missing}. Repair that part first."))

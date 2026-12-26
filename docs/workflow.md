@@ -483,6 +483,32 @@ with `--upgrade`.
 - A controller from before this rule has no proof and continues to work. If the
   table finds none on GitHub either, use `prove --run` from “Local final reviews”.
 
+#### Pending companion status
+
+Only the registered host can supply pending input for first adoption or
+relocation. Use the existing approval of the exact changes. Keep the
+committed test path history. Check the repository identities before
+confirming moved roots. Do not infer approval from the edited files.
+
+For the status call only, the host sets `ANCHOR_PENDING_STATUS` to
+`adopt` or `relocate` and provides a private `host-inputs/pending-status.json`
+under the registered home. Use these JSON fields.
+
+- `operation` matches the host selection. First adoption uses `--full`.
+- `roots` and `heads` list the registered companion and team in that order.
+  Use canonical paths and the full starting commit IDs.
+- `branch` is the approved default branch. `paths` lists the approved
+  team-relative test patterns in order.
+- `files` maps `CLAUDE.md`, `.claude/settings.json`, `docs/adopted-repo.md`
+  and `scripts/run-checks.sh` to the lowercase SHA-256 of the exact bytes
+  approved for the check.
+
+Use only the approved inputs. On mismatch stop and compare them again.
+Withdraw the pending input after the call, including on failure. Retry
+only on the same approved inputs or after approving the changes. After
+commit bind the committed paths and rules to the new revision with the
+host. Pending status cannot authorize review or publication.
+
 ### Build a worker image
 The review container needs an image with the project's tools and dependencies,
 Python 3.9+, Git 2.38+ and a POSIX shell. It has no network, so install

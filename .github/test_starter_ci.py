@@ -13,7 +13,8 @@ HERE = Path(__file__).resolve().parent
 WORKFLOW = (HERE / "workflows/starter-checks.yml").read_text()
 JOBS = dict(re.findall(r"^  (\w+):\n(.*?)(?=^  \w+:|\Z)", WORKFLOW.split("jobs:\n")[1], re.M | re.S))
 CONTROLLERS = [f"controller_{i}" for i in range(1, 7)]
-REQUIRED = ["starter", "verification", "lint", *CONTROLLERS]
+CHECKERS = [f"checker_{i}" for i in range(2, 7)]
+REQUIRED = ["starter", *CHECKERS, "verification", "parallel", "lint", *CONTROLLERS]
 GUARD = "github.repository == 'jimtek/claude-starter'"
 
 
@@ -50,6 +51,7 @@ class StarterCI(unittest.TestCase):
         for job, commands in {
             "starter": ["git config core.hooksPath .githooks", "scripts/check-starter.sh",
                         "scripts/test-check-starter.sh", "python3 .github/test_starter_ci.py"],
+            "parallel": ["run: python3 scripts/test_parallel.py"],
             "verification": ["python3 scripts/test_pr_candidate.py", "python3 scripts/test_risk.py",
                              "python3 scripts/test_merge_check.py", "CURRENT_REVIEW_INTRODUCTION",
                              "Keep the audit owner", "LocalTests.test_public_review_instructions_in_companion_drafts"],

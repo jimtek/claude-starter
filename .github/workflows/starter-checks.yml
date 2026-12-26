@@ -20,9 +20,60 @@ jobs:
         run: |
           git config core.hooksPath .githooks
           scripts/check-starter.sh
-      - name: Test the checker
-        run: scripts/test-check-starter.sh
+      - name: Test the checker (group 1 of 6)
+        run: scripts/test-check-starter.sh --shard 1/6
+      - run: python3 -B scripts/test_checker_jobs.py
       - run: python3 .github/test_starter_ci.py
+
+  checker_2:
+    if: github.repository == 'jimtek/claude-starter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/test-check-starter.sh --shard 2/6
+
+  checker_3:
+    if: github.repository == 'jimtek/claude-starter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/test-check-starter.sh --shard 3/6
+
+  checker_4:
+    if: github.repository == 'jimtek/claude-starter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/test-check-starter.sh --shard 4/6
+
+  checker_5:
+    if: github.repository == 'jimtek/claude-starter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/test-check-starter.sh --shard 5/6
+
+  checker_6:
+    if: github.repository == 'jimtek/claude-starter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/test-check-starter.sh --shard 6/6
 
   verification:
     if: github.repository == 'jimtek/claude-starter'
@@ -58,14 +109,23 @@ jobs:
           PY
       - name: Test PR candidate verification
         run: python3 scripts/test_pr_candidate.py
-      - name: Test parallel task coordination
-        run: python3 scripts/test_parallel.py
       - name: Test the risk reporter
         run: python3 scripts/test_risk.py
       - name: Test the merge check
         run: python3 scripts/test_merge_check.py
       - name: Test the setup checks
         run: python3 scripts/test_setup_status.py
+
+  parallel:
+    if: github.repository == 'jimtek/claude-starter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test parallel task coordination
+        run: python3 scripts/test_parallel.py
 
   lint:
     if: github.repository == 'jimtek/claude-starter'
@@ -150,7 +210,7 @@ jobs:
 
   checks:
     if: always() && github.repository == 'jimtek/claude-starter'
-    needs: [starter, verification, lint, controller_1, controller_2, controller_3, controller_4, controller_5, controller_6]
+    needs: [starter, checker_2, checker_3, checker_4, checker_5, checker_6, verification, parallel, lint, controller_1, controller_2, controller_3, controller_4, controller_5, controller_6]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -163,7 +223,9 @@ jobs:
           import os
 
           results = json.loads(os.environ["RESULTS"])
-          expected = {"starter", "verification", "lint", *(f"controller_{i}" for i in range(1, 7))}
+          expected = {"starter", "verification", "parallel", "lint",
+                      *(f"checker_{i}" for i in range(2, 7)),
+                      *(f"controller_{i}" for i in range(1, 7))}
           if results.keys() != expected or any(job["result"] != "success" for job in results.values()):
               raise SystemExit(f"Missing or unsuccessful suite: {results}")
           PYTHON

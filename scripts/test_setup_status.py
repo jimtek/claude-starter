@@ -625,6 +625,83 @@ class StatusTests(Fixture, unittest.TestCase):
         self.assertIn("Setup incomplete", text)
         self.assertEqual(text.splitlines()[-1], "Next: unchanged")
 
+    def test_level_before_next_check(self):
+        out = self.root / "progress.txt"
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        def snapshot(runtime, tree, directory, checks):
+            first = out.read_text().lower()
+            self.assertIn("requested level: " + requested, first)
+            for name in ("docker", "github login", "worker image"):
+                self.assertIn(name + " — green", first)
+            subprocess.run(checks[-1], cwd=tree / directory, stdout=sys.stderr,
+                           stderr=sys.stderr, check=True)
+
+        def held(**kwargs):
+            text = out.read_text().lower()
+            lines = [l for l in text.splitlines() if "review container —" in l]
+            self.assertEqual(len(lines), 1)
+            self.assertIn(level + " checks", lines[0])
+            self.assertIn(verdict, lines[0])
+            self.assertNotIn("setup complete", text)
+            return "green", "Full checks succeeded here."
+
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "check_computer", side_effect=held), \
+                patch.object(setup_status, "check_repo", return_value=("green", "Available.")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "Installed.")), \
+                patch.object(setup_status, "check_proof", return_value=("green", "Verified.")):
+            worker.return_value.run_container.side_effect = snapshot
+            for options, smoke, level, verdict in [
+                    ([], "true", "readiness", "green"), (["--full"], "true", "full", "green"),
+                    (["--upgrade"], "", "full", "green"), ([], None, "full", "green"),
+                    ([], "old", "full", "green"), (["--upgrade"], "false", "readiness", "red"),
+                    (["--upgrade"], "true", "readiness", "green")]:
+                requested = "full" if "--full" in options else "readiness"
+                text = template.replace("{{TEST_COMMAND}}", "true")
+                if smoke is not None:
+                    text = text.replace("{{SMOKE_COMMAND}}", smoke)
+                runner.write_text("#!/bin/sh\nexit 0\n" if smoke == "old" else
+                                  "".join(l for l in text.splitlines(True) if "{{" not in l))
+                runner.chmod(0o755)
+                with out.open("w") as stream, contextlib.redirect_stdout(stream):
+                    code = setup_status.main(["--image", IMAGE, *options])
+                self.assertEqual(code, int(verdict == "red"))
+                self.assertIn("Next: unchanged", out.read_text())
+
+    def test_private_details_stay_local(self):
+        private = str(self.root / "private socket")
+        missing = self.root / "absent-team"
+        runtime = dict(self.runtime(), socket=private)
+        failed = setup_status.check_docker(runtime, None)
+        self.assertIn(private, failed[0][1])
+        self.assertIn(str(missing), setup_status.check_repo(missing, None)[1])
+        (self.state / "login").unlink()
+        out = self.root / "redirected.txt"
+        def held(**kwargs):
+            text = out.read_text()
+            self.assertNotIn(private, text)
+            self.assertIn("Start", text)
+            self.assertIn("gh auth login", text)
+            self.assertIn("Worker image", text)
+            self.assertNotIn("Full checks succeeded", text)
+            return "green", "Full checks succeeded here."
+
+        with patch.object(setup_status, "team_repo", return_value=missing), \
+                patch.object(setup_status, "check_docker", return_value=failed), \
+                patch.object(setup_status, "check_container") as dispatch, \
+                patch.object(setup_status, "check_computer", side_effect=held), \
+                out.open("w") as stream, contextlib.redirect_stdout(stream):
+            self.assertEqual(setup_status.main(["--upgrade"]), 1)
+            dispatch.assert_not_called()
+        report = out.read_text()
+        self.assertNotIn(str(self.root), report)
+        self.assertIn("/anchor setup", report)
+        self.assertIn("Setup incomplete", report)
+        self.assertIn("Next: unchanged", report)
+        self.assertTrue(any(private in p.read_text() for p in self.temporary.rglob("*.log")))
+
     def test_early_missing_parts(self):
         # AC1: each missing part is red with its repair, and the others stay green.
         green = {"Docker": "green", "GitHub login": "green", "Worker image": "green"}
@@ -871,7 +948,12 @@ class TableTests(Fixture, unittest.TestCase):
                 red, parts, _ = self.table()
                 self.assertEqual(red, expected)
                 for part in red:
-                    self.assertRegex(parts[part][1].lower(), "(?i)" + repair.replace("worker image", "image"))
+                    message = parts[part][1]
+                    if name in ("moved tool", "moved docker"):
+                        self.assertNotIn(repair, message)
+                        self.assertIn(Path(repair).name, message.lower())
+                        message = setup_status.check_controller(home, self.project)[1]
+                    self.assertRegex(message.lower(), "(?i)" + repair.replace("worker image", "image"))
                 restore()
         # The same part was green before, so an earlier result does not count.
         self.assertEqual(self.table()[0], set())
@@ -915,7 +997,8 @@ class TableTests(Fixture, unittest.TestCase):
         team.rename(self.root / "moved-team")
         status, text = self.show()[1][repo]
         self.assertEqual(status, "red")
-        self.assertIn(str(team), text)
+        self.assertIn(str(team), setup_status.check_repo(team, None)[1])
+        self.assertNotIn(str(team), text)
         self.assertIn("/anchor setup", text)
 
     def pending_layout(self, operation):

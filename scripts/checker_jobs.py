@@ -163,6 +163,10 @@ def run(rows, indices, count):
     return int(bool(failed))
 
 
+def run_python_suite(script, workers):
+    raise NotImplementedError("not implemented")
+
+
 def main(args):
     if args == ["--list"]:
         for row in inventory():

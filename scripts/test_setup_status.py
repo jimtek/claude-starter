@@ -1104,6 +1104,107 @@ class TableTests(Fixture, unittest.TestCase):
                 for call in (worker, computer):
                     self.assertEqual(call.call_args.kwargs["full"], bool(args))
 
+    def test_local_project_environment(self):
+        runner = self.project / "scripts/run-checks.sh"
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        marker = self.state / "observed"
+        tool = self.tools / "project-tool"
+        private = ("TEST_APPROVAL SESSION REGISTERED_PROJECT REGISTERED_TEAM NOTICES VALIDATOR "
+                   "VALIDATOR_PIN CHECK_PLAN WORKFLOW_BASE WORKFLOW_REVISION BASE_SHA TEAM_TEST_PATHS "
+                   "UPGRADE_COMMIT UPGRADE_PREVIEW REQUIRED_CHECKS").split()
+        values = {"ANCHOR_" + name: "private-marker" for name in private}
+        values.update(PROJECT_SETTING="chosen", ANCHOR_CHECK_JOBS="2")
+        tool.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+keys = [k for k in os.environ if k.startswith("ANCHOR_") and k not in ("ANCHOR_CHECK_JOBS", "ANCHOR_SCRIPTS")]
+Path(%r).write_text(json.dumps([sorted(keys), os.getenv("PROJECT_SETTING"), os.getenv("ANCHOR_CHECK_JOBS")]))
+sys.exit(int(os.getenv("PROJECT_EXIT", "0")))
+""" % str(marker))
+        tool.chmod(0o755)
+        modern = template.replace("{{TEST_COMMAND}}", "project-tool").replace("{{SMOKE_COMMAND}}", "project-tool")
+        modern = "".join(line for line in modern.splitlines(True) if "{{" not in line)
+
+        def check(*args, failed=False):
+            marker.unlink(missing_ok=True)
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                code, parts, text = self.show(*args)
+            self.assertEqual(json.loads(marker.read_text()), [[], "chosen", "2"])
+            self.assertEqual(parts[PARTS[0]][0], "red" if failed else "green")
+            self.assertEqual(code, int(failed))
+            self.assertNotIn("private-marker", text + errors.getvalue())
+            self.assertTrue(all(os.environ[key] == value for key, value in values.items()))
+
+        self.layout(False, mode="authenticated")
+        with patch.dict(os.environ, values):
+            runner.write_text(modern)
+            check()
+            check("--full")
+            runner.write_text(modern.replace("check smoke 'project-tool'", ""))
+            check("--upgrade")
+            runner.write_text("#!/bin/sh\nproject-tool\n")
+            check()
+            with patch.dict(os.environ, PROJECT_EXIT="1"):
+                check(failed=True)
+        runner.write_text(modern)
+        # Install a separate companion registration for the pending call.
+        (self.project / "docs/adopted-repo.md").write_text(self.adopted)
+        pending = self.pending_table("relocate")
+        with patch.dict(os.environ, values), \
+                patch.object(setup_status, "check_container", return_value=("green", "ok")):
+            check()
+            self.assertTrue(pending.exists())
+
+    def test_local_approval_history_is_checked(self):
+        home, team = self.layout(True)
+        saved = home / "host-inputs/approved.json"
+        saved.parent.mkdir(mode=0o700)
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        versions = []
+        for pattern in ("old/**", "tests/**"):
+            path = f"/{team}/{pattern}"
+            (self.project / "CLAUDE.md").write_text(f"- Test paths: {path}\n")
+            settings.write_text(json.dumps(dict(permissions=dict(ask=[f"Edit({path})"]))))
+            (team / "change").write_text(pattern)
+            versions.append(dict(workflow=commit(self.project), code=commit(team), paths=[pattern]))
+        record = dict(roots=[str(self.project), str(team)], versions=versions)
+        checker = self.project / "scripts/check-starter.sh"
+        marker = self.state / "project-ran"
+        checker.write_text("""#!/usr/bin/env python3
+import json, os, sys
+assert sys.argv[1:] == ["--portable"]
+assert "ANCHOR_TEST_APPROVAL" not in os.environ
+assert json.loads(os.environ["ANCHOR_PATH_HISTORY"]) == %r
+""" % versions)
+        checker.chmod(0o755)
+        runner = self.project / "scripts/run-checks.sh"
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        command = 'test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" && touch "' + str(marker) + '"'
+        modern = template.replace("{{SMOKE_COMMAND}}", command)
+        legacy = "#!/bin/sh\n" + command + "\n"
+
+        def verify(data, ok):
+            marker.unlink(missing_ok=True)
+            if file:
+                saved.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=data)))
+            with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(data)), \
+                    patch.object(setup_status, "check_container", return_value=("green", "ok")):
+                code, parts, output = self.show("--upgrade")
+            self.assertEqual((code, marker.exists()), (0, True) if ok else (1, False), output)
+            self.assertEqual(parts[PARTS[0]][0], "green" if ok else "red")
+            self.assertNotIn(str(self.root), output)
+
+        for file in (True, False):
+            saved.unlink(missing_ok=True)
+            for script in (modern, legacy):
+                runner.write_text(script)
+                verify(record, True)
+                verify(dict(record, roots=[str(team)] * 2), False)
+                verify(dict(record, versions=[dict(versions[0], paths=["other/**"]), versions[1]]), False)
+                verify(dict(record, versions=versions[:1]), False)
+                verify(record, True)
+
     def pending_layout(self, operation):
         import hashlib
 

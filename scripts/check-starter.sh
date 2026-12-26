@@ -801,7 +801,7 @@ while todo:
 PY
 }
 
-# The paths that the starter distributes. An upgrade commit may change them.
+# Distributed starter paths.
 starter_path() {
   case $1 in
     README.md | CLAUDE.md | SPEC.md | REVIEW.md | .gitignore | tests/README.md | \
@@ -819,7 +819,8 @@ starter_path() {
         run-checks.sh | check-starter.sh | check-risk.sh | test-check-starter.sh | anchor_git.py | \
         anchor_local.py | anchor_parallel.py | anchor_worker.py | pr_candidate.py | merge_check.py | \
         setup_status.py | test_anchor_local.py | test_parallel.py | test_pr_candidate.py | \
-        test_risk.py | test_merge_check.py | test_setup_status.py) return 0 ;;
+        test_risk.py | test_merge_check.py | test_setup_status.py | \
+        checker_jobs.py | test_checker_jobs.py) return 0 ;;
       esac ;;
     .claude/skills/anchor/actions/*)
       case ${1#.claude/skills/anchor/actions/} in
@@ -831,8 +832,7 @@ starter_path() {
   esac
   return 1
 }
-# Local checks classify a genuine baseline change. Protected checks
-# require the single commit that the verifier matched.
+# Protected upgrades also require the verifier's exact commit.
 upgrade_change() {
   [ "$protected" = no ] || [ "$1" = "${ANCHOR_UPGRADE_COMMIT-}" ] || return 1
   [ "$paths" != .anchor/starter.json ] || return 1

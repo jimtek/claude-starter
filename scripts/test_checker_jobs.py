@@ -233,7 +233,7 @@ run_case "validate both checker files and reject a lookalike" pass '
         self.assertEqual(actual, expected)
         self.assertIn("python3 -B scripts/test_checker_jobs.py", jobs["starter"])
         self.assertEqual(ci["CONTROLLERS"], [f"controller_{i}" for i in range(1, 7)])
-        required = groups + ci["CONTROLLERS"] + ["verification", "lint"]
+        required = groups + ci["CONTROLLERS"] + ["verification", "parallel", "lint"]
         self.assertCountEqual(ci["REQUIRED"], required)
         self.assertEqual(set(jobs), {*required, "checks"})
 

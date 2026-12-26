@@ -73,10 +73,12 @@ class ProtectionTests(unittest.TestCase):
                     path.write_text(original)
                 self.check(copy)
 
-    def test_verification_runs_parallel_suite(self):
+    def test_parallel_job_runs_parallel_suite(self):
         workflow = (self.root / ".github/workflows/starter-checks.yml").read_text()
         jobs = dict(re.findall(r"^  (\w+):\n(.*?)(?=^  \w+:|\Z)", workflow, re.M | re.S))
-        self.assertIn("        run: python3 scripts/test_parallel.py", jobs["verification"].splitlines())
+        command = "        run: python3 scripts/test_parallel.py"
+        self.assertIn(command, jobs.get("parallel", "").splitlines())
+        self.assertNotIn(command, jobs["verification"].splitlines())
 
 
 class SelectionTests(unittest.TestCase):

@@ -120,6 +120,70 @@ run_case "new" pass ':'
             self.assertEqual(result.returncode, 2, bad)
             self.assertNotIn("  PASS  ", result.stdout)
 
+    def test_worker_results_and_cleanup(self):
+        import time
+
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        env = dict(TMPDIR=str(scratch))
+        for count in ("1", "2"):
+            done = self.invoke("--jobs", count, **env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(sorted(int(l[1:l.index("]")]) for l in done.stdout.splitlines()
+                                    if l.startswith("[")), [1, 2, 3, 4, 5])
+            self.assertIn("5 cases", done.stdout)
+            self.assertIn("Slowest", done.stdout)
+            self.assertIn("elapsed", done.stdout)
+            self.assertEqual(list(scratch.iterdir()), [])
+        for count in ("0", "-1", "many", "6"):
+            self.assertEqual(self.invoke("--jobs", count, **env).returncode, 2)
+
+        def pair(first):
+            before, rest = self.cases.split('section "Basic"', 1)
+            summary = rest[rest.index("total=$((passed + failed))"):]
+            executable(self.root / RUNNER, before + 'section "Basic"\n' + first +
+                       '\nrun_case "other" pass \':\'\n' + summary)
+
+        pair("""run_case "first" pass 'false'""")
+        bad = self.invoke("--jobs", "2", **env)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("[1]  FAIL  first", bad.stdout)
+        self.assertIn("Group 1/2", bad.stdout + bad.stderr)
+        for body in ("exit 7", ":", 'pass_case first; pass_case first'):
+            pair('if selected first; then ' + body + '; fi')
+            bad = self.invoke("--jobs", "2", **env)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("Group 1/2", bad.stdout + bad.stderr)
+            self.assertEqual(list(scratch.iterdir()), [])
+
+        # Keep a case open until the second run has finished. A timing-only
+        # overlap would also pass if its process never started.
+        marker = self.root / "pid"
+        pair('''run_case "first" pass 'if [ -n "$HOLD" ]; then
+            sh -c "echo \\$\\$ > \\"$HOLD\\"; exec sleep 60"
+        fi' ''')
+        with subprocess.Popen([str(RUNNER), "--jobs", "2"], cwd=self.root, text=True,
+                              env=dict(os.environ, HOLD=str(marker), **env),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as live:
+            try:
+                deadline = time.monotonic() + 10
+                while not marker.exists() and live.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(marker.exists())
+                pid = int(marker.read_text())
+                other = self.invoke("--jobs", "2", HOLD="", **env)
+                self.assertEqual(other.returncode, 0, other.stderr)
+                os.kill(pid, 0)
+            finally:
+                live.terminate()
+                output, _ = live.communicate(timeout=10)
+        self.assertNotEqual(live.returncode, 0, output)
+        self.assertIn("Group 1/2", output)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertEqual(self.invoke("--jobs", "2", HOLD="", **env).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

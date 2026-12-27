@@ -187,6 +187,28 @@ class CandidateTests(unittest.TestCase):
         with patch.object(self, "record", register_pair):
             self.snapshot_workflow(True)
 
+    def test_single_relative_team_declaration(self):
+        import pr_candidate
+
+        project = self.repo.resolve()
+        team = project.parent / "team with spaces"
+        init(team)
+        (team / "app").write_text("ok")
+        commit(team)
+        record = project / "docs/adopted-repo.md"
+        record.parent.mkdir()
+        self.assertEqual(pr_candidate.team_repo(project), project)
+        valid = "- Code repo: `../team with spaces`\n"
+        for bad in ("- Code repo: " + str(team) + "\n", valid * 2, valid + "- Code repo:\n",
+                    "- Code repo: .\n", "- Code repo: specs\n"):
+            record.write_text(bad)
+            commit(project)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                pr_candidate.team_repo(project)
+            record.write_text(valid)
+            commit(project)
+            self.assertEqual(pr_candidate.team_repo(project), team)
+
     def test_companion_snapshot_workflow(self):
         self.snapshot_workflow(True)
 

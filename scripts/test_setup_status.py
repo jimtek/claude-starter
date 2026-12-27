@@ -1387,6 +1387,55 @@ assert json.loads(os.environ["ANCHOR_PATH_HISTORY"]) == %r
             decision = json.dumps(setup_status.pending_inputs(self.project, team, operation))
             yield operation, options, pending, decision, calls, team
 
+    def test_companion_declaration_agreement(self):
+        import pr_candidate
+
+        record = self.project / "docs/adopted-repo.md"
+        failures = []
+        for mode in ("local", "authenticated"):
+            home, team = self.layout(True, mode=mode)
+            (team / "sub").mkdir(exist_ok=True)
+            alias = self.root / "alias"
+            if not alias.exists():
+                alias.symlink_to(team)
+            declarations = [str(team), "../team\n- Code repo: ../team", "../team/sub",
+                            "../alias", ".", "../other", "../team"]
+            with patch.object(setup_status, "check_container", return_value=("green", "ok")) as worker, \
+                    patch.object(setup_status, "check_computer", return_value=("green", "ok")) as computer, \
+                    patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                    patch.object(setup_status, "check_proof", return_value=("green", "ok")), \
+                    patch.object(setup_status, "check_controller", return_value=("green", "ok")):
+                for value in declarations:
+                    record.write_text(self.adopted.replace("../team", value))
+                    commit(self.project)
+                    valid = value == "../team"
+                    try:
+                        accepted = pr_candidate.team_repo(self.project) == team
+                    except (ValueError, OSError):
+                        accepted = False
+                    self.assertEqual(accepted, valid)
+                    for options in ([], ["--full"], ["--upgrade"]):
+                        worker.reset_mock()
+                        computer.reset_mock()
+                        red, parts, last = self.table("--home", str(home), *options)
+                        counts = (computer.call_count, worker.call_count)
+                        if counts != (int(valid), int(valid and mode == "local")) or bool(red) == valid:
+                            failures.append((mode, value, options, counts))
+                        if mode == "authenticated" and parts[PARTS[1]][0] != "not used":
+                            failures.append((mode, value, "worker should be unused"))
+                        if "--upgrade" in options:
+                            self.assertEqual(last, "Next: unchanged")
+                def change(*args, **kwargs):
+                    record.write_text(self.adopted.replace("../team", str(team)))
+                    return "green", "ok"
+                if mode == "local":
+                    worker.side_effect = change
+                    computer.reset_mock()
+                    self.assertIn(PARTS[0], self.table("--home", str(home))[0])
+                    computer.assert_not_called()
+                    record.write_text(self.adopted)
+        self.assertEqual(failures, [])
+
     def test_missing_legacy_companion_record(self):
         record = self.project / "docs/adopted-repo.md"
         saved = self.root / "original"

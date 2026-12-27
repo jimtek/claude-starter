@@ -3473,6 +3473,75 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             shutil.rmtree(other)
             commit(project)
 
+    def test_large_isolated_checker(self):
+        import hashlib, json, os, tarfile
+        import anchor_worker as worker
+        import pr_candidate as verifier
+        from unittest.mock import patch
+
+        session = self.root / "session"
+        parent = session / "copies"
+        tree = parent / "candidate/tree"
+        tree.mkdir(parents=True)
+        (tree / "checker").write_text("candidate")
+        (session / "request").write_text(json.dumps(dict(roots=[str(tree)] * 2)))
+        base = "a" * 40
+        source = Path(__file__).with_name("check-starter.sh").read_text() + "\n#" + "x" * 140000
+        binding = dict(base=base, pin=base, protocol=2, digest=hashlib.sha256(source.encode()).hexdigest())
+        q = dict(run_id="2"*32, operation="review", project=str(tree), code=str(tree),
+                 project_commit=base, code_commit=base, validator=source, evidence=binding)
+        runtime = dict(image="sha256:" + "a"*64, setup=[["setup"]], readiness=[["smoke"]])
+        archives, commands, volumes = [], [], set()
+
+        def docker(profile, *args, **kwargs):
+            if args[:2] == ("volume", "create"):
+                volumes.add(args[2])
+            if args[:2] == ("volume", "rm"):
+                volumes.remove(args[2])
+            if args[0] != "run":
+                return b""
+            self.assertLess(max(len(arg.encode()) for arg in args), 131072)
+            if kwargs.get("stdin") is not None:
+                with tarfile.open(fileobj=kwargs["stdin"]) as archive:
+                    self.assertEqual(archive.extractfile("tree/checker").read(), b"candidate")
+                    archives.append(archive.extractfile("checker").read() if "checker" in archive.getnames() else None)
+                return b""
+            self.assertIn("--read-only", args)
+            self.assertTrue(any(arg.endswith(":/work:ro") for arg in args))
+            if kwargs.get("capture"):
+                self.assertEqual(archives[-1], source.encode())
+                self.assertEqual(args[-3:], ("--protected-evidence", base, "."))
+                if interrupt:
+                    raise KeyboardInterrupt
+                return b"anchor-evidence-v2\nWorkflow evidence verified"
+            self.assertIsNone(archives[-1])
+            commands.append(args[-1])
+            return b""
+
+        with patch.object(worker, "docker", docker), patch.object(Path, "cwd", return_value=parent), \
+                patch.object(verifier, "head", return_value=base), patch.object(verifier, "clean"), \
+                patch.object(verifier, "session_base", return_value=base), patch.dict(os.environ), \
+                patch.object(verifier, "GIT", "git"):
+            for bad in ("", source[:-1], source + "changed"):
+                with self.assertRaises(ValueError):
+                    worker.suite(dict(q, validator=bad), session, runtime)
+                self.assertFalse(commands or archives)
+            interrupt = True
+            with self.assertRaises(KeyboardInterrupt):
+                worker.suite(q, session, runtime)
+            self.assertFalse(commands or volumes)
+            interrupt = False
+            for operation in ("review", "merge", "verify"):
+                commands.clear()
+                result = worker.suite(dict(q, operation=operation), session, runtime)
+                self.assertEqual(result["receipt"], binding)
+                self.assertEqual(commands, ["setup", "./scripts/run-checks.sh"])
+                self.assertFalse(volumes)
+            commands.clear()
+            worker.suite(dict(q, operation="readiness"), session, runtime)
+            self.assertEqual(commands, ["setup", "smoke"])
+            self.assertEqual(set(session.iterdir()), {parent, session / "request"})
+
     def test_installed_evidence_check_precedes_project_commands(self):
         import anchor_worker as worker
         import pr_candidate as verifier

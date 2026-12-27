@@ -292,16 +292,21 @@ done
 [ "$skills" -gt 0 ] || fail "skill frontmatter: no skills found"
 
 # 4. Protected paths.
+# One complete rule per line.
 rules() {
   if command -v jq >/dev/null 2>&1; then
-    jq -r '.permissions // {} | to_entries[] | select(.value | type == "array")
-           | .key as $list | .value[] | "\($list) \(.)"' "$settings"
+    jq -r '.permissions | ("ask","deny","allow") as $k | select(has($k)) | .[$k]
+      | if type=="array" then .[] else error("invalid") end
+      | if type=="string" and (test("[\\x00\\r\\n]")|not) then "\($k) \(.)" else error("invalid") end' "$settings"
   else
     python3 -I -c 'import json, sys
-for name, value in json.load(open(sys.argv[1])).get("permissions", {}).items():
-    if isinstance(value, list):
-        for rule in value:
-            print(name, rule)' "$settings"
+p = json.load(open(sys.argv[1]))["permissions"]
+for key in ("ask","deny","allow"):
+    rules = p.get(key, [])
+    if not isinstance(rules,list): sys.exit(1)
+    for rule in rules:
+        if not isinstance(rule,str) or any(c in rule for c in "\0\r\n"): sys.exit(1)
+        print(key, rule)' "$settings"
   fi 2>/dev/null
 }
 if ! found=$(rules) || [ ! -f "$settings" ]; then
@@ -316,8 +321,6 @@ else
   if printf '%s\n' "$found" | grep -q '^allow '; then
     fail "permission rules: allow list is not empty"
   fi
-  # A companion's rules are read from the companion, so a path above it
-  # protects nothing.
   if [ -f "$adopted" ]; then
     relative=$(printf '%s\n' "$found" | grep -E '^[^ ]+ (Edit|Read)\(\.\./')
     while IFS= read -r rule; do

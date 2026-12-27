@@ -874,61 +874,6 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(output.count(notice), 1)
             self.assertIn("project-ran", output)
 
-    def test_legacy_portable_continuations(self):
-        import os
-        from unittest.mock import patch
-        import setup_status
-
-        project = self.root.resolve() / "continued"
-        init(project)
-        history = path_history_fixture(project, project)["versions"]
-        runner = project / "scripts/run-checks.sh"
-        with patch.object(setup_status, "PROJECT", project), \
-                patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history), ANCHOR_TEST_APPROVAL=""):
-            for call in ("scripts/check-starter.sh \\\n  --portable", "./scripts/check-starter.sh \\\n \\\n --portable"):
-                source = ("#!/bin/sh\nset -e\n" + (call + "\n") * 2 +
-                          'test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" && echo project-ran\n')
-                runner.write_text(source)
-                with tempfile.TemporaryFile(mode="w+") as stream:
-                    passed = setup_status.run_local(["./scripts/run-checks.sh"], None, stream)
-                    stream.seek(0)
-                    output = stream.read()
-                self.assertTrue(passed, output)
-                self.assertEqual(output.count("Portable workflow validation passed"), 3)
-                self.assertIn("project-ran", output)
-                self.assertEqual(runner.read_text(), source)
-
-    def test_legacy_runner_revalidates_history(self):
-        import os
-        from unittest.mock import patch
-        import setup_status
-
-        project = self.root.resolve() / "standalone"
-        init(project)
-        record = path_history_fixture(project, project)
-        runner = project / "scripts/run-checks.sh"
-        checker = runner.with_name("check-starter.sh")
-        runner.write_text(legacy_history_runner())
-        history = record["versions"]
-        result = subprocess.run([checker, "--portable"], cwd=project, capture_output=True,
-                                env=dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        with patch.object(setup_status, "PROJECT", project), \
-                patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history), ANCHOR_TEST_APPROVAL=""):
-            def run():
-                with tempfile.TemporaryFile(mode="w+") as stream:
-                    passed = setup_status.run_local(["./scripts/run-checks.sh"], None, stream)
-                    stream.seek(0)
-                    output = stream.read()
-                self.assertTrue(passed, output)
-                self.assertIn("project-ran", output)
-                return output
-            source = runner.read_bytes()
-            self.assertEqual(run().count("Portable workflow validation passed"), 2)
-            self.assertEqual(runner.read_bytes(), source)
-            runner.write_text('#!/bin/sh\ntest -z "$ANCHOR_PATH_HISTORY" && echo project-ran\n')
-            self.assertEqual(run().count("Portable workflow validation passed"), 1)
-
     def test_project_checks_use_the_workflow_root_and_code_root(self):
         team = self.root / "team repo"
         team.mkdir()

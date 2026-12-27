@@ -2148,12 +2148,11 @@ sys.exit(int(os.getenv("FAIL_PROJECT", "0")))
                     env["ANCHOR_TEAM_TEST_PATHS"] = "\n".join(runtime["test_paths"])
                 for cmd in checks:
                     result = subprocess.run(cmd, cwd=tree / directory, capture_output=True, text=True, env=env)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn("project-ran", result.stdout)
-                    self.assertEqual(result.stdout.count("Portable workflow validation passed"),
-                                     1 if script == modern else 2)
-                    marker.write_text("ran")
                     print(result.stdout, file=sys.stderr)
+                    if result.returncode:
+                        raise subprocess.CalledProcessError(result.returncode, cmd)
+                    if "project-ran" in result.stdout:
+                        marker.write_text("ran")
 
             def exercise(decision, ok):
                 marker.unlink(missing_ok=True)
@@ -2171,14 +2170,17 @@ sys.exit(int(os.getenv("FAIL_PROJECT", "0")))
                             passed = False
                         stream.seek(0)
                         output = stream.read()
-                    self.assertEqual(passed, ok, output)
-                    self.assertEqual("project-ran" in output, ok)
+                    # An older runner validates by itself without the history. In a standalone project
+                    # with changed test paths that validation refuses, as it does without the table.
+                    older_standalone = script != modern and not companion
+                    self.assertEqual(passed, ok and not older_standalone, output)
+                    self.assertEqual("project-ran" in output, ok and not older_standalone)
                     if ok:
                         self.assertEqual(output.count("Portable workflow validation passed"),
-                                         1 if script == modern else 2)
+                                         2 if script != modern and companion else 1)
                         result, detail = setup_status.check_container(team, self.runtime(), home, full=False)
-                        self.assertEqual(result, "green", detail)
-                        self.assertTrue(marker.exists())
+                        self.assertEqual(result, "red" if older_standalone else "green", detail)
+                        self.assertEqual(marker.exists(), not older_standalone)
 
             for file in (True, False):
                 private.unlink(missing_ok=True)

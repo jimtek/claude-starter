@@ -189,8 +189,11 @@ def host_record(home, name):
 
 
 def default_branch(adopted):
-    branch, = re.findall(rb"(?m)^- Default branch:[ \t]*(\S+)", adopted)
-    return branch.rstrip(b".").strip(b"`").decode()
+    line, = re.findall(rb"(?m)^- Default branch:(.*)$", adopted)
+    words = line.split()
+    if not words:
+        raise ValueError("missing default branch")
+    return words[0].rstrip(b".").strip(b"`").decode()
 
 
 def protected_paths(guide, settings, team):
@@ -297,14 +300,23 @@ sys.stdout.buffer.write(result)
         return local.trusted_base(json.loads(result.stdout))
 
 
-def committed_paths(revision, team):
-    def document(path):
-        entry = local.distribution_git(PROJECT, "ls-tree", revision, "--", path)
-        if not entry.startswith(b"100644 blob "):
-            raise ValueError("missing regular path protection document")
-        return local.distribution_git(PROJECT, "show", revision + ":" + path)
+def committed_document(revision, path):
+    entry = local.distribution_git(PROJECT, "ls-tree", revision, "--", path)
+    if not entry.startswith(b"100644 blob "):
+        raise ValueError("missing regular approval document")
+    return local.distribution_git(PROJECT, "show", revision + ":" + path)
 
-    return protected_paths(document("CLAUDE.md"), document(".claude/settings.json"), team)
+
+def committed_paths(revision, team):
+    return protected_paths(committed_document(revision, "CLAUDE.md"),
+                           committed_document(revision, ".claude/settings.json"), team)
+
+
+def working_branch(root):
+    record = root / "docs/adopted-repo.md"
+    if record.resolve() != record:
+        raise ValueError("linked team declaration")
+    return default_branch(local.read_reference(record))
 
 
 def tested_paths(root, team):
@@ -348,8 +360,12 @@ def companion_inputs(team, home, *, full):
         raise ValueError("missing companion registration")
     active = local.installation(home, PROJECT, team)
     versions = validated_history(active, team, revision, approval)
-    adopted = local.distribution_git(PROJECT, "show", revision + ":docs/adopted-repo.md")
-    return active, versions[-1]["paths"], default_branch(adopted), (raw, approval), None
+    approved = versions[-1]
+    branch = default_branch(committed_document(approved["workflow"], "docs/adopted-repo.md"))
+    if (default_branch(committed_document(revision, "docs/adopted-repo.md")) != branch
+            or working_branch(PROJECT) != branch):
+        raise ValueError("default branch differs from approval")
+    return active, approved["paths"], branch, (raw, approval), None
 
 
 def validated_history(active, team, revision, approval):
@@ -405,22 +421,28 @@ def snapshot_state(repo):
 
 def bind_companion(team, home, copies, runtime, inputs):
     active, paths, branch, raw, operation = inputs
+
+    def confirm():
+        if active != local.installation(home, PROJECT, team):
+            raise ValueError("changed registration")
+        if operation:
+            if raw != host_record(home, "pending-status.json"):
+                raise ValueError("changed pending approval")
+            approved = json.loads(raw)
+            if any(pending_inputs(root, team, operation) != approved for root in (PROJECT, copies[0])):
+                raise ValueError("pending inputs changed during copy")
+        elif raw != established_approval(home) or any(
+                working_branch(root) != branch or tested_paths(root, team) != paths
+                for root in (PROJECT, copies[0])):
+            raise ValueError("changed branch, path protection or approval")
+        for repo, copy in zip((PROJECT, team), copies):
+            if local.distribution_git(repo, "rev-parse", "HEAD") != local.distribution_git(copy, "rev-parse", "HEAD"):
+                raise ValueError("changed revision")
+
+    confirm()
     base = status_base((home, PROJECT, team), branch, copies[1])
     local.trusted_base(dict(base_sha=base))
-    if active != local.installation(home, PROJECT, team):
-        raise ValueError("changed registration")
-    if operation:
-        if raw != host_record(home, "pending-status.json"):
-            raise ValueError("changed pending approval")
-        approved = json.loads(raw)
-        if any(pending_inputs(root, team, operation) != approved for root in (PROJECT, copies[0])):
-            raise ValueError("pending inputs changed during copy")
-    elif (raw != established_approval(home) or tested_paths(PROJECT, team) != paths
-          or tested_paths(copies[0], team) != paths):
-        raise ValueError("changed path protection or approval")
-    for repo, copy in zip((PROJECT, team), copies):
-        if local.distribution_git(repo, "rev-parse", "HEAD") != local.distribution_git(copy, "rev-parse", "HEAD"):
-            raise ValueError("changed revision")
+    confirm()
     # Only the disposable team copy receives the protected ref.
     local.distribution_git(copies[1], "cat-file", "-e", base + "^{commit}")
     local.distribution_git(copies[1], "update-ref", "refs/anchor/base", base)

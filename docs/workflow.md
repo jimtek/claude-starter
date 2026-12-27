@@ -500,6 +500,12 @@ required full checks. Only the trusted host can reuse eligible results for
 - A controller from before this rule has no proof and continues to work. If the
   table finds none on GitHub either, use `prove --run` from “Local final reviews”.
 
+For an established companion with approved test paths, status reads the
+default branch at the workflow revision in the latest host approval.
+The committed declaration, working files and clean copy must agree.
+After a branch change, confirm the new binding with the host before
+retrying. A declaration in the candidate alone cannot change the base.
+
 #### Pending companion status
 
 Only the registered host can supply pending input for first adoption or

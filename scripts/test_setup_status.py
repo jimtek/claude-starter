@@ -509,6 +509,7 @@ case "$1 $2" in
   "run --name")
     case "$*" in
       *" load") rm -rf "$state/copy" && mkdir "$state/copy" && tar -xf - -C "$state/copy" ;;
+      *" status "*) mark="$*"; mark=${mark##* status }; echo "${mark%% *} start"; echo "checks ran" >&2; [ ! -e "$state/fail" ] ;;
       *) echo "checks ran" >&2; [ ! -e "$state/fail" ] ;;
     esac ;;
   "rm -f" | "volume create" | "volume rm") ;;
@@ -2688,7 +2689,7 @@ esac
                 check(["--upgrade"], "full", True, ["test"] * 2)
             runner.write_text(legacy)
             check([], "full", False, [])
-            self.assertEqual(seen[-1], ["./scripts/run-checks.sh"])
+            self.assertEqual(seen[-1][-1:], ["./scripts/run-checks.sh"])
             (self.state / "broken").touch()
             check([], "full", True, [])
             (self.state / "broken").unlink()

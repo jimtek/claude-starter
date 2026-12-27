@@ -3515,7 +3515,7 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                     raise KeyboardInterrupt
                 return b"anchor-evidence-v2\nWorkflow evidence verified"
             self.assertIsNone(archives[-1])
-            commands.append(args[-1])
+            commands.append(args[args.index("--entrypoint") + 1])
             return b""
 
         with patch.object(worker, "docker", docker), patch.object(Path, "cwd", return_value=parent), \

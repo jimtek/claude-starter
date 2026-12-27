@@ -2372,6 +2372,23 @@ esac
         code, parts, _ = self.show("--early", "--context", "other")
         self.assertEqual((code, set(self.colors(parts).values())), (0, {"green"}))
 
+    def test_status_uses_registered_cpu_budget(self):
+        home, _ = self.layout(True)
+        file = home / "runtimes.json"
+        log = self.state / "docker.log"
+        active = (home / "current").read_bytes()
+        for cpus in (3, 8, 2):
+            file.write_text(json.dumps([dict(self.runtime(), cpus=cpus)]))
+            log.write_text("")
+            with patch.dict(os.environ, ANCHOR_CHECK_JOBS="1", ANCHOR_CPUS="17"):
+                self.assertFalse(self.table("--upgrade")[0])
+            runs = [line.split() for line in log.read_text().splitlines() if "--cpus=" in line]
+            self.assertTrue(runs)
+            for run in runs:
+                self.assertIn(f"--cpus={cpus}", run)
+                self.assertIn("--network=none", run)
+            self.assertEqual((home / "current").read_bytes(), active)
+
     def test_container_uses_the_installed_worker(self):
         # AC3, AC4: the container has the limits of a review. Before the installation, the project's copy has them.
         def limits():

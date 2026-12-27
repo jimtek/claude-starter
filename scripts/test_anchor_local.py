@@ -893,6 +893,53 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                         observed.assert_not_called()
                     probe.assert_not_called()
 
+    def test_runtime_cpu_budget(self):
+        import json, os, sys
+        import anchor_worker as worker
+        from unittest.mock import patch
+        source, pin = self.distribution()
+        args = self.root / "cpu-home", self.project, self.project
+        pair = local.roots(*args)
+        socket = self.root / "socket"
+        socket.touch()
+        runtime = dict(docker=sys.executable, socket=str(socket), image="sha256:" + "a"*64)
+        with patch.object(worker, "docker", return_value=b"") as docker, \
+                patch.dict(os.environ, ANCHOR_CHECK_JOBS="1", ANCHOR_CPUS="17"):
+            for cpu in (None, 2, 8):
+                docker.reset_mock()
+                profile = runtime if cpu is None else dict(runtime, cpus=cpu)
+                worker.run_container(profile, self.project, ".", [["setup"], ["suite"]])
+                runs = [c.args for c in docker.call_args_list if c.args[1] == "run"]
+                self.assertEqual(len(runs), 3)
+                for argv in runs:
+                    self.assertEqual([x for x in argv[2:] if x.startswith("--cpus=")], [f"--cpus={cpu or 2}"])
+                    for flag in ("--memory=2g", "--pids-limit=256", "--network=none", "--read-only"):
+                        self.assertIn(flag, argv)
+            for bad in (True, False, 0, -1, 1.5, "8", None):
+                docker.reset_mock()
+                profile = dict(runtime, cpus=bad)
+                with self.assertRaises(ValueError):
+                    worker.run_container(profile, self.project, ".", [["suite"]])
+                with self.assertRaises(ValueError):
+                    local.configure(*args, source, pin, operation="setup", runtimes=[profile])
+                docker.assert_not_called()
+                self.assertFalse(args[0].exists())
+
+        with patch("shutil.which", return_value=sys.executable), \
+                patch("subprocess.check_output", return_value=f"unix://{socket}"), \
+                patch.object(worker, "select_runtime"):
+            converted = local.local_profile(dict(image=runtime["image"], cpus=8), pair)
+            self.assertEqual(converted["runtimes"][0]["cpus"], 8)
+        profile = dict(runtime, cpus=8)
+        local.configure(*args, source, pin, operation="setup", runtimes=[profile])
+        for _ in range(2):
+            active = (args[0] / "current").read_bytes()
+            with self.assertRaises(ValueError):
+                local.configure(*args, source, pin, operation="upgrade", runtimes=[dict(runtime, cpus=0)])
+            self.assertEqual((args[0] / "current").read_bytes(), active)
+            local.configure(*args, source, pin, operation="upgrade", runtimes=[profile])
+            self.assertEqual(json.loads((args[0] / "runtimes.json").read_text()), [profile])
+
     def test_worker_before_activation(self):
         # AC1, AC5: only the normal command validates a usable host before calling the installer.
         import io, json, sys

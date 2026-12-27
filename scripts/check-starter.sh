@@ -585,29 +585,34 @@ listed_criteria() {
 # Compare working bytes and index separately, even with hidden edits.
 documents() {
   python3 -I - "$@" <<'PY'
-import os, posixpath, re, subprocess, sys
+import hashlib, os, posixpath, re, subprocess, sys
 from pathlib import Path
 
 def git(*args, data=None):
     return subprocess.check_output(["git","--literal-pathspecs",*args], input=data)
 
 def blobs(ids):
-    keys = list(dict.fromkeys(ids))
-    if not keys:
-        return {}
-    data = git("cat-file","--batch",data=b"\n".join(keys)+b"\n")
-    result, i = {}, 0
-    for key in keys:
-        end = data.index(b"\n", i)
-        oid, kind, size = data[i:end].split()
-        i = end+1+int(size)
-        if oid != key or kind != b"blob" or not size.isdigit() or data[i:i+1] != b"\n":
+    if not ids:
+        return
+    with subprocess.Popen(["git","--literal-pathspecs","cat-file","--batch"],
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
+        out = proc.stdout
+        for key, oid in ids.items():
+            proc.stdin.write(oid+b"\n")
+            proc.stdin.flush()
+            header = out.readline(128)
+            if not header.endswith(b"\n"):
+                raise ValueError
+            actual, kind, size = header.split()
+            if actual!=oid or kind!=b"blob" or not size.isdigit():
+                raise ValueError
+            data = out.read(int(size))
+            if out.read(1)!=b"\n":
+                raise ValueError
+            yield key, data
+        proc.stdin.close()
+        if out.read(1) or proc.wait():
             raise ValueError
-        result[key] = data[end+1:i]
-        i += 1
-    if i != len(data):
-        raise ValueError
-    return result
 
 def snapshot(dest, head, independent):
     def reject(path, event):
@@ -642,52 +647,41 @@ def snapshot(dest, head, independent):
         if not meta.startswith(b"100644 blob "):
             reject(path, "mode")
         files[Path(path)] = meta.split()[2]
-    contents = blobs(files.values())
     index = {}
     for row in git("ls-files","--stage","-z","--","specs").split(b"\0"):
         if row:
             meta, name = row.split(b"\t",1)
             index.setdefault(Path(os.fsdecode(name)),[]).append(meta)
-    for path, oid in files.items():
+    for path, content in blobs(files):
         folder = path.parent
         for part in (folder,path):
             if part.is_symlink():
                 reject(part, "link")
         copy = Path(dest)/path
         copy.parent.mkdir(parents=True,exist_ok=True)
-        copy.write_bytes(contents[oid])
-        if state(contents[oid]) != b"approved":
+        copy.write_bytes(content)
+        if state(content) != b"approved":
             continue
         current = path.read_bytes() if path.is_file() else None
         if independent=="no" and current is not None:
             if state(current)==b"draft":
                 print("draft",folder,sep="\t")
                 continue
-            if current!=contents[oid] and approved(current)==approved(contents[oid]):
+            if current!=content and approved(current)==approved(content):
                 staged = git("show",":"+str(path))
                 if approved(staged)==approved(current):
                     print("progress",folder,sep="\t")
                     continue
-        if index.get(path)!=[b"100644 "+oid+b" 0"]:
+        if index.get(path)!=[b"100644 "+files[path]+b" 0"]:
             reject(path, "index")
-        if current!=contents[oid]:
+        if current!=content:
             reject(path, "worktree")
 
-def versions(path, revs):
-    ids = {}
-    for rev in revs:
-        entry = git("ls-tree",rev,"--",path)
-        if entry.startswith(b"100644 blob "):
-            ids[rev] = entry.split()[2]
-    data = blobs(ids.values())
-    return {rev:data[oid] for rev,oid in ids.items()}
-
-def rules(rev, docs):
-    if rev not in docs:
-        return rev
-    fields, lines, headings = set(), [], 0
+def rules(rev, text):
+    # Tag fields and literal lines separately.
+    fields, digest, headings = set(), hashlib.sha256(), 0
     active = False
-    for line in docs[rev].rstrip(b"\n").split(b"\n"):
+    for line in text.rstrip(b"\n").split(b"\n"):
         if line.startswith(b"## "):
             active = line==b"## Current work"
             headings += active
@@ -698,10 +692,10 @@ def rules(rev, docs):
             fields.add(name)
             if re.fullmatch(rb"- (Task: (none|T[1-9][0-9]*)|Spec: (none|specs/[0-9]{3}-[a-z0-9-]+)|"
                             rb"Next: /anchor (setup|build T[1-9][0-9]*|(review|pr|retro|chart|brief)( specs/[0-9]{3}-[a-z0-9-]+)?))",line):
-                lines.append(name)
+                digest.update(b"F"+name+b"\n")
                 continue
-        lines.append((line,))
-    return rev if headings>1 else lines
+        digest.update(b"T"+line+b"\n")
+    return rev if headings>1 else digest.digest()
 
 def instructions(start,head):
     scope = start+".."+head if start else head
@@ -721,10 +715,30 @@ def instructions(start,head):
     ends = {head}
     if start and start!="single":
         ends.add(start)
-    docs = versions(root,changes | ends | {p for parents in families.values() for p in parents})
+    masks = {}
+    def read(path, revs, parents=()):
+        ids, imports = {}, {}
+        for rev in sorted(revs.union(parents)):
+            entry = git("ls-tree",rev,"--",path)
+            if entry.startswith(b"100644 blob "):
+                ids[rev] = entry.split()[2]
+        for rev, text in blobs(ids):
+            if path==root:
+                masks[rev] = rules(rev,text)
+            if rev not in revs:
+                continue
+            for token in re.findall(r"(?:^|\s)@([^\s]+)",text.decode(errors="replace"),re.M):
+                for prefix in ("",posixpath.dirname(path)):
+                    name = posixpath.normpath(posixpath.join(prefix,token))
+                    if name.startswith(("/","../","~",".git/","ideas/")) or not name.isprintable():
+                        continue
+                    if name.endswith(".md"):
+                        imports.pop(name,None)
+                        imports[name] = None
+        return imports
+    roots = read(root,changes|ends,(p for ps in families.values() for p in ps))
     def notice(rev,path):
         print("REVIEW "+git("rev-parse","--short",rev).decode().strip()+": loaded instructions: "+path)
-    masks = {rev:rules(rev,docs) for rev in docs}
     for rev in sorted(changes):
         parents = families[rev]
         progress = parents and rev in masks and all(masks[rev]==masks.get(p) for p in parents)
@@ -738,19 +752,13 @@ def instructions(start,head):
         if path in seen:
             continue
         seen.add(path)
-        revs = changes if path==root else history(path)
-        if path!=root:
+        if path==root:
+            todo.extend(roots)
+        else:
+            revs = history(path)
             for rev in sorted(revs):
                 notice(rev,path)
-        inputs = docs if path==root else versions(path,revs|ends)
-        for rev in sorted(revs|ends):
-            for token in re.findall(r"(?:^|\s)@([^\s]+)",inputs.get(rev,b"").decode(errors="replace"),re.M):
-                for prefix in ("",posixpath.dirname(path)):
-                    name = posixpath.normpath(posixpath.join(prefix,token))
-                    if name.startswith(("/","../","~",".git/","ideas/")) or not name.isprintable():
-                        continue
-                    if name.endswith(".md") and name not in seen:
-                        todo.append(name)
+            todo.extend(read(path,revs|ends))
 try:
     if sys.argv[1]=="snapshot":
         snapshot(*sys.argv[2:])
@@ -768,7 +776,7 @@ if [ "$history" = yes ]; then
   recording=
   documents snapshot "$inputs" "$workflow_head" "$independent" > "$inputs/events" ||
     history_failure "the committed feature files"
-  # Keep refusal text here so the fact audit covers each reason.
+  # Keep refusals visible to the fact audit.
   while IFS="$(printf '\t')" read -r event path; do
     case $event in
       draft) revising="$revising
@@ -798,8 +806,7 @@ for dir in specs/*; do
       feature_failure "$f" "has no committed approval"
     fi
   done
-  # A plain copy has no verified evidence. Preserve its link diagnostics
-  # without reading through links to parse status or criteria.
+  # Do not parse linked documents.
   if [ -L "$dir/spec.md" ] || [ -L "$dir/plan.md" ] || [ -L "$dir/tasks.md" ]; then continue; fi
   [ "$independent" = yes ] || check_brief_path "$dir/spec.md"
   spec=$(status "$dir/spec.md")
@@ -845,8 +852,7 @@ if [ -f "$adopted" ]; then
   elif [ "$repo_top" = "$(git rev-parse --show-toplevel 2>/dev/null)" ]; then
     fail "adopted repo: $path is the companion itself"
   elif [ "$portable" = no ] && [ "$independent" = no ]; then
-    # A full test path starts with two slashes and the repo's path. Compare it
-    # as plain text, not as a pattern.
+    # Match the literal team prefix.
     while IFS= read -r tp; do
       case $tp in
         /*) case $tp in
@@ -1309,14 +1315,13 @@ fi
 eligible=
 before=
 if [ "$evidence" = verified ]; then
-  # Never let a marker introduced on the feature branch shorten coverage.
+  # Trust only the base cutoff.
   workflow_base=$base
   if [ "$code" != . ]; then
     if [ "$independent" = yes ]; then
       workflow_base=${ANCHOR_WORKFLOW_REVISION-}
     else
-      # A companion can lack a remote for its own work. Its boundary covers no
-      # team commit, so an upgrade here cannot hide one.
+      # A companion cutoff covers no team commits.
       workflow_base=$workflow_head
     fi
   fi
@@ -1324,8 +1329,7 @@ if [ "$evidence" = verified ]; then
     cutoffs=$(git log --first-parent -m --format='%H %P' -S'Workflow evidence NOT VERIFIED' \
       "$workflow_base" -- scripts/check-starter.sh) || history_failure "the first-parent cutoff"
     before=$(printf '%s\n' "$cutoffs" | tail -n 1 | cut -d' ' -f2)
-    # Before its merge, an upgrade can grandfather only the history of the base.
-    # Work on the branch before the upgrade stays in the examined range.
+    # An upgrade cannot exempt earlier branch work.
     if [ -z "$cutoffs" ] && [ "$code" = . ]; then
       upgrade_at=${ANCHOR_UPGRADE_COMMIT-}
       [ "$independent" = yes ] || upgrade_at=$(git log --first-parent -m --format=%H -S'Workflow evidence NOT VERIFIED' \

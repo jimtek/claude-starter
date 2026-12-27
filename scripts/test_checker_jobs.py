@@ -236,6 +236,44 @@ run_case "new" pass ':'
                 counts.append(calls.count("python3"))
         self.assertLess(counts[-1] - counts[0], 54, counts)
 
+    def test_batched_task_evidence(self):
+        from test_pr_candidate import git
+        repo, tools = self.evidence_project()
+        feature = repo / "specs/999-example"
+        feature.mkdir()
+        git(repo, "config", "commit.gpgsign", "false")
+        approval = "Status: approved\nApproval: user\n"
+        (feature / "spec.md").write_text(approval + "\n## Acceptance criteria\n- AC1: Count words.\n")
+        (feature / "plan.md").write_text(approval)
+        tasks = feature / "tasks.md"
+        tests = repo / "new-tests"
+        tests.mkdir()
+        counts = []
+        for n in range(1, 7):
+            with tasks.open("a") as stream:
+                if n == 1:
+                    stream.write(approval)
+                stream.write(f"\n## T{n}: Count\n- Criteria: AC1\n- Test commit: none\n- Done: no\n")
+            git(repo, "add", "specs")
+            git(repo, "commit", "-qm", "Approve work\n\nApproval: user")
+            name = f"test_words_{n}"
+            record = f"Test: {name} | Command: python3 new-tests/{name}.py"
+            (tests / f"{name}.py").write_text(f"def {name}(): pass\n")
+            git(repo, "add", "new-tests")
+            git(repo, "commit", "-qm", f"Test words\n\nRed 999 T{n}: Criterion: AC1 | {record} | "
+                "Revision: working tree | Expected: no count | Observed: 1 failure")
+            tested = git(repo, "rev-parse", "HEAD")
+            tasks.write_text(tasks.read_text().replace("Test commit: none", "Test commit: " + tested)
+                             .replace("Done: no", "Done: yes"))
+            (repo / "words").write_text(str(n))
+            git(repo, "add", "specs", "words")
+            git(repo, "commit", "-qm", f"Count words\n\nGreen 999 T{n}: {record} | Result: pass")
+            if n in (1, 6):
+                calls, lines = self.evidence_calls(repo, tools)
+                self.assertEqual(len([line for line in lines if line.startswith("COVERED ")]), 2 * n)
+                counts.append(calls.count("python3"))
+        self.assertLess(counts[1] - counts[0], 5, counts)
+
     def test_upgrade_includes_checker_driver(self):
         # Exercise the real upgrade fixture without changing the serial suite.
         checker = ROOT / "scripts/check-starter.sh"

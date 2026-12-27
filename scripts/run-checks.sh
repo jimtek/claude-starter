@@ -3,6 +3,8 @@
 # /anchor setup fills in the commands and deletes the line of any check that
 # doesn't apply. Run it as is: a pipe can hide its exit code. The last line is the
 # result.
+# The private host reads its inputs before invoking the runner.
+unset HOST_INPUTS
 ANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd) || exit 2
 export ANCHOR_SCRIPTS
 

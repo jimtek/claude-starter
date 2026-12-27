@@ -573,7 +573,7 @@ def local_history(home):
 
 def run_local(command, home, stream):
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith("ANCHOR_") or key == "ANCHOR_CHECK_JOBS"}
+           if key != "HOST_INPUTS" and (not key.startswith("ANCHOR_") or key == "ANCHOR_CHECK_JOBS")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     history = local_history(home)
     checker = PROJECT / "scripts/check-starter.sh"

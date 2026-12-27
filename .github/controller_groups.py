@@ -28,6 +28,7 @@ GROUPS = [
         "test_companion_hook_selection",
         "test_recovery_preserves_extra_bytes",
         "test_required_authentication_survives_candidate_edits",
+        "test_runtime_cpu_budget",
         "test_runtime_lifecycle",
         "test_trusted_git_protects_the_default_branch_in_every_letter_case",
     ],

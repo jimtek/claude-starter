@@ -27,7 +27,18 @@ def docker(runtime, *argv, stdin=None, capture=False):
     return (proc.stdout or b"").strip()
 
 
+def cpu_option(runtime):
+    if "cpus" not in runtime:
+        return "--cpus=2"
+    cpus = runtime["cpus"]
+    if type(cpus) is not int or cpus < 1:
+        raise ValueError("set cpus to a positive integer in the private runtime profile")
+    return f"--cpus={cpus}"
+
+
 def select_runtime(runtimes):
+    for runtime in runtimes:
+        cpu_option(runtime)
     for runtime in runtimes:
         try:
             image = runtime["image"]
@@ -70,7 +81,7 @@ def run_container(runtime, tree, directory, checks, *, capture=False, checker_di
     image = runtime["image"]
     common = ["--name", name, "--network=none", "--read-only", "--cap-drop=ALL",
               "--security-opt=no-new-privileges", "--pull=never", "--pids-limit=256",
-              "--memory=2g", "--cpus=2", "--log-driver=none"]
+              "--memory=2g", cpu_option(runtime), "--log-driver=none"]
     scratch = name + "-scratch"
     volumes = []
 

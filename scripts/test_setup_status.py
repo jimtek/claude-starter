@@ -625,6 +625,94 @@ class StatusTests(Fixture, unittest.TestCase):
         self.assertIn("Setup incomplete", text)
         self.assertEqual(text.splitlines()[-1], "Next: unchanged")
 
+    @staticmethod
+    def run_stages(runtime, tree, directory, checks):
+        for command in checks:
+            subprocess.run(command, cwd=tree / directory, stdout=sys.stderr, stderr=sys.stderr, check=True)
+
+    def test_setup_failure_before_runner(self):
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        calls = self.state / "project-started"
+        runner.write_text(f'#!/bin/sh\necho started >> "{calls}"\n')
+        runner.chmod(0o755)
+        out = self.root / "progress.txt"
+        ready = ["sh", "-c", "echo ready"]
+        fail = ["sh", "-c", "echo private-setup-detail; echo '== project level: full'; exit 7"]
+
+        def held(**kwargs):
+            report = out.read_text()
+            row, = [line.lower() for line in report.splitlines() if "review container —" in line]
+            self.assertNotIn("private-setup-detail", report)
+            if failing:
+                self.assertFalse(calls.exists())
+                self.assertIn("setup", row)
+                self.assertIn("retry", row)
+                self.assertNotIn("full checks", row)
+            else:
+                self.assertIn("full checks", row)
+                self.assertEqual(calls.read_text().splitlines(), ["started"])
+                calls.unlink()
+            return "green", "Full checks succeeded."
+
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "check_computer", side_effect=held), \
+                patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_proof", return_value=("green", "ok")):
+            worker.return_value.run_container.side_effect = self.run_stages
+            for steps in ([fail, ready], [ready, fail], [fail], [ready], []):
+                failing = fail in steps
+                runtime = dict(self.runtime(), setup=steps)
+                with patch.object(setup_status, "saved", return_value=[runtime]), \
+                        out.open("w") as stream, contextlib.redirect_stdout(stream):
+                    status = setup_status.main(["--full", "--upgrade"])
+                self.assertEqual(status, int(failing))
+                self.assertIn("8 parts,", out.read_text())
+                self.assertIn("elapsed", out.read_text())
+                self.assertEqual(out.read_text().splitlines()[-1], "Next: unchanged")
+        self.assertTrue(any("private-setup-detail" in f.read_text() for f in self.temporary.rglob("*.log")))
+
+        runner.chmod(0o644)
+        status, detail = setup_status.check_computer(full=True)
+        self.assertEqual(status, "red")
+        self.assertNotIn("full checks", str(detail).lower())
+        runner.chmod(0o755)
+        self.assertEqual(setup_status.check_computer(full=True)[0], "green")
+
+    def test_runner_level_after_setup_output(self):
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        with patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = self.run_stages
+            for smoke, full, level in ((None, False, "full"), ("", False, "full"),
+                                       ("true", False, "readiness"), ("true", True, "full"),
+                                       ("legacy", False, "full")):
+                opposite = "full" if level == "readiness" else "readiness"
+                noise = ["sh", "-c", f"echo '== project level: {opposite}'"]
+                for fail in (True, False):
+                    command = "false" if fail else "true"
+                    body = template.replace("{{TEST_COMMAND}}", command)
+                    if smoke is not None:
+                        body = body.replace("{{SMOKE_COMMAND}}", command if smoke else "")
+                    runner.write_text("#!/bin/sh\n" + command + "\n" if smoke == "legacy" else
+                                      "".join(line for line in body.splitlines(True) if "{{" not in line))
+                    runner.chmod(0o755)
+                    runtime = dict(self.runtime(), setup=[noise, ["sh", "-c", "echo ready"]])
+                    status, detail = setup_status.check_container(self.project, runtime, full=full)
+                    self.assertEqual(status, "red" if fail else "green", detail)
+                    self.assertIn(level + " checks", detail.lower())
+                    self.assertNotIn(opposite + " checks", detail.lower())
+        runner.write_text(template.replace("{{TEST_COMMAND}}", "true"))
+        checker = runner.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\necho '== project level: full'\nexit 2\n")
+        checker.chmod(0o755)
+        status, detail = setup_status.check_computer(full=True)
+        self.assertEqual(status, "red")
+        self.assertIn("validation", detail.lower())
+        self.assertNotIn("full checks", detail.lower())
+
     def test_level_before_next_check(self):
         out = self.root / "progress.txt"
         runner = self.project / "scripts/run-checks.sh"

@@ -23,7 +23,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import anchor_local as local
-from pr_candidate import HASH, snapshot_roots
+from pr_candidate import HASH, code_repo_path, declared_repository, snapshot_roots
 
 PROJECT = Path(__file__).resolve().parents[1]
 LIMIT = 15  # Seconds for a tool to answer.
@@ -42,8 +42,7 @@ def ask(*command, cwd=None):
 
 
 def declared_team(text):
-    found = re.search(r"(?m)^- Code repo: *\x60?([^\x60\r\n]+?)\x60? *$", text)
-    return (PROJECT / found[1]).resolve() if found else PROJECT
+    return (PROJECT / code_repo_path(text)).resolve()
 
 
 def team_repo():
@@ -63,6 +62,23 @@ def private_home(team, chosen=None):
             local.policy(home, PROJECT, team)
             return home
         except (OSError, ValueError):
+            continue
+    return None
+
+
+def companion_registration(chosen):
+    """Recover the registered identity for refusal when discovery no longer matches."""
+    homes = [chosen] if chosen else Path.home().joinpath(".local/share/anchor/projects").glob("*")
+    for home in homes:
+        try:
+            if home.is_symlink():
+                continue
+            roots = json.loads(local.read_reference(home / "policy.json"))["roots"]
+            if roots[0] == str(PROJECT) and roots[1] != roots[0]:
+                team = Path(roots[1])
+                local.policy(home, PROJECT, team)
+                return home, team
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
             continue
     return None
 
@@ -235,8 +251,7 @@ def pending_inputs(project, team, operation):
     files = {name: read(name) for name in ("CLAUDE.md", ".claude/settings.json",
                                           "docs/adopted-repo.md", "scripts/run-checks.sh")}
     adopted = files["docs/adopted-repo.md"]
-    name, = re.findall(r"(?m)^- Code repo: *`?([^`\r\n]+?)`? *$", adopted.decode())
-    if os.path.isabs(name) or os.path.normpath(name) != os.path.relpath(team, PROJECT):
+    if declared_repository(PROJECT, adopted.decode(), local.distribution_git) != team:
         raise ValueError("wrong adopted repository")
     return dict(operation=operation, roots=[str(PROJECT), str(team)],
                 heads=[local.distribution_git(root, "rev-parse", "HEAD").decode().strip()
@@ -545,7 +560,9 @@ def dispatch_inputs(team, home, opts):
         if record.exists() or record.is_symlink() or re.search(rb"(?m)^- Test paths:.*//", guide):
             raise ValueError("missing team declaration")
         return None
-    saved = local.distribution_git(PROJECT, "show", "HEAD:docs/adopted-repo.md")
+    saved = committed_document("HEAD", "docs/adopted-repo.md")
+    if declared_repository(PROJECT, saved.decode(), local.distribution_git) != team:
+        raise ValueError("wrong team root")
     pattern = rb"(?m)^- Code repo:.*$"
     names = re.findall(pattern, saved)
     if len(names) != 1 or names != re.findall(pattern, local.read_reference(record)):
@@ -893,13 +910,11 @@ def main(argv=None):
 
     team = team_repo()
     home = private_home(team, opts.home)
-    # A lost working declaration must not hide an existing registration.
-    if not home and team == PROJECT and (PROJECT / ".git").exists() and not opts.early:
-        with contextlib.suppress(OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            prior = declared_team(committed_document("HEAD", "docs/adopted-repo.md").decode())
-            registered = private_home(prior, opts.home) if prior != PROJECT else None
-            if registered:
-                team, home = prior, registered
+    # A recovered registration can explain the failure and preserve the host mode.
+    # Only the original lookup can authorize project checks.
+    recovered = companion_registration(opts.home) if not home and not opts.early else None
+    if recovered:
+        home, team = recovered
     # shortcut: checks the first saved engine only, extend it when a project saves several.
     runtime = (saved(home, "runtimes.json") or [None])[0]
     image = runtime["image"] if runtime else opts.image
@@ -951,6 +966,8 @@ def main(argv=None):
     if not opts.early:
         errors = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
         try:
+            if recovered:
+                raise ValueError("team registration does not match discovery")
             inputs = dispatch_inputs(team, home, opts)
             refused = False
         except errors:

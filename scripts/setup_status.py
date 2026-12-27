@@ -554,9 +554,11 @@ def dispatch_inputs(team, home, opts):
         raise ValueError("pending operation missing")
     if team == PROJECT:
         guide = local.read_reference(PROJECT / "CLAUDE.md") or b""
+        # Without a verified standalone registration the commit decides. A missing working record
+        # or a registration that no longer verifies cannot make a companion standalone.
         if not home and (PROJECT / ".git").exists() and local.distribution_git(
                 PROJECT, "ls-tree", "HEAD", "--", "docs/adopted-repo.md"):
-            guide += b"\n" + local.distribution_git(PROJECT, "show", "HEAD:CLAUDE.md")
+            raise ValueError("committed team declaration")
         if record.exists() or record.is_symlink() or re.search(rb"(?m)^- Test paths:.*//", guide):
             raise ValueError("missing team declaration")
         return None

@@ -863,10 +863,12 @@ class CandidateTests(unittest.TestCase):
                 self.assertNotIn("project-ran", output)
                 self.assertEqual(runner.read_text(), source)
             # A history that the checker refuses stops the row before the runner starts.
-            with patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history[:1])):
-                passed, output = run()
-            self.assertFalse(passed, output)
-            self.assertNotIn("runner-started", output)
+            for refused in (history[:1], [dict(history[0], paths=["**"]), history[1]]):
+                with patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(refused)):
+                    passed, output = run()
+                self.assertFalse(passed, output)
+                self.assertIn("test path approval", output)
+                self.assertNotIn("runner-started", output)
             # The repair is the current runner, which scopes the history itself.
             runner.write_text(current)
             passed, output = run()

@@ -503,7 +503,10 @@ required full checks. Only the trusted host can reuse eligible results for
 #### Pending companion status
 
 Only the registered host can supply pending input for first adoption or
-relocation. Use the existing approval of the exact changes. Keep the
+relocation. In either mode, verify the pending decision before project
+checks. If the selector or approval is missing, restore it and retry.
+In authenticated mode, check the computer only. Keep the Docker, image
+and container rows unused. Use the existing approval of the exact changes. Keep the
 committed test path history. Check the repository identities before
 confirming moved roots. Do not infer approval from the edited files.
 

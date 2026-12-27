@@ -153,7 +153,8 @@ authentication requirements. Stop on a missing existing registration.
 10. Delete `.github/workflows/starter-checks.yml`. For the status call have
     the registered host supply the pending `adopt` input for the approved
     files under “Pending companion status” in docs/workflow.md. Do not
-    create a decision from the candidate. Run `scripts/check-starter.sh`
+    create a decision from the candidate. Require the host decision in both
+    local and authenticated modes. Run `scripts/check-starter.sh`
     and `python3 scripts/setup_status.py --full`. Verify the approved team commands
     here and in the review container where applicable. Retry the full table after
     repair. Add `--home` if the installation is not in the usual place.

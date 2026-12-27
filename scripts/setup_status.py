@@ -236,7 +236,7 @@ def pending_inputs(project, team, operation):
 def pending_companion(team, home, operation, full):
     if operation not in ("adopt", "relocate") or (operation == "adopt" and not full):
         raise ValueError("wrong pending operation")
-    if not home or local.policy(home, PROJECT, team) != "local":
+    if not home:
         raise ValueError("missing companion registration")
     active = local.installation(home, PROJECT, team)
     raw = host_record(home, "pending-status.json")
@@ -341,7 +341,7 @@ def companion_inputs(team, home, *, full):
         return None  # A legacy companion with no declaration or approval.
     if not lines or not approval:
         raise ValueError("incomplete path approval")
-    if not home or local.policy(home, PROJECT, team) != "local":
+    if not home:
         raise ValueError("missing companion registration")
     active = local.installation(home, PROJECT, team)
     versions = validated_history(active, team, revision, approval)
@@ -450,14 +450,32 @@ class InputRefusal(LocalDetail):
     """Preparation rejected the inputs before any worker command ran."""
 
 
-def pending_decision(team, home, operation, opts):
-    """Read the host decision, including the files it authorizes, at each dispatch."""
-    if opts.upgrade or team == PROJECT or operation != os.environ.get("ANCHOR_PENDING_STATUS"):
-        return None
-    try:
+def dispatch_inputs(team, home, opts):
+    """A selector requests pending approval. Its absence does not establish a settled layout."""
+    if team_repo() != team:
+        raise ValueError("team changed")
+    operation = os.environ.get("ANCHOR_PENDING_STATUS")
+    if operation:
+        if opts.upgrade or team == PROJECT:
+            raise ValueError("invalid pending operation")
         return pending_companion(team, home, operation, opts.full)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+    if home and host_record(home, "pending-status.json") is not None:
+        raise ValueError("pending operation missing")
+    record = PROJECT / "docs/adopted-repo.md"
+    if team == PROJECT:
+        guide = local.read_reference(PROJECT / "CLAUDE.md") or b""
+        if not home and (PROJECT / ".git").exists() and local.distribution_git(
+                PROJECT, "ls-tree", "HEAD", "--", "docs/adopted-repo.md"):
+            guide += b"\n" + local.distribution_git(PROJECT, "show", "HEAD:CLAUDE.md")
+        if record.exists() or record.is_symlink() or re.search(rb"(?m)^- Test paths:.*//", guide):
+            raise ValueError("missing team declaration")
         return None
+    saved = local.distribution_git(PROJECT, "show", "HEAD:docs/adopted-repo.md")
+    pattern = rb"(?m)^- Code repo:.*$"
+    names = re.findall(pattern, saved)
+    if len(names) != 1 or names != re.findall(pattern, local.read_reference(record)):
+        raise ValueError("pending team change")
+    return companion_inputs(team, home, full=opts.full)
 
 
 def check_container(team, runtime, home=None, *, full=True, pending=None):
@@ -713,15 +731,18 @@ def main(argv=None):
     run("GitHub login", check_login, origin)
     order = ["Docker", "GitHub login", "Worker image"]
     if not opts.early:
-        operation = os.environ.get("ANCHOR_PENDING_STATUS")
-        pending = pending_decision(team, home, operation, opts) if operation else None
-        refused = bool(operation and pending is None)
+        errors = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
+        try:
+            inputs = dispatch_inputs(team, home, opts)
+            refused = False
+        except errors:
+            refused = True
         blocked = ("red", "Check the pending approval and registered files. Retry adoption with "
                    "--full or repeat relocation. Finish pending work before upgrading.")
-        if refused:
-            report(container, blocked)
-        elif authenticated:
+        if authenticated:
             report(container, unused)
+        elif refused:
+            report(container, blocked)
         elif docker[0] == "red" or results["Worker image"][0] == "red":
             missing = "Docker" if docker[0] == "red" else "the worker image"
             report(container, ("red", f"It needs {missing}. Repair that part first."))
@@ -729,14 +750,21 @@ def main(argv=None):
             found = runtime or engine(command, opts.context)
             if found:
                 profile = dict(found, docker=str(Path(command[0]).resolve()), image=image)
-                detail = run(container, check_container, team, profile, home, full=opts.full, pending=pending)
-                refused = bool(operation and isinstance(detail, InputRefusal))
+                detail = run(container, check_container, team, profile, home, full=opts.full, pending=inputs)
+                refused = isinstance(detail, InputRefusal)
             else:
                 report(container, ("red", "The Docker context is not a local socket. Select a local one."))
-        if refused or (operation and pending_decision(team, home, operation, opts) != pending):
+        if not refused:
+            try:
+                refused = dispatch_inputs(team, home, opts) != inputs
+            except errors:
+                refused = True
+        if refused:
             report(computer, blocked)
+        elif inputs and inputs[-1]:
+            run(computer, check_computer, full=opts.full)
         else:
-            run(computer, check_computer, full=opts.full, **({} if pending else {"home": home}))
+            run(computer, check_computer, full=opts.full, home=home)
         run("Repo", check_repo, team, origin)
         run(proof, check_proof, home)
         run(controller, check_controller, home, team)

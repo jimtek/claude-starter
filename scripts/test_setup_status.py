@@ -1516,6 +1516,68 @@ sys.exit(int(os.getenv("FAIL_PROJECT", "0")))
                 os.environ.pop("ANCHOR_PENDING_STATUS")
                 verify()
 
+    def test_status_checks_real_path_history(self):
+        from test_pr_candidate import path_history_fixture, legacy_history_runner
+        for companion in (False, True):
+            home, team = self.layout(companion)
+            project = self.project
+            record = path_history_fixture(project, team)
+            private = home / "host-inputs/approved.json"
+            private.parent.mkdir(mode=0o700)
+            marker = self.state / "project-results"
+            runner = project / "scripts/run-checks.sh"
+            modern = runner.read_text()
+
+            def offline(runtime, tree, directory, checks):
+                env = dict(PATH=os.environ["PATH"], HOME=str(self.root))
+                if runtime.get("path_history"):
+                    env["ANCHOR_PATH_HISTORY"] = json.dumps(runtime["path_history"])
+                if runtime.get("test_paths"):
+                    env["ANCHOR_TEAM_TEST_PATHS"] = "\n".join(runtime["test_paths"])
+                for cmd in checks:
+                    result = subprocess.run(cmd, cwd=tree / directory, capture_output=True, text=True, env=env)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("project-ran", result.stdout)
+                    self.assertEqual(result.stdout.count("Portable workflow validation passed"),
+                                     1 if script == modern else 2)
+                    marker.write_text("ran")
+                    print(result.stdout, file=sys.stderr)
+
+            def exercise(decision, ok):
+                marker.unlink(missing_ok=True)
+                if file:
+                    private.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=decision)))
+                with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(decision),
+                                ANCHOR_PATH_HISTORY=""), \
+                        patch.object(setup_status, "status_base", return_value=record["versions"][0]["code"]), \
+                        patch.object(setup_status, "review_worker") as worker:
+                    worker.return_value.run_container.side_effect = offline
+                    with tempfile.TemporaryFile(mode="w+") as stream:
+                        try:
+                            passed = setup_status.run_local(setup_status.project_command(project, False), home, stream)
+                        except (ValueError, subprocess.SubprocessError):
+                            passed = False
+                        stream.seek(0)
+                        output = stream.read()
+                    self.assertEqual(passed, ok, output)
+                    self.assertEqual("project-ran" in output, ok)
+                    if ok:
+                        self.assertEqual(output.count("Portable workflow validation passed"),
+                                         1 if script == modern else 2)
+                        result, detail = setup_status.check_container(team, self.runtime(), home, full=False)
+                        self.assertEqual(result, "green", detail)
+                        self.assertTrue(marker.exists())
+
+            for file in (True, False):
+                private.unlink(missing_ok=True)
+                for script in (modern, legacy_history_runner()):
+                    runner.write_text(script)
+                    exercise(record, True)
+                    exercise(dict(record, versions=record["versions"][:1]), False)
+                    exercise(dict(record, roots=["wrong", "roots"]), False)
+                    self.assertEqual(runner.read_text(), script)
+            runner.write_text(modern)
+
     def pending_layout(self, operation):
         import hashlib
 

@@ -27,6 +27,67 @@ def commit(repo):
     return git(repo, "rev-parse", "HEAD")
 
 
+def path_history_fixture(project, team):
+    """Install a real portable checker and record two test boundaries in a disposable pair."""
+    import re
+    import shutil
+
+    root = SCRIPT.parents[1]
+    for name in ("README.md", "CLAUDE.md", "SPEC.md", "REVIEW.md", ".gitignore", "docs",
+                 "specs/_template", "scripts", "tests/README.md", ".anchor", ".claude/settings.json",
+                 ".claude/skills", ".githooks"):
+        source = root / name
+        if source.is_dir():
+            shutil.copytree(source, project / name, dirs_exist_ok=True, symlinks=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        elif source.exists():
+            (project / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, project / name)
+    for name in ("CLAUDE.md", "SPEC.md", "REVIEW.md"):
+        file = project / name
+        body = re.sub(r"\{\{[A-Z_]+\}\}", "filled in", file.read_text())
+        if name == "SPEC.md":
+            body = re.sub(r"(?m)^Status:.*$", "Status: approved", body)
+        file.write_text(body)
+    guide = project / "CLAUDE.md"
+    settings = project / ".claude/settings.json"
+    runner = project / "scripts/run-checks.sh"
+    probe = 'test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" && echo project-ran'
+    text = runner.read_text().replace("{{TEST_COMMAND}}", probe).replace("{{SMOKE_COMMAND}}", probe)
+    runner.write_text("".join(line for line in text.splitlines(True) if "{{" not in line))
+    if project != team:
+        (project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n- Default branch: main\n")
+        guide.write_text(re.sub(r"(?m)^If this file still has.*\n", "", guide.read_text()).replace("@docs/handoff.md", "@docs/handoff.md\n@docs/adopted-repo.md"))
+    versions = []
+    for pattern in ("tests/**", "new-tests/**"):
+        declaration = pattern if team == project else f"/{team}/{pattern}"
+        guide.write_text(re.sub(r"(?m)^- Test paths:.*$", "- Test paths: " + declaration, guide.read_text()))
+        rules = json.loads(settings.read_text())
+        rules["permissions"]["ask"].append(f"Edit({declaration})")
+        settings.write_text(json.dumps(rules))
+        git(project, "add", "-A")
+        git(project, "-c", "commit.gpgsign=false", "commit", "-qm", "Update paths\n\nHotfix: fixture")
+        workflow = git(project, "rev-parse", "HEAD")
+        versions.append(dict(workflow=workflow, code=git(team, "rev-parse", "HEAD"), paths=[pattern]))
+    git(team, "update-ref", "refs/remotes/origin/main", versions[0]["code"])
+    return dict(roots=[str(project), str(team)], versions=versions)
+
+
+def legacy_history_runner():
+    # The pre-readiness POSIX runner calls portable validation again before project work.
+    return """#!/bin/sh
+ANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd) || exit 2
+export ANCHOR_SCRIPTS
+if [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ]; then
+  status=0
+  "$ANCHOR_SCRIPTS/check-starter.sh" --portable || status=$?
+  [ "$status" = 0 ] || exit "$status"
+fi
+test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" || exit 3
+echo project-ran
+"""
+
+
 class CandidateTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -737,6 +798,37 @@ class CandidateTests(unittest.TestCase):
                            'exit "${VALIDATION_STATUS:-0}"\n')
         checker.chmod(0o755)
         return checker
+
+    def test_legacy_runner_revalidates_history(self):
+        import os
+        from unittest.mock import patch
+        import setup_status
+
+        project = self.root.resolve() / "standalone"
+        init(project)
+        record = path_history_fixture(project, project)
+        runner = project / "scripts/run-checks.sh"
+        checker = runner.with_name("check-starter.sh")
+        runner.write_text(legacy_history_runner())
+        history = record["versions"]
+        result = subprocess.run([checker, "--portable"], cwd=project, capture_output=True,
+                                env=dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with patch.object(setup_status, "PROJECT", project), \
+                patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history), ANCHOR_TEST_APPROVAL=""):
+            def run():
+                with tempfile.TemporaryFile(mode="w+") as stream:
+                    passed = setup_status.run_local(["./scripts/run-checks.sh"], None, stream)
+                    stream.seek(0)
+                    output = stream.read()
+                self.assertTrue(passed, output)
+                self.assertIn("project-ran", output)
+                return output
+            source = runner.read_bytes()
+            self.assertEqual(run().count("Portable workflow validation passed"), 2)
+            self.assertEqual(runner.read_bytes(), source)
+            runner.write_text('#!/bin/sh\ntest -z "$ANCHOR_PATH_HISTORY" && echo project-ran\n')
+            self.assertEqual(run().count("Portable workflow validation passed"), 1)
 
     def test_project_checks_use_the_workflow_root_and_code_root(self):
         team = self.root / "team repo"

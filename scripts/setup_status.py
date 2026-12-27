@@ -23,7 +23,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import anchor_local as local
-from pr_candidate import snapshot_roots
+from pr_candidate import HASH, snapshot_roots
 
 PROJECT = Path(__file__).resolve().parents[1]
 LIMIT = 15  # Seconds for a tool to answer.
@@ -533,10 +533,16 @@ def check_container(team, runtime, home=None, *, full=True, pending=None):
             (folder / "client").mkdir()
             tree = folder / "copy/tree"
             command = project_command(copies[0], full)
+            history = status_history(home, team)
+            setup = runtime.get("setup", [])
+            if history:
+                runtime = dict(runtime, path_history=history)
+                setup = [["/bin/sh", "-c", 'unset ANCHOR_PATH_HISTORY; exec "$@"', "setup", *step]
+                         for step in setup]
+            launch = history_command(copies[0], command, history)
             review_worker(home, team).run_container(dict(runtime, client=str(folder / "client")), tree,
-                                                    str(copies[0].relative_to(tree)),
-                                                    [*runtime.get("setup", []), command])
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                                                    str(copies[0].relative_to(tree)), [*setup, launch])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         with log.open("a") as stream:
             print(type(error).__name__, getattr(error, "returncode", error), file=stream)
         level = project_level(log, command) if command else "Snapshot preparation"
@@ -555,37 +561,92 @@ def engine(command, context):
     return dict(socket=found[7:]) if found.startswith("unix:///") else None
 
 
-def local_history(home):
-    """Only the portable checker needs the relative history. Never forward the host record."""
-    team = team_repo()
-    if os.environ.get("ANCHOR_PENDING_STATUS"):
+def status_history(home, team):
+    """Project only the relative versions needed by portable validation."""
+    if os.environ.get("ANCHOR_PENDING_STATUS") or not (PROJECT / "scripts/check-starter.sh").is_file():
         return None
-    if team != PROJECT:
-        raw, approval = established_approval(home)
-        if raw is not None or approval:
+    raw, approval = established_approval(home)
+    if raw is not None or approval:
+        if team != PROJECT:
             if not home or not approval:
                 raise ValueError("missing companion approval")
             active = local.installation(home, PROJECT, team)
             revision = local.distribution_git(PROJECT, "rev-parse", "HEAD").decode().strip()
-            return json.dumps(validated_history(active, team, revision, approval))
-    return os.environ.get("ANCHOR_PATH_HISTORY")
+            return validated_history(active, team, revision, approval)
+        data = json.loads(approval) if isinstance(approval, str) else approval
+        if data["roots"] != [str(PROJECT), str(team)]:
+            raise ValueError("wrong approval roots")
+        versions = data["versions"]
+    else:
+        history = os.environ.get("ANCHOR_PATH_HISTORY")
+        if not history:
+            return None
+        versions = (json.loads(history) if history.startswith("[") else
+                    [dict(workflow=rev, code=rev, paths=paths.split(","))
+                     for rev, paths in (row.split(" ", 1) for row in history.splitlines())])
+    if not isinstance(versions, list) or not versions:
+        raise ValueError("missing approved versions")
+    result = []
+    for row in versions:
+        paths = row["paths"]
+        if (not isinstance(paths, list) or not paths or len(paths) != len(set(paths))
+                or any(not p.isprintable() or "\\" in p or "," in p or
+                       any(part in ("", ".", "..") for part in p.split("/")) for p in paths)
+                or not all(re.fullmatch(HASH, row[k]) for k in ("workflow", "code"))):
+            raise ValueError("invalid approved versions")
+        result.append(dict(workflow=row["workflow"], code=row["code"], paths=paths))
+    return result
+
+
+# Older stock runners invoke the portable checker themselves but never unset
+# its environment. Scope the assignment to that call in a private execution
+# copy. Keep the original $0, arguments, directory and exit status.
+LEGACY_CHECK = r"""
+./scripts/check-starter.sh --portable || exit $?
+unset anchor_versions
+anchor_versions=$ANCHOR_PATH_HISTORY
+unset ANCHOR_PATH_HISTORY
+[ -x "$0" ] || exit 1
+grep -q -- 'check-starter[.]sh.*--portable' "$0"
+case $? in
+    1) exec "$0" "$@" ;;
+    0) ;;
+    *) exit 1 ;;
+esac
+# Only the known POSIX shell form is safe to adapt.
+[ "$(head -n 1 "$0")" = '#!/bin/sh' ] || exit 1
+echo "Using legacy portable validation with scoped path history." >&2
+file=$(mktemp) || exit 1
+trap 'rm -f "$file"' EXIT
+awk '
+    /check-starter[.]sh.*--portable/ && !/^[[:space:]]*#/ {
+        if ($1 != "\"$ANCHOR_SCRIPTS/check-starter.sh\"" && $1 != "./scripts/check-starter.sh" &&
+            $1 != "scripts/check-starter.sh") exit 1
+        if ($2 != "--portable" || (NF > 2 && $3 != "||")) exit 1
+        print "ANCHOR_PATH_HISTORY=\"$anchor_versions\" " $0
+        next
+    }
+    { print }
+' "$0" > "$file" || exit 1
+( . "$file" )
+"""
+
+
+def history_command(root, command, history):
+    if history and b"# anchor-private-history-v1" not in (root / command[0]).read_bytes().splitlines():
+        return ["/bin/sh", "-c", LEGACY_CHECK, *command]
+    return command
 
 
 def run_local(command, home, stream):
     env = {key: value for key, value in os.environ.items()
            if key != "HOST_INPUTS" and (not key.startswith("ANCHOR_") or key == "ANCHOR_CHECK_JOBS")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    history = local_history(home)
-    checker = PROJECT / "scripts/check-starter.sh"
-    options = dict(cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
-    if history and checker.is_file():
-        validation = dict(env, ANCHOR_PATH_HISTORY=history)
-        if b"# anchor-private-history-v1" in (PROJECT / command[0]).read_bytes().splitlines():
-            env = validation
-        else:
-            # An older runner cannot clear history before its project commands.
-            subprocess.run([checker, "--portable"], env=validation, check=True, **options)
-    return subprocess.run(command, env=env, **options).returncode == 0
+    history = status_history(home, team_repo())
+    if history:
+        env["ANCHOR_PATH_HISTORY"] = json.dumps(history)
+    return subprocess.run(history_command(PROJECT, command, history), cwd=PROJECT, env=env,
+                          stdin=subprocess.DEVNULL, stdout=stream, stderr=stream).returncode == 0
 
 
 def check_computer(*, full=True, home=None):

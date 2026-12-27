@@ -197,13 +197,16 @@ def protected_paths(guide, settings, team):
     """Read one declaration and require the corresponding literal Edit rules."""
     line, = re.findall(r"(?m)^- Test paths:(.*)$", guide.decode())
     rules = json.loads(settings)["permissions"]
+    prefix = f"/{team}/"
     paths = []
     for item in line.replace("`", "").split(","):
         path = item.strip()
+        if not path.startswith(prefix):
+            raise ValueError("expected a full test path under the registered team directory")
         if not any(isinstance(rules.get(kind), list) and f"Edit({path})" in rules[kind]
                    for kind in ("ask", "deny")):
             raise ValueError("missing edit protection")
-        relative = path.removeprefix(f"/{team}/")
+        relative = path[len(prefix):]
         if (not relative.isprintable() or "\\" in relative or relative in paths
                 or any(part in ("", ".", "..") for part in relative.split("/"))):
             raise ValueError("invalid companion test path")

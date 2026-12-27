@@ -1508,6 +1508,128 @@ assert json.loads(os.environ["ANCHOR_PATH_HISTORY"]) == %r
                     record.write_text(self.adopted)
         self.assertEqual(failures, [])
 
+    def test_committed_record_stops_standalone_dispatch(self):
+        # The commit decides who the project is. A lost working record, or a registration that
+        # no longer verifies, cannot turn a companion into a standalone project.
+        computer = PARTS[0]
+        record = self.project / "docs/adopted-repo.md"
+        guide = self.project / "CLAUDE.md"
+        starts = self.state / "starts"
+        (self.project / "scripts/run-checks.sh").write_text(f'#!/bin/sh\necho started >> "{starts}"\n')
+        commit(self.project)
+        older = guide.read_text()
+        homes = self.root / "user/.local/share/anchor/projects"
+        engine = self.state / "engine-default"
+        commands = ([], ["--full"], ["--upgrade"], ["--full", "--upgrade"])
+        given = ["--image", IMAGE]
+
+        def run(*argv, selector=""):
+            """Return the red parts, the computer row, the last line and the starts of both project rows."""
+            starts.unlink(missing_ok=True)
+            worker.reset_mock()
+            with patch.dict(os.environ, ANCHOR_PENDING_STATUS=selector):
+                red, parts, last = self.table(*argv)
+            started = len(starts.read_text().splitlines()) if starts.exists() else 0
+            return red, parts[computer][1], last, started, worker.return_value.run_container.call_count
+
+        def lose(registration, home, team):
+            """Make the registration stop verifying. Return the step that restores it."""
+            if registration == "team moved":
+                team.rename(self.root / "moved-team")
+                return lambda: (self.root / "moved-team").rename(team)
+            if registration == "home removed":
+                home.rename(self.root / "removed-home")
+                return lambda: (self.root / "removed-home").rename(home)
+            return lambda: None
+
+        failures = []
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_proof", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "ok")):
+            for mode in ("local", "authenticated"):
+                shutil.rmtree(homes, ignore_errors=True)
+                home, team = self.layout(True, mode=mode)
+                chosen = ["--home", str(home)] if mode == "authenticated" else []
+                for current in (False, True):
+                    if current:
+                        guide.write_text(older + f"- Test paths: /{team}/tests/**\n")
+                        commit(self.project)
+                    record.unlink()
+                    for registration in ("valid", "team moved", "home removed"):
+                        restore = lose(registration, home, team)
+                        options = [] if registration == "home removed" else chosen
+                        for image in ([],) if registration == "valid" else ([], given):
+                            for online in (True, False):
+                                engine.touch() if online else engine.unlink(missing_ok=True)
+                                for selector in ("", "adopt", "relocate"):
+                                    for args in commands:
+                                        red, repair, last, here, copy = run(*options, *image, *args, selector=selector)
+                                        case = mode, current, registration, bool(image), online, selector, args
+                                        if "--upgrade" in args:
+                                            self.assertEqual(last, "Next: unchanged", case)
+                                        if here or copy or computer not in red:
+                                            failures.append((*case, here, copy))
+                                            continue
+                                        self.assertIn("registered files", repair, case)
+                                        self.assertNotIn(str(self.root), repair, case)
+                        engine.touch()
+                        # The early check starts no project command in any of these states.
+                        self.early(*options)
+                        self.assertFalse(starts.exists(), (mode, current, registration))
+                        restore()
+                    record.write_text(self.adopted)
+                guide.write_text(older)
+                commit(self.project)
+                # With the record and the registration back, the same fixture runs and changes no input.
+                before = self.state_of(self.project, team)
+                red, _, _, here, copy = run(*chosen)
+                self.assertEqual((red, here, copy), (set(), 1, int(mode == "local")), mode)
+                self.assertEqual(self.state_of(self.project, team), before)
+            self.assertEqual(failures, [])
+
+            # Kept limit: an older companion with an intact record and no registration runs its checks.
+            shutil.rmtree(homes)
+            for args in commands:
+                self.assertEqual(run(*given, *args)[3], 1, args)
+            for selector in ("adopt", "relocate"):
+                self.assertEqual(run(*given, selector=selector)[3:], (0, 0), selector)
+
+            # Kept limit: after a committed removal the commit says standalone.
+            record.unlink()
+            commit(self.project)
+            for args in commands:
+                self.assertEqual(run(*given, *args)[3], 1, args)
+            # A registration that names the folder and no longer verifies does not change that.
+            record.write_text(self.adopted)
+            commit(self.project)
+            home, team = self.layout(True)
+            record.unlink()
+            commit(self.project)
+            restore = lose("team moved", home, team)
+            self.assertEqual(run(*given)[3], 1)
+            restore()
+            # A registration that verifies does, and so does a full test path in the guide.
+            self.assertEqual(run()[3:], (0, 0))
+            shutil.rmtree(homes)
+            guide.write_text(older + f"- Test paths: /{team}/tests/**\n")
+            commit(self.project)
+            self.assertEqual(run(*given)[3:], (0, 0))
+            guide.write_text(older)
+            commit(self.project)
+
+            # A standalone project runs with and without a registration.
+            self.assertEqual(run(*given)[3], 1)
+            self.layout(False)
+            red, _, _, here, copy = run()
+            self.assertEqual((red, here, copy), (set(), 1, 1))
+            # Kept limit: a registration that verifies decides, also when the commit still holds the record.
+            record.write_text(self.adopted)
+            commit(self.project)
+            record.unlink()
+            red, _, _, here, copy = run()
+            self.assertEqual((red, here, copy), (set(), 1, 1))
+
     def test_pending_status_without_selector(self):
         with patch.object(setup_status, "review_worker") as worker, \
                 patch.object(setup_status, "status_base") as base, patch.dict(os.environ):

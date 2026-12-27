@@ -1368,6 +1368,89 @@ assert json.loads(os.environ["ANCHOR_PATH_HISTORY"]) == %r
         dispatch(approved, False, change_copy=True)
         dispatch(approved, True)
 
+    def test_status_branch_matches_host_approval(self):
+        shutil.copy2(ROOT / "scripts/anchor_git.py", self.source / "scripts/anchor_git.py")
+        self.pin = commit(self.source)
+        home, team = self.layout(True)
+        for root in (self.project, team):
+            git(root, "config", "--unset-all", f"url.{self.remote}.insteadOf")
+        main = git(team, "rev-parse", "HEAD")
+        git(team, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        (team / "release").write_text("next")
+        release = commit(team)
+        git(team, "push", "-q", self.remote, "HEAD:refs/heads/release")
+        (team / "feature").write_text("candidate")
+        commit(team)
+        (team / ".git/FETCH_HEAD").write_text("preserve\n")
+        real = shutil.which("git")
+        shim = self.tools / "git"
+        shim.write_text(f"""#!/bin/sh
+case " $* " in
+  *" fetch "*|*" ls-remote "*) exec "{real}" -c "url.{self.remote}.insteadOf=https://github.com/acme/app.git" "$@" ;;
+  *) exec "{real}" "$@" ;;
+esac
+""")
+        shim.chmod(0o755)
+        adopted = self.project / "docs/adopted-repo.md"
+        changed = self.adopted.replace("main", "release")
+        path = f"/{team}/tests/**"
+        (self.project / "CLAUDE.md").write_text(f"- Test paths: {path}\n")
+        (self.project / ".claude").mkdir()
+        (self.project / ".claude/settings.json").write_text(json.dumps(
+            dict(permissions=dict(ask=[f"Edit({path})"]))))
+        approved = commit(self.project)
+        private = home / "host-inputs/approved.json"
+        private.parent.mkdir(mode=0o700)
+        clean = setup_status.clean_copy
+
+        def check(revision, expected=None, change_copy=False):
+            decision = dict(roots=[str(self.project), str(team)],
+                            versions=[dict(workflow=revision, code=main, paths=["tests/**"])])
+
+            def copy(repo, target):
+                clean(repo, target)
+                if change_copy and repo == self.project:
+                    (target / "docs/adopted-repo.md").write_text(changed)
+
+            for file in (True, False):
+                if file:
+                    private.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=decision)))
+                else:
+                    private.unlink()
+                before = self.state_of(self.project, team)
+                log = self.state / "docker.log"
+                log.write_text("")
+                with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(decision)), \
+                        patch.object(setup_status, "clean_copy", side_effect=copy), \
+                        patch.object(setup_status, "status_base", wraps=setup_status.status_base) as fetch:
+                    status, detail = setup_status.check_container(team, self.runtime(), home)
+                self.assertEqual(self.state_of(self.project, team), before)
+                self.assertEqual((team / ".git/FETCH_HEAD").read_text(), "preserve\n")
+                if expected is None:
+                    fetch.assert_not_called()
+                    self.assertEqual(status, "red")
+                    self.assertEqual(log.read_text(), "")
+                else:
+                    self.assertEqual(status, "green", detail)
+                    target = self.state / "copy/tree/team"
+                    self.assertEqual(git(target, "rev-parse", "refs/anchor/base"), expected)
+                    self.assertEqual(git(target, "cat-file", "-t", expected), "commit")
+
+        adopted.write_text(changed)
+        next_revision = commit(self.project)
+        check(approved)
+        check(next_revision, release)
+        adopted.write_text(self.adopted)
+        commit(self.project)
+        check(approved, main)
+        check(approved, change_copy=True)
+        for invalid in (changed, self.adopted.split("- Default branch:")[0],
+                        self.adopted + "- Default branch: release\n"):
+            adopted.write_text(invalid)
+            check(approved)
+        adopted.write_text(self.adopted)
+        check(approved, main)
+
     def pending_layout(self, operation):
         import hashlib
 

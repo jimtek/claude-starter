@@ -261,7 +261,8 @@ def pending_companion(team, home, operation, full):
     has_record = local.distribution_git(PROJECT, "ls-tree", "HEAD", "--", "docs/adopted-repo.md")
     if bool(has_record) != (operation == "relocate"):
         raise ValueError("operation does not match the starting revision")
-    return active, approved["paths"], approved["branch"], raw, operation
+    history = status_history(home, team)
+    return active, approved["paths"], approved["branch"], (raw, history), operation
 
 
 def status_base(args, branch, team_copy):
@@ -433,9 +434,10 @@ def bind_companion(team, home, copies, runtime, inputs):
         if active != local.installation(home, PROJECT, team):
             raise ValueError("changed registration")
         if operation:
-            if raw != host_record(home, "pending-status.json"):
+            decision, history = raw
+            if decision != host_record(home, "pending-status.json") or history != status_history(home, team):
                 raise ValueError("changed pending approval")
-            approved = json.loads(raw)
+            approved = json.loads(decision)
             if any(pending_inputs(root, team, operation) != approved for root in (PROJECT, copies[0])):
                 raise ValueError("pending inputs changed during copy")
         elif raw != established_approval(home) or any(
@@ -572,7 +574,7 @@ def check_container(team, runtime, home=None, *, full=True, pending=None):
                 return "red", InputRefusal(repair, repair)
             (folder / "client").mkdir()
             tree = folder / "copy/tree"
-            history = status_history(home, team)
+            history = inputs[3][1] if inputs and inputs[-1] else status_history(home, team)
             setup = runtime.get("setup", [])
             if history:
                 runtime = dict(runtime, path_history=history)
@@ -610,11 +612,44 @@ def engine(command, context):
     return dict(socket=found[7:]) if found.startswith("unix:///") else None
 
 
+def relocation_history(home, team, approval):
+    """Match prior boundaries to committed declarations before using the moved working copy."""
+    if not home or team == PROJECT:
+        raise ValueError("missing relocation registration")
+    local.installation(home, PROJECT, team)
+    data = json.loads(approval) if isinstance(approval, str) else approval
+    if not data or data["roots"] != [str(PROJECT), str(team)]:
+        raise ValueError("missing or stale relocation history")
+    versions = relative_versions(data["versions"])
+    previous = None
+    for row in versions:
+        rev = row["workflow"]
+        if previous:
+            if previous["workflow"] == rev:
+                raise ValueError("duplicate approval")
+            for root, key in ((PROJECT, "workflow"), (team, "code")):
+                local.distribution_git(root, "merge-base", "--is-ancestor", previous[key], row[key])
+        # Read the old names from Git only. The former checkout need not exist.
+        record = committed_document(rev, "docs/adopted-repo.md").decode()
+        old = declared_team(record)
+        if old == PROJECT or committed_paths(rev, old) != row["paths"]:
+            raise ValueError("relocation history does not match committed protections")
+        previous = row
+    for root, key in ((PROJECT, "workflow"), (team, "code")):
+        local.distribution_git(root, "merge-base", "--is-ancestor", previous[key], "HEAD")
+    current = committed_document("HEAD", "docs/adopted-repo.md").decode()
+    if committed_paths("HEAD", declared_team(current)) != previous["paths"]:
+        raise ValueError("incomplete relocation history")
+    return versions
+
+
 def status_history(home, team):
     """Project only the relative versions needed by portable validation."""
-    if os.environ.get("ANCHOR_PENDING_STATUS") or not (PROJECT / "scripts/check-starter.sh").is_file():
+    if os.environ.get("ANCHOR_PENDING_STATUS") == "adopt" or not (PROJECT / "scripts/check-starter.sh").is_file():
         return None
     raw, approval = established_approval(home)
+    if os.environ.get("ANCHOR_PENDING_STATUS") == "relocate":
+        return relocation_history(home, team, approval)
     if raw is not None or approval:
         if team != PROJECT:
             if not home or not approval:
@@ -633,6 +668,10 @@ def status_history(home, team):
         versions = (json.loads(history) if history.startswith("[") else
                     [dict(workflow=rev, code=rev, paths=paths.split(","))
                      for rev, paths in (row.split(" ", 1) for row in history.splitlines())])
+    return relative_versions(versions)
+
+
+def relative_versions(versions):
     if not isinstance(versions, list) or not versions:
         raise ValueError("missing approved versions")
     result = []
@@ -662,27 +701,38 @@ unset anchor_versions
 anchor_versions=$ANCHOR_PATH_HISTORY
 unset ANCHOR_PATH_HISTORY
 [ -x "$0" ] || exit 1
-grep -q -- 'check-starter[.]sh.*--portable' "$0"
-case $? in
-    1) exec "$0" "$@" ;;
-    0) ;;
-    *) exit 1 ;;
-esac
-# Only the known POSIX shell form is safe to adapt.
-[ "$(head -n 1 "$0")" = '#!/bin/sh' ] || exit 1
-echo "Using legacy portable validation with scoped path history." >&2
+# Inspect logical lines, but preserve physical lines, arguments and interpreter.
 file=$(mktemp) || exit 1
 trap 'rm -f "$file"' EXIT
 awk '
+    NR == 1 { shell = $0 == "#!/bin/sh" }
+    {
+        original = line = $0
+        while (sub(/\\$/, "", line)) {
+            if (getline <= 0) { failed = 1; exit 1 }
+            original = original "\n" $0
+            line = line $0
+        }
+        $0 = line
+    }
     /check-starter[.]sh.*--portable/ && !/^[[:space:]]*#/ {
-        if ($1 != "\"$ANCHOR_SCRIPTS/check-starter.sh\"" && $1 != "./scripts/check-starter.sh" &&
-            $1 != "scripts/check-starter.sh") exit 1
+        found = 1
+        if (!shell || ($1 != "\"$ANCHOR_SCRIPTS/check-starter.sh\"" &&
+            $1 != "./scripts/check-starter.sh" && $1 != "scripts/check-starter.sh")) exit 1
         if ($2 != "--portable" || (NF > 2 && $3 != "||")) exit 1
-        print "ANCHOR_PATH_HISTORY=\"$anchor_versions\" " $0
+        print "ANCHOR_PATH_HISTORY=\"$anchor_versions\" " original
         next
     }
-    { print }
-' "$0" > "$file" || exit 1
+    { print original }
+    END { if (!found && !failed) exit 3 }
+' "$0" > "$file"
+case $? in
+    0) echo "Using legacy portable validation with scoped path history." >&2 ;;
+    3) rm -f "$file" && exec "$0" "$@" || exit 1 ;;
+    *) echo "Unsupported portable check. Use the standard runner form and retry." >&2
+       printf '\n%s validation\n' "$anchor_report"
+       exit 1 ;;
+esac
 ( . "$file" )
 """
 
@@ -913,7 +963,7 @@ def main(argv=None):
                 refused = True
         if refused:
             report(computer, blocked)
-        elif inputs and inputs[-1]:
+        elif inputs and inputs[-1] and not inputs[3][1]:
             run(computer, check_computer, full=opts.full)
         else:
             run(computer, check_computer, full=opts.full, home=home)

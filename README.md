@@ -20,8 +20,12 @@ Push this repo to GitHub, then tick **Settings → General → Template reposito
 
    The final review runs your checks in Docker. Setup first names what is missing,
    such as Docker, the GitHub login or the worker image, and how to repair it. It
-   ends with a table of what works. Print that table again at any time with
-   `python3 scripts/setup_status.py`.
+   ends with full checks on this computer and in the review container.
+   Repeat them with `python3 scripts/setup_status.py --full`.
+
+   For a quick [readiness check](docs/workflow.md#setup-status), run
+   `python3 scripts/setup_status.py`. Read the level on each project row.
+   Without a smoke command, the table runs full checks.
 
 4. After merging the setup PR, describe your feature with `/anchor brief`.
    For [Golden Paths](docs/interviews.md#accelerated-path), select the
@@ -204,7 +208,21 @@ first. Then run both:
     scripts/check-starter.sh
     scripts/test-check-starter.sh
 
-The checker needs `jq` or `python3`; its tests need `python3`.
+The checker needs `jq` or `python3`. Its tests need `python3`.
+The test script runs all cases in order by default. Choose one command
+below to inspect the cases, focus on a change or share the work.
+
+| Goal | Command |
+|---|---|
+| List cases in order without running them | `scripts/test-check-starter.sh --list` |
+| Match literal text in a section or case name | `scripts/test-check-starter.sh --match "the unchanged starter"` |
+| Repeat the second GitHub group on the same revision | `scripts/test-check-starter.sh --shard 2/6` |
+| Run all cases with four local workers | `scripts/test-check-starter.sh --jobs 4` |
+
+GitHub splits the list into six groups by position. Group 2 runs cases
+2, 8, 14 and so on. Two cases with the same name keep separate positions.
+If a group fails, read its first failure, fix the cause and repeat that
+group. A passing group covers only its own cases.
 
 On each pull request, `.github/workflows/starter-checks.yml` runs both, and
 lints the shell scripts and workflows. It runs only in `jimtek/claude-starter`: if you

@@ -1578,7 +1578,10 @@ def _verify_progress(store, record, candidate, notices):
         for name, run in completed.items():
             required[name] = dict(required.get(name, {}), verification=dict(run, workflow=holder))
         subprocess.run(protected_git(code, "update-ref", "refs/anchor/base", base), check=True)
-        validator = Path(__file__).with_name("check-starter.sh").read_text()
+        source = Path(__file__).with_name("check-starter.sh")
+        if source.is_symlink() or not source.is_file():
+            raise ValueError("Restore the installed evidence checker")
+        validator = source.read_text()
         verifier.require_checker_protocol(validator)
         env = dict(PATH=os.environ["PATH"], HOME=directory, GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
@@ -1587,9 +1590,15 @@ def _verify_progress(store, record, candidate, notices):
         anchor = workflow_base(store.project, store.team, candidate["project_commit"])
         if anchor:
             env["ANCHOR_WORKFLOW_REVISION"] = anchor
-        result = subprocess.run(["/bin/sh", "-c", validator, "checker", "--protected-evidence",
-                                 base, os.path.relpath(code, workflow)], cwd=workflow,
-                                capture_output=True, text=True, env=env)
+        # Keep the program outside the proposal and out of the argument vector.
+        with tempfile.NamedTemporaryFile(dir=directory) as checker:
+            checker.write(validator.encode())
+            checker.seek(0)
+            if checker.read() != source.read_bytes() or not os.path.samefile(checker.name, checker.fileno()):
+                raise ValueError("Installed evidence checker changed during integration")
+            result = subprocess.run(["/bin/sh", checker.name, "--protected-evidence",
+                                     base, os.path.relpath(code, workflow)], cwd=workflow,
+                                    capture_output=True, text=True, env=env)
         if (result.returncode or "Workflow evidence verified" not in result.stdout.splitlines()
                 or result.stdout.splitlines().count(f"anchor-evidence-v{INDEPENDENT_EVIDENCE_PROTOCOL}") != 1):
             raise ValueError("Combined evidence refused: " + result.stdout + result.stderr)

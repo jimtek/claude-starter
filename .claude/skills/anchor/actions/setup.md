@@ -157,11 +157,14 @@ Read `docs/interviews.md` and follow it. The parts are:
    with `prove --run`, or stop with a red part. Then run the `setup`
    installation with the approved image and Docker context. If it refuses, show
    me why. An active controller stays as it is. Report mode, pin and retry command.
-10. Run `scripts/check-starter.sh` and `python3 scripts/setup_status.py`, with
-    `--home` if the installation is not in the usual place. If the controller is not
-    installed, add the approved values with `--image` and `--context`. Show me what
+10. Run `scripts/check-starter.sh` and `python3 scripts/setup_status.py --full`.
+    Check the project commands here and in the review container where applicable.
+    A working smoke check alone can miss a tool that the worker needs.
+    Add `--home` if the installation is not in the usual place.
+    If the controller is not installed, add the approved values with
+    `--image` and `--context`. Show me what
     changed, the output of the checker and the whole table, and stop. If a part is
-    red, say "Setup incomplete" and name each repair.
+    red, say "Setup incomplete" and name each repair. Retry the full table after repair.
 11. After I approve, set `Status: approved` in SPEC.md and set "Next:" in
     CLAUDE.md to the value that the table printed: `/anchor brief`, or
     `/anchor setup` if a part is red. Add no feature name. The project checks on

@@ -3,12 +3,37 @@
 # /anchor setup fills in the commands and deletes the line of any check that
 # doesn't apply. Run it as is: a pipe can hide its exit code. The last line is the
 # result.
+# The private host reads its inputs before invoking the runner.
+unset HOST_INPUTS
 ANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd) || exit 2
 export ANCHOR_SCRIPTS
 
+# anchor-report-v1
+status_report=${ANCHOR_STATUS_REPORT-}
+unset ANCHOR_STATUS_REPORT
+report_level() {
+  if [ -n "$status_report" ]; then
+    printf '\n%s %s\n' "$status_report" "$1"
+  fi
+  echo "== project level: $1"
+}
+
+# anchor-readiness-v1
+level=full
+ran_smoke=no
 failures=0
 project_checks=0
 check() {
+  if [ "$1" = smoke ] && [ "$#" -eq 2 ]; then
+    case $2 in *[![:space:]]*) ;; *) return 0 ;; esac
+  fi
+  if [ "$level" = readiness ]; then
+    [ "$1" = smoke ] || return 0
+    if [ "$ran_smoke" = no ]; then
+      report_level readiness
+      ran_smoke=yes
+    fi
+  fi
   case "$#:${2-}" in
     2:*[![:space:]]*) ;;
     *) echo "$1 needs one quoted command" >&2; exit 2 ;;
@@ -45,9 +70,11 @@ check() {
   [ "$code" -eq 0 ] || failures=$((failures + 1))
 }
 
-if [ "$#" -gt 0 ]; then
+if [ "$#" -eq 1 ] && [ "$1" = --readiness ]; then
+  level=readiness
+elif [ "$#" -gt 0 ]; then
   if [ "$#" -ne 1 ] || [ "$1" != --controller ]; then
-    echo "Usage: scripts/run-checks.sh [--controller]" >&2
+    echo "Usage: scripts/run-checks.sh [--controller | --readiness]" >&2
     exit 2
   fi
   cd "$ANCHOR_SCRIPTS/.." || exit 2
@@ -70,14 +97,31 @@ if [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ] || [ -f "$ANCHOR_SCRIPTS/anchor_loc
   esac
 fi
 
+# anchor-private-history-v1
+# The portable checker consumes this history. Project commands do not need it.
+unset ANCHOR_PATH_HISTORY ANCHOR_TEST_APPROVAL
+
 cd "$(dirname "$0")/.." || exit 2
 # Call tools by name, so the checks also work on GitHub and in the review container.
 # If the project has its own tool folder, put it first, such as:
 # PATH=$PWD/.venv/bin:$PATH; export PATH
+# Keep the command list in one place for both levels.
+project_commands() {
+:
 check test '{{TEST_COMMAND}}'
 check lint '{{LINT_COMMAND}}'
 check build '{{BUILD_COMMAND}}'
 check smoke '{{SMOKE_COMMAND}}'
+}
+
+if [ "$level" = readiness ]; then
+  project_commands
+fi
+if [ "$ran_smoke" = no ]; then
+  level=full
+  report_level full
+  project_commands
+fi
 
 if [ "$project_checks" -eq 0 ]; then
   echo "Verification incomplete. No project commands are configured." >&2
@@ -88,4 +132,8 @@ if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"
   exit 1
 fi
-echo "All checks passed"
+if [ "$level" = readiness ]; then
+  echo "Readiness checks passed"
+else
+  echo "All checks passed"
+fi

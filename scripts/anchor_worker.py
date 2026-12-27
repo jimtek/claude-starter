@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -IS
 """Trusted controller for disposable checks. Never mount a host path."""
 import json
+import io
 import hashlib
 import os
 from pathlib import Path
@@ -26,7 +27,18 @@ def docker(runtime, *argv, stdin=None, capture=False):
     return (proc.stdout or b"").strip()
 
 
+def cpu_option(runtime):
+    if "cpus" not in runtime:
+        return "--cpus=2"
+    cpus = runtime["cpus"]
+    if type(cpus) is not int or cpus < 1:
+        raise ValueError("set cpus to a positive integer in the private runtime profile")
+    return f"--cpus={cpus}"
+
+
 def select_runtime(runtimes):
+    for runtime in runtimes:
+        cpu_option(runtime)
     for runtime in runtimes:
         try:
             image = runtime["image"]
@@ -53,12 +65,23 @@ def archive_permissions(info):
     return info
 
 
-def run_container(runtime, tree, directory, checks, *, capture=False):
+# The checker is outside /work/tree and this volume is read-only at execution.
+CHECK_EVIDENCE = """
+import hashlib, os, sys
+path = "/work/checker"
+with open(path, "rb") as f:
+    if hashlib.sha256(f.read()).hexdigest() != sys.argv[1]:
+        sys.exit("Invalid evidence checker")
+os.execv("/bin/sh", ["/bin/sh", path, *sys.argv[2:]])
+"""
+
+
+def run_container(runtime, tree, directory, checks, *, capture=False, checker_digest=None):
     name = "anchor-" + secrets.token_hex(16)
     image = runtime["image"]
     common = ["--name", name, "--network=none", "--read-only", "--cap-drop=ALL",
               "--security-opt=no-new-privileges", "--pull=never", "--pids-limit=256",
-              "--memory=2g", "--cpus=2", "--log-driver=none"]
+              "--memory=2g", cpu_option(runtime), "--log-driver=none"]
     scratch = name + "-scratch"
     volumes = []
 
@@ -74,6 +97,20 @@ def run_container(runtime, tree, directory, checks, *, capture=False):
             docker(runtime, "volume", "create", volume)
         with tempfile.TemporaryFile() as stream:
             with tarfile.open(fileobj=stream, mode="w") as tar:
+                if checker_digest is not None:
+                    command, = checks
+                    if not capture or command[0] != "/bin/sh" or command[2] != "--protected-evidence":
+                        raise ValueError("invalid checker invocation")
+                    path = Path(command[1])
+                    if path.is_symlink() or not path.is_file() or tree.resolve() in path.resolve().parents:
+                        raise ValueError("invalid checker location")
+                    content = path.read_bytes()
+                    if hashlib.sha256(content).hexdigest() != checker_digest:
+                        raise ValueError("checker changed before delivery")
+                    info = tarfile.TarInfo("checker")
+                    info.mode, info.size = 0o444, len(content)
+                    tar.addfile(info, io.BytesIO(content))
+                    checks = [["python3", "-ISB", "-c", CHECK_EVIDENCE, checker_digest, *command[2:]]]
                 tar.add(tree, arcname="tree", filter=archive_permissions)
             stream.seek(0)
             run("-i", "--user=0:0", "-v", name + ":/work", "-v", scratch + ":/tmp",
@@ -146,13 +183,15 @@ def suite(q, session, runtime):
         runtime = dict(runtime, test_paths=binding.get("test_paths"), approved_upgrade=binding.get("upgrade"),
                        workflow_base=binding.get("workflow_base"),
                        path_history=binding.get("path_history"), required_checks=binding.get("required_checks"))
-        command = ["/bin/sh", "-c", validator, "checker", "--protected-evidence",
-                   binding["base"], os.path.relpath(copies[1], copies[0])]
         try:
-            output = run_container(runtime, tree, str(copies[0].relative_to(tree)), [command], capture=True)
+            with tempfile.NamedTemporaryFile(dir=session) as checker:
+                checker.write(validator.encode())
+                checker.flush()
+                command = ["/bin/sh", checker.name, "--protected-evidence", binding["base"],
+                           os.path.relpath(copies[1], copies[0])]
+                output = run_container(runtime, tree, str(copies[0].relative_to(tree)), [command],
+                                       capture=True, checker_digest=binding["digest"])
         except subprocess.CalledProcessError as error:
-            # The command includes the full checker. Return its private
-            # diagnostic as data instead of formatting the argument vector.
             detail = (error.output or b"")[:8192].decode(errors="replace")
             raise ValueError("independent workflow evidence failed: " + json.dumps(detail)) from None
         notices = output.decode().splitlines()

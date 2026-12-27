@@ -27,6 +27,67 @@ def commit(repo):
     return git(repo, "rev-parse", "HEAD")
 
 
+def path_history_fixture(project, team):
+    """Install a real portable checker and record two test boundaries in a disposable pair."""
+    import re
+    import shutil
+
+    root = SCRIPT.parents[1]
+    for name in ("README.md", "CLAUDE.md", "SPEC.md", "REVIEW.md", ".gitignore", "docs",
+                 "specs/_template", "scripts", "tests/README.md", ".anchor", ".claude/settings.json",
+                 ".claude/skills", ".githooks"):
+        source = root / name
+        if source.is_dir():
+            shutil.copytree(source, project / name, dirs_exist_ok=True, symlinks=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        elif source.exists():
+            (project / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, project / name)
+    for name in ("CLAUDE.md", "SPEC.md", "REVIEW.md"):
+        file = project / name
+        body = re.sub(r"\{\{[A-Z_]+\}\}", "filled in", file.read_text())
+        if name == "SPEC.md":
+            body = re.sub(r"(?m)^Status:.*$", "Status: approved", body)
+        file.write_text(body)
+    guide = project / "CLAUDE.md"
+    settings = project / ".claude/settings.json"
+    runner = project / "scripts/run-checks.sh"
+    probe = 'test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" && echo project-ran'
+    text = runner.read_text().replace("{{TEST_COMMAND}}", probe).replace("{{SMOKE_COMMAND}}", probe)
+    runner.write_text("".join(line for line in text.splitlines(True) if "{{" not in line))
+    if project != team:
+        (project / "docs/adopted-repo.md").write_text("- Code repo: ../team\n- Default branch: main\n")
+        guide.write_text(re.sub(r"(?m)^If this file still has.*\n", "", guide.read_text()).replace("@docs/handoff.md", "@docs/handoff.md\n@docs/adopted-repo.md"))
+    versions = []
+    for pattern in ("tests/**", "new-tests/**"):
+        declaration = pattern if team == project else f"/{team}/{pattern}"
+        guide.write_text(re.sub(r"(?m)^- Test paths:.*$", "- Test paths: " + declaration, guide.read_text()))
+        rules = json.loads(settings.read_text())
+        rules["permissions"]["ask"].append(f"Edit({declaration})")
+        settings.write_text(json.dumps(rules))
+        git(project, "add", "-A")
+        git(project, "-c", "commit.gpgsign=false", "commit", "-qm", "Update paths\n\nHotfix: fixture")
+        workflow = git(project, "rev-parse", "HEAD")
+        versions.append(dict(workflow=workflow, code=git(team, "rev-parse", "HEAD"), paths=[pattern]))
+    git(team, "update-ref", "refs/remotes/origin/main", versions[0]["code"])
+    return dict(roots=[str(project), str(team)], versions=versions)
+
+
+def legacy_history_runner():
+    # The pre-readiness POSIX runner calls portable validation again before project work.
+    return """#!/bin/sh
+ANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd) || exit 2
+export ANCHOR_SCRIPTS
+if [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ]; then
+  status=0
+  "$ANCHOR_SCRIPTS/check-starter.sh" --portable || status=$?
+  [ "$status" = 0 ] || exit "$status"
+fi
+test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" || exit 3
+echo project-ran
+"""
+
+
 class CandidateTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -125,6 +186,28 @@ class CandidateTests(unittest.TestCase):
 
         with patch.object(self, "record", register_pair):
             self.snapshot_workflow(True)
+
+    def test_single_relative_team_declaration(self):
+        import pr_candidate
+
+        project = self.repo.resolve()
+        team = project.parent / "team with spaces"
+        init(team)
+        (team / "app").write_text("ok")
+        commit(team)
+        record = project / "docs/adopted-repo.md"
+        record.parent.mkdir()
+        self.assertEqual(pr_candidate.team_repo(project), project)
+        valid = "- Code repo: `../team with spaces`\n"
+        for bad in ("- Code repo: " + str(team) + "\n", valid * 2, valid + "- Code repo:\n",
+                    "- Code repo: .\n", "- Code repo: specs\n"):
+            record.write_text(bad)
+            commit(project)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                pr_candidate.team_repo(project)
+            record.write_text(valid)
+            commit(project)
+            self.assertEqual(pr_candidate.team_repo(project), team)
 
     def test_companion_snapshot_workflow(self):
         self.snapshot_workflow(True)
@@ -738,6 +821,61 @@ class CandidateTests(unittest.TestCase):
         checker.chmod(0o755)
         return checker
 
+    def test_older_runner_starts_unchanged(self):
+        import os
+        from unittest.mock import patch
+        import setup_status
+
+        project = self.root.resolve() / "standalone"
+        init(project)
+        history = path_history_fixture(project, project)["versions"]
+        runner = project / "scripts/run-checks.sh"
+        current = runner.read_text()
+        notice = "Portable workflow validation passed"
+        work = 'test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" && echo project-ran\n'
+
+        def run():
+            with tempfile.TemporaryFile(mode="w+") as stream:
+                passed = setup_status.run_local(["./scripts/run-checks.sh"], None, stream)
+                stream.seek(0)
+                return passed, stream.read()
+
+        with patch.object(setup_status, "PROJECT", project), \
+                patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history), ANCHOR_TEST_APPROVAL=""):
+            # The table validates with the history. A runner without a validation of its own then runs.
+            runner.write_text("#!/bin/sh\necho runner-started\n" + work)
+            passed, output = run()
+            self.assertTrue(passed, output)
+            self.assertEqual(output.count(notice), 1)
+            self.assertIn("project-ran", output)
+            # An older runner that validates by itself starts unchanged and gets no history. In a standalone
+            # project with changed test paths its own validation refuses, as it does without the table.
+            for call in ('"$ANCHOR_SCRIPTS/check-starter.sh" --portable', "scripts/check-starter.sh \\\n  --portable",
+                         "# see the notes \\\nscripts/check-starter.sh --portable"):
+                source = ('#!/bin/sh\nset -e\necho runner-started\nANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd)\n'
+                          + call + "\n" + work)
+                runner.write_text(source)
+                passed, output = run()
+                self.assertFalse(passed, output)
+                self.assertEqual(output.count(notice), 1, output)
+                self.assertIn("runner-started", output)
+                self.assertIn("test path approval", output)
+                self.assertNotIn("project-ran", output)
+                self.assertEqual(runner.read_text(), source)
+            # A history that the checker refuses stops the row before the runner starts.
+            for refused in (history[:1], [dict(history[0], paths=["**"]), history[1]]):
+                with patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(refused)):
+                    passed, output = run()
+                self.assertFalse(passed, output)
+                self.assertIn("test path approval", output)
+                self.assertNotIn("runner-started", output)
+            # The repair is the current runner, which scopes the history itself.
+            runner.write_text(current)
+            passed, output = run()
+            self.assertTrue(passed, output)
+            self.assertEqual(output.count(notice), 1)
+            self.assertIn("project-ran", output)
+
     def test_project_checks_use_the_workflow_root_and_code_root(self):
         team = self.root / "team repo"
         team.mkdir()
@@ -755,6 +893,50 @@ class CandidateTests(unittest.TestCase):
                 missing = subprocess.run([self.check], cwd=self.root, text=True, capture_output=True)
                 self.assertNotEqual(missing.returncode, 0)
                 self.assertNotIn(str(root.resolve()), missing.stdout.splitlines())
+
+    def test_readiness_runs_only_project_smoke(self):
+        import os
+
+        def invoke(*args, workflow=0):
+            return subprocess.run([self.check, *args], cwd=self.root, capture_output=True, text=True,
+                                  env=dict(os.environ, VALIDATION_STATUS=str(workflow)))
+
+        team = self.root / "team repo"
+        team.mkdir()
+        for target in (self.repo, team):
+            self.project_runner(target == team, test="echo project")
+            plain = self.check.read_text()
+            def smoke(command):
+                self.check.write_text(plain.replace("check lint 'echo lint'",
+                                                    f"check lint 'echo lint'\ncheck smoke '{command}'"))
+
+            smoke("pwd -P")
+            result = invoke("--readiness")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("workflow", result.stdout.splitlines())
+            self.assertIn(str(target.resolve()), result.stdout.splitlines())
+            self.assertNotIn("== test:", result.stdout)
+            self.assertNotIn("== lint:", result.stdout)
+            for command in ("", "   ", None):
+                if command is None:
+                    self.check.write_text(plain)
+                else:
+                    smoke(command)
+                for args in ([], ["--readiness"]):
+                    full = invoke(*args)
+                    self.assertEqual(full.returncode, 0, full.stderr)
+                    self.assertIn("project", full.stdout.splitlines())
+                    self.assertIn("lint", full.stdout.splitlines())
+            smoke("exit 6")
+            failed = invoke("--readiness")
+            self.assertEqual(failed.returncode, 1)
+            self.assertIn("smoke exit code: 6", failed.stdout)
+            self.assertNotIn("== test:", failed.stdout)
+            self.assertIn("project", invoke().stdout.splitlines())
+            self.assertNotIn("== smoke:", invoke("--readiness", workflow=2).stdout)
+            self.check.write_text(plain.replace("check test 'echo project'", "")
+                                  .replace("check lint 'echo lint'", "check smoke ''"))
+            self.assertIn("Verification incomplete", invoke("--readiness").stderr)
 
     def test_workflow_failure_limits_project_execution(self):
         import os

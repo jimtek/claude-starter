@@ -11,6 +11,11 @@ unset ANCHOR_TEAM_TEST_PATHS ANCHOR_PATH_HISTORY ANCHOR_UPGRADE_COMMIT
 
 # Match a literal substring of a section or case name. No arguments runs all cases.
 case_filter=''
+case_driver=no
+case ${1-} in
+  --list | --shard | --jobs) exec python3 -B scripts/checker_jobs.py "$@" ;;
+  --case-stream) case_driver=yes; shift ;;
+esac
 if [ "$#" -ne 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --match ] || [ -z "$2" ]; then
     echo "Usage: $0 [--match 'section or case text']" >&2
@@ -135,6 +140,11 @@ section() {
 }
 
 selected() {
+  if [ "$case_driver" = yes ]; then
+    printf '%s\0%s\0' "$section_name" "$1" >&3 || exit 2
+    IFS= read -r decision <&4 || exit 2
+    case $decision in run) return 0 ;; skip) return 1 ;; *) exit 2 ;; esac
+  fi
   case "$section_name" in *"$case_filter"*) return 0 ;; esac
   case "$1" in *"$case_filter"*) return 0 ;; *) return 1 ;; esac
 }
@@ -3733,6 +3743,10 @@ run_case "the settings of the review worker do not reach the cases" pass \
    grep -Fq "All 1 cases passed" result'
 
 total=$((passed + failed))
+if [ "$case_driver" = yes ]; then
+  printf '\0' >&3 || exit 2
+  [ "$total" -ne 0 ] || exit 3
+fi
 if [ "$total" -eq 0 ]; then
   printf 'No checker cases matched "%s"\n' "$case_filter" >&2
   exit 2

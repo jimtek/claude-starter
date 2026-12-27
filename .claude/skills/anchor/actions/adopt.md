@@ -24,7 +24,10 @@ that is `unchanged`.
 - If the folder moved, update these seven: "Code repo:", the `cd` line in
   `scripts/run-checks.sh`, "Test paths:", the Edit rules, the Read rules,
   `additionalDirectories` in `.claude/settings.json`, and the team's import in
-  CLAUDE.md. Show me each change and ask first. Run both scripts again. Once they
+  CLAUDE.md. Show me each change and ask first. Confirm repository identity
+  and the new registration. For the status call use the host's pending
+  `relocate` approval under “Pending companion status” in docs/workflow.md.
+  Run both scripts again. Once they
   pass, commit the repair in the companion and don't push. Ask me to start a new
   session.
 - Otherwise, repair only what fails.
@@ -147,10 +150,16 @@ authentication requirements. Stop on a missing existing registration.
    with `prove --run`, or stop with a red part. Then run the `adopt`
    installation with the approved image and Docker context. If it refuses, show
    me why. An active controller stays as it is. Report mode, pin and retry command.
-10. Delete `.github/workflows/starter-checks.yml`. Run `scripts/check-starter.sh`
-    and `python3 scripts/setup_status.py`, with `--home` if the installation is not
-    in the usual place. If the controller is not installed, add the approved values
-    with `--image` and `--context`. Show me what changed in the companion, the
+10. Delete `.github/workflows/starter-checks.yml`. For the status call have
+    the registered host supply the pending `adopt` input for the approved
+    files under “Pending companion status” in docs/workflow.md. Do not
+    create a decision from the candidate. Require the host decision in both
+    local and authenticated modes. Run `scripts/check-starter.sh`
+    and `python3 scripts/setup_status.py --full`. Verify the approved team commands
+    here and in the review container where applicable. Retry the full table after
+    repair. Add `--home` if the installation is not in the usual place.
+    If the controller is not installed, add the approved values with
+    `--image` and `--context`. Show me what changed in the companion, the
     output of the checker, the whole table, `git -C <path> status --short`, and the
     Git name and email of each repo. If a part is red, say "Setup incomplete"
     and name each repair. Then stop with this request: "Setup isn't finished. Reply

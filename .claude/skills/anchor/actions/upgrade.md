@@ -135,8 +135,10 @@ runner. Never supply a companion preview for a team change.
    installation with the saved image and Docker socket. If it refuses, show me
    why. An active controller stays as it is. Report mode, pin and retry command.
    Then run `python3 scripts/setup_status.py --upgrade` and show me the whole
-   table. If a part is red, say "Setup incomplete" and name each repair. Leave the
-   "Next:" line as it is.
+   table. This requests readiness. Keep the full checks in step 6. An older
+   runner or an absent or empty smoke command gives full checks in the table
+   too. Report the level that ran. If a part is red, say "Setup incomplete"
+   and name each repair. Leave the "Next:" line as it is.
 9. On retry, compare the committed baseline, branch tip, approved target
    and active installation before repeating any change. Verify the mode
    and runtime. Reconcile a partial activation against the approved preview.

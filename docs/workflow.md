@@ -350,6 +350,18 @@ first for adoption. Keep this order on every invocation.
    `runtimes` with absolute docker and socket paths and those same image
    and check fields per runtime. Run the isolation exercise in
    docs/permissions.md before relying on any new worker.
+   For a local worker, set optional `cpus` alongside `image` or in each
+   runtime entry. Omission gives two CPUs. Use a positive JSON integer,
+   for example `"cpus": 8`. An invalid value stops activation or launch.
+   This quota is independent of the number of Python workers. The memory,
+   process, network and timeout limits stay the same.
+
+   Preview any profile change separately and keep the previous release
+   and profile together. Rehearse on disposable roots first. A changed
+   profile requires fresh verification. Confirm the installed proof and
+   measure the running worker's quota by dividing the quota in `cpu.max`
+   by its period. If either check fails, restore the previous pair and
+   verify it before retrying.
 3. Send that line to the following command on private stdin. Substitute
    `adopt` for a new companion. An explicit authenticated requirement uses
    `--mode authenticated` with an empty JSON object and retains the
@@ -452,14 +464,31 @@ refusal and retry the same action after restoring the prerequisite.
   retrying. No approval covers a merge or a changed proposal.
 
 ### Setup status
-`python3 scripts/setup_status.py` checks each part again and prints a table. It
-changes no project file. Setup and adoption end with it, and so does an upgrade
-with `--upgrade`.
+First setup and adoption run `python3 scripts/setup_status.py --full`.
+This catches a missing tool in the review image even if the smoke check passes.
+Setup on a finished project requests readiness. An upgrade requests readiness
+with `python3 scripts/setup_status.py --upgrade`.
+
+Run `python3 scripts/setup_status.py` to check readiness again. The command
+prints the request first, then results as they arrive and a final table.
+It changes no project file. Read the level on each project row. Readiness
+runs the smoke command. An older runner or a missing or empty smoke command
+selects full checks. If smoke fails, repair the cause and repeat the command.
+A failure does not select a second run at a different level.
+
+The table validates the approved test path history before it starts an older
+runner. The older runner's own validation gets no history. If that validation
+fails after a change of test paths, upgrade the runner.
+
+Run `scripts/run-checks.sh` for full project checks here. Use the full table
+to check both environments. Neither readiness nor a focused test replaces
+required full checks. Only the trusted host can reuse eligible results for
+[targeted local follow-ups](#targeted-local-follow-up-checks).
 
 | Part | Green means |
 |---|---|
-| Project checks on this computer | `scripts/run-checks.sh` passed here |
-| Project checks in the review container | the same command passed on a clean copy, with no network |
+| Project checks on this computer | the reported level passed here |
+| Project checks in the review container | the reported level passed on a clean copy, with no network |
 | Repo | it exists, and the project uses it as `origin` |
 | GitHub login | the login works |
 | Docker | it answers |
@@ -476,12 +505,57 @@ with `--upgrade`.
   a feature. The final review and the PR stop without the controller. A new project
   needs its repo before you can approve its setup, because the checks compare the
   work with the default branch of `origin`.
-- The last line is the value for "Next:" in CLAUDE.md. `unchanged` keeps the line.
+- The last line gives the suggested Next value in CLAUDE.md. If setup is
+  pending, success gives `/anchor brief` and failure gives `/anchor setup`.
+  Work in progress keeps its next step. Add `--upgrade` to either table to
+  keep Next unchanged even on failure.
 - Before the installation, give the approved image with `--image` and an approved
   Docker context with `--context`. After it, the table shows what the controller
-  uses. `--early` checks only the prerequisites.
+  uses. To check only Docker, GitHub login and the worker image, run
+  `python3 scripts/setup_status.py --early`.
 - A controller from before this rule has no proof and continues to work. If the
   table finds none on GitHub either, use `prove --run` from “Local final reviews”.
+
+For an established companion with approved test paths, status reads the
+default branch at the workflow revision in the latest host approval.
+The committed declaration, working files and clean copy must agree.
+After a branch change, confirm the new binding with the host before
+retrying. A declaration in the candidate alone cannot change the base.
+
+For a registered companion, keep a single `- Code repo: ../team` entry
+in `docs/adopted-repo.md`, replacing the example with the relative path
+to the separate registered Git root. Status and verification use the same
+parser. Correct absolute paths, duplicates or mismatched roots before
+retrying. Follow the relocation procedure when the repository moves.
+
+#### Pending companion status
+
+Only the registered host can supply pending input for first adoption or
+relocation. In either mode, verify the pending decision before project
+checks. If the selector or approval is missing, restore it and retry.
+In authenticated mode, check the computer only. Keep the Docker, image
+and container rows unused. Use the existing approval of the exact changes. Keep the
+committed test path history. Check the repository identities before
+confirming moved roots. Do not infer approval from the edited files.
+
+For the status call only, the host sets `ANCHOR_PENDING_STATUS` to
+`adopt` or `relocate` and provides a private `host-inputs/pending-status.json`
+under the registered home. Use these JSON fields.
+
+- `operation` matches the host selection. First adoption uses `--full`.
+- `roots` and `heads` list the registered companion and team in that order.
+  Use canonical paths and the full starting commit IDs.
+- `branch` is the approved default branch. `paths` lists the approved
+  team-relative test patterns in order.
+- `files` maps `CLAUDE.md`, `.claude/settings.json`, `docs/adopted-repo.md`
+  and `scripts/run-checks.sh` to the lowercase SHA-256 of the exact bytes
+  approved for the check.
+
+Use only the approved inputs. On mismatch stop and compare them again.
+Withdraw the pending input after the call, including on failure. Retry
+only on the same approved inputs or after approving the changes. After
+commit bind the committed paths and rules to the new revision with the
+host. Pending status cannot authorize review or publication.
 
 ### Build a worker image
 The review container needs an image with the project's tools and dependencies,

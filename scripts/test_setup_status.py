@@ -509,6 +509,7 @@ case "$1 $2" in
   "run --name")
     case "$*" in
       *" load") rm -rf "$state/copy" && mkdir "$state/copy" && tar -xf - -C "$state/copy" ;;
+      *" status "*) mark="$*"; mark=${mark##* status }; echo "${mark%% *} start"; echo "checks ran" >&2; [ ! -e "$state/fail" ] ;;
       *) echo "checks ran" >&2; [ ! -e "$state/fail" ] ;;
     esac ;;
   "rm -f" | "volume create" | "volume rm") ;;
@@ -591,6 +592,405 @@ class Fixture:
 
 
 class StatusTests(Fixture, unittest.TestCase):
+    def test_redirected_progress_before_completion(self):
+        output = self.root / "status.txt"
+        container = "Project checks in the review container"
+        computer = "Project checks on this computer"
+        repair = "Restore the worker image and retry."
+        private = self.root / "private" / "container.log"
+
+        def held(**options):
+            current = output.read_text()
+            self.assertIn(container, current)
+            self.assertIn(repair, current)
+            self.assertIn(computer, current)
+            self.assertNotIn(str(private), current)
+            self.assertNotIn("Setup incomplete", current)
+            deadline = time.monotonic() + 2
+            while "still running" not in output.read_text() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertIn("still running", output.read_text())
+            return "green", "Readiness checks succeeded."
+
+        with patch.object(setup_status, "check_container", return_value=("red", f"Read {private}. {repair}")), \
+                patch.object(setup_status, "check_computer", side_effect=held), \
+                patch.object(setup_status, "PROGRESS_INTERVAL", 0.02, create=True), \
+                patch.object(setup_status, "check_repo", return_value=("green", "Repo exists.")), \
+                output.open("w") as stream, contextlib.redirect_stdout(stream):
+            code = setup_status.main(["--upgrade", "--image", IMAGE])
+        text = output.read_text()
+        self.assertEqual(code, 1)
+        self.assertEqual([l[2:].split(": ")[0] for l in text.splitlines() if l.startswith(("🟢", "🔴", "⚪"))],
+                         list(PARTS))
+        self.assertIn("elapsed", text.lower())
+        self.assertIn("Setup incomplete", text)
+        self.assertEqual(text.splitlines()[-1], "Next: unchanged")
+
+    @staticmethod
+    def run_stages(runtime, tree, directory, checks):
+        for command in checks:
+            subprocess.run(command, cwd=tree / directory, stdout=sys.stderr, stderr=sys.stderr, check=True)
+
+    def test_setup_failure_before_runner(self):
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        calls = self.state / "project-started"
+        runner.write_text(f'#!/bin/sh\necho started >> "{calls}"\n')
+        runner.chmod(0o755)
+        out = self.root / "progress.txt"
+        ready = ["sh", "-c", "echo ready"]
+        fail = ["sh", "-c", "echo private-setup-detail; echo '== project level: full'; exit 7"]
+
+        def held(**kwargs):
+            report = out.read_text()
+            row, = [line.lower() for line in report.splitlines() if "review container —" in line]
+            self.assertNotIn("private-setup-detail", report)
+            if failing:
+                self.assertFalse(calls.exists())
+                self.assertIn("setup", row)
+                self.assertIn("retry", row)
+                self.assertNotIn("full checks", row)
+            else:
+                self.assertIn("full checks", row)
+                self.assertEqual(calls.read_text().splitlines(), ["started"])
+                calls.unlink()
+            return "green", "Full checks succeeded."
+
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "check_computer", side_effect=held), \
+                patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_proof", return_value=("green", "ok")):
+            worker.return_value.run_container.side_effect = self.run_stages
+            for steps in ([fail, ready], [ready, fail], [fail], [ready], []):
+                failing = fail in steps
+                runtime = dict(self.runtime(), setup=steps)
+                with patch.object(setup_status, "saved", return_value=[runtime]), \
+                        out.open("w") as stream, contextlib.redirect_stdout(stream):
+                    status = setup_status.main(["--full", "--upgrade"])
+                self.assertEqual(status, int(failing))
+                self.assertIn("8 parts,", out.read_text())
+                self.assertIn("elapsed", out.read_text())
+                self.assertEqual(out.read_text().splitlines()[-1], "Next: unchanged")
+        self.assertTrue(any("private-setup-detail" in f.read_text() for f in self.temporary.rglob("*.log")))
+
+        runner.chmod(0o644)
+        status, detail = setup_status.check_computer(full=True)
+        self.assertEqual(status, "red")
+        self.assertNotIn("full checks", str(detail).lower())
+        runner.chmod(0o755)
+        self.assertEqual(setup_status.check_computer(full=True)[0], "green")
+
+    def legacy_rows(self, history, setup, *args):
+        runtime = dict(self.runtime(), setup=setup)
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "status_history", return_value=history), \
+                patch.object(setup_status, "saved", return_value=[runtime]), \
+                patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_proof", return_value=("green", "ok")):
+            def offline(*values):
+                with patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)):
+                    self.run_stages(*values)
+            worker.return_value.run_container.side_effect = offline
+            code, parts, output = self.show(*args)
+            self.assertEqual(tuple(parts), PARTS)
+            if "--upgrade" in args:
+                self.assertTrue(output.rstrip().endswith("Next: unchanged"))
+            return code, [parts[key] for key in PARTS[:2]]
+
+    def test_adapted_runner_startup(self):
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        checker = runner.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        calls = self.state / "started"
+        runner.write_text(f'#!/bin/sh\necho started >> "{calls}"\n')
+        setup = [["sh", "-c", "echo ready"]] * 2
+        for history in ([{"paths": ["tests/**"]}], None):
+            for steps in (setup, []):
+                calls.unlink(missing_ok=True)
+                runner.chmod(0o644)
+                code, rows = self.legacy_rows(history, steps, "--full")
+                self.assertEqual(code, 1)
+                self.assertFalse(calls.exists())
+                for color, detail in rows:
+                    self.assertEqual(color, "red")
+                    self.assertIn("startup", detail.lower())
+                    self.assertNotIn("full checks", detail.lower())
+                runner.chmod(0o755)
+                code, rows = self.legacy_rows(history, steps, "--full")
+                self.assertEqual(code, 0, rows)
+                self.assertEqual(calls.read_text().splitlines(), ["started"] * 2)
+                for color, detail in rows:
+                    self.assertIn("full checks", detail.lower())
+        calls.unlink()
+        checker.write_text("#!/bin/sh\nexit 1\n")
+        code, rows = self.legacy_rows([{"paths": ["tests/**"]}], [], "--upgrade")
+        self.assertEqual(code, 1)
+        self.assertFalse(calls.exists())
+        self.assertTrue(all("validation" in message.lower() for _, message in rows))
+
+    def test_stage_follows_the_start_mark(self):
+        # A row names the stage that the table observed. Only the start mark shows that the runner
+        # started. The exit status says pass or fail and nothing else.
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        checker = runner.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        calls = self.state / "started"
+        begin = f'echo started >> "{calls}"\n'
+        level = 'level=full\n[ "${1-}" != --readiness ] || level=readiness\n'
+        kinds = {"older": begin + "sh -c 'echo == project level: readiness'\n",
+                 "readiness": "# anchor-readiness-v1\n" + begin + level + 'echo "== project level: $level"\n',
+                 "reporting": "# anchor-report-v1\n# anchor-readiness-v1\n" + begin + level
+                              + 'printf \'\\n%s %s\\n\' "$ANCHOR_STATUS_REPORT" "$level"\n'
+                              + "sh -c 'echo == project level: none'\n"}
+        history = [{"paths": ["tests/**"]}]
+        ready = ["sh", "-c", "echo ready"]
+        noise = ["sh", "-c", "echo '== project level: full'; echo '== project level: readiness'"]
+        levels = ("full checks", "readiness checks")
+
+        def write(kind, status=0):
+            runner.write_text("#!/bin/sh\n" + kinds[kind] + f"exit {status}\n")
+            runner.chmod(0o755)
+
+        def expected(kind, args):
+            return "full checks" if kind == "older" or "--full" in args else "readiness checks"
+
+        def starts():
+            found = calls.read_text().splitlines() if calls.exists() else []
+            calls.unlink(missing_ok=True)
+            return len(found)
+
+        # After a recorded start, each exit status belongs to the level that ran.
+        wrong = []
+        for kind in kinds:
+            for status in (1, 2, 125, 126, 127):
+                write(kind, status)
+                for versions in (None, history):
+                    for steps in ([], [noise], [noise, ready]):
+                        for args in ([], ["--full"]):
+                            code, rows = self.legacy_rows(versions, steps, *args)
+                            case = kind, status, bool(versions), len(steps), args
+                            self.assertEqual((code, starts()), (1, 2), case)
+                            for row, (color, detail) in zip(("computer", "container"), rows):
+                                text = detail.lower()
+                                if color != "red" or expected(kind, args) not in text or "startup" in text:
+                                    wrong.append((*case, row, detail[:60]))
+        self.assertEqual(wrong, [])
+
+        # Without a start no row names a level. A runner that cannot start is reported as such.
+        for kind in ("older", "reporting"):
+            for versions in (None, history):
+                for steps in ([], [ready]):
+                    for fault in ("missing", "not executable"):
+                        write(kind)
+                        runner.unlink() if fault == "missing" else runner.chmod(0o644)
+                        code, rows = self.legacy_rows(versions, steps, "--full")
+                        case = kind, bool(versions), len(steps), fault
+                        self.assertEqual((code, starts()), (1, 0), case)
+                        for color, detail in rows:
+                            self.assertEqual(color, "red", case)
+                            self.assertIn("runner startup", detail.lower(), case)
+                            self.assertFalse([name for name in levels if name in detail.lower()], (case, detail))
+                    # After the repair the same fixture gives two green rows.
+                    write(kind)
+                    code, rows = self.legacy_rows(versions, steps, "--full")
+                    self.assertEqual((code, starts()), (0, 2), (kind, bool(versions), len(steps), rows))
+        # A failed setup command stops the container row before the runner.
+        write("older")
+        fail = ["sh", "-c", "echo '== project level: full'; exit 7"]
+        code, rows = self.legacy_rows(None, [ready, fail], "--full")
+        self.assertEqual((code, starts(), rows[0][0], rows[1][0]), (1, 1, "green", "red"))
+        self.assertIn("worker setup", rows[1][1].lower())
+        self.assertFalse([name for name in levels if name in rows[1][1].lower()])
+        # A failed validation is its own stage.
+        checker.write_text("#!/bin/sh\necho '== project level: full'\nexit 1\n")
+        code, rows = self.legacy_rows(history, [], "--full")
+        self.assertEqual((code, starts()), (1, 0))
+        for color, detail in rows:
+            self.assertIn("portable validation", detail.lower())
+            self.assertFalse([name for name in levels if name in detail.lower()])
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        # A worker that fails before the runner shows no start, whatever its exit status is.
+        for kind in ("older", "reporting"):
+            write(kind)
+            for problem in (OSError("no engine"), subprocess.CalledProcessError(125, "docker"),
+                            subprocess.CalledProcessError(1, "docker"), subprocess.CalledProcessError(2, "docker"),
+                            ValueError("verify worker cleanup before retrying")):
+                with patch.object(setup_status, "review_worker") as worker:
+                    worker.return_value.run_container.side_effect = problem
+                    color, detail = setup_status.check_container(self.project, self.runtime())
+                case = kind, repr(problem)
+                self.assertEqual((color, starts()), ("red", 0), case)
+                self.assertIn("worker", detail.lower(), case)
+                self.assertFalse([name for name in levels if name in detail.lower()], (case, detail))
+
+        # A successful run is green at the level that ran. Level text from setup and child commands changes no label.
+        for kind in kinds:
+            write(kind)
+            for versions in (None, history):
+                for steps in ([], [noise]):
+                    for args in ([], ["--upgrade"], ["--full"], ["--full", "--upgrade"]):
+                        code, rows = self.legacy_rows(versions, steps, *args)
+                        case = kind, bool(versions), len(steps), args
+                        self.assertEqual((code, starts()), (0, 2), (case, rows))
+                        for color, detail in rows:
+                            self.assertEqual(color, "green", case)
+                            self.assertIn(expected(kind, args), detail.lower(), case)
+
+        # Kept limit: after the start mark each failure is reported at the level that ran.
+        runner.write_text("#!/nonexistent/interpreter\n")
+        runner.chmod(0o755)
+        code, rows = self.legacy_rows(None, [], "--full")
+        self.assertEqual(code, 1)
+        self.assertIn("runner startup", rows[0][1].lower())
+        self.assertIn("full checks", rows[1][1].lower())
+        write("older")
+
+        def cleanup_fails(*values):
+            self.run_stages(*values)
+            raise ValueError("verify worker cleanup before retrying")
+
+        with patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = cleanup_fails
+            color, detail = setup_status.check_container(self.project, self.runtime())
+        self.assertEqual((color, starts()), ("red", 1))
+        self.assertIn("full checks", detail.lower())
+
+    def test_full_only_runner_ignores_child_levels(self):
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        checker = runner.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        noise = ["sh", "-c", "echo '== project level: readiness'"]
+        for history in (None, [{"paths": ["tests/**"]}]):
+            for args in ([], ["--upgrade"], ["--full"], ["--full", "--upgrade"]):
+                for status in (1, 0):
+                    runner.write_text(f"#!/bin/sh\nsh -c 'echo == project level: readiness'\nexit {status}\n")
+                    runner.chmod(0o755)
+                    code, rows = self.legacy_rows(history, [noise], *args)
+                    self.assertEqual(code, status, rows)
+                    for color, message in rows:
+                        self.assertEqual(color, "red" if status else "green")
+                        self.assertIn("full checks", message.lower())
+                        self.assertNotIn("readiness", message.lower())
+
+    def test_runner_level_after_setup_output(self):
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        with patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = self.run_stages
+            for smoke, full, level in ((None, False, "full"), ("", False, "full"),
+                                       ("true", False, "readiness"), ("true", True, "full"),
+                                       ("legacy", False, "full")):
+                opposite = "full" if level == "readiness" else "readiness"
+                noise = ["sh", "-c", f"echo '== project level: {opposite}'"]
+                for fail in (True, False):
+                    command = "false" if fail else "true"
+                    body = template.replace("{{TEST_COMMAND}}", command)
+                    if smoke is not None:
+                        body = body.replace("{{SMOKE_COMMAND}}", command if smoke else "")
+                    runner.write_text("#!/bin/sh\n" + command + "\n" if smoke == "legacy" else
+                                      "".join(line for line in body.splitlines(True) if "{{" not in line))
+                    runner.chmod(0o755)
+                    runtime = dict(self.runtime(), setup=[noise, ["sh", "-c", "echo ready"]])
+                    status, detail = setup_status.check_container(self.project, runtime, full=full)
+                    self.assertEqual(status, "red" if fail else "green", detail)
+                    self.assertIn(level + " checks", detail.lower())
+                    self.assertNotIn(opposite + " checks", detail.lower())
+        runner.write_text(template.replace("{{TEST_COMMAND}}", "true"))
+        checker = runner.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\necho '== project level: full'\nexit 2\n")
+        checker.chmod(0o755)
+        status, detail = setup_status.check_computer(full=True)
+        self.assertEqual(status, "red")
+        self.assertIn("validation", detail.lower())
+        self.assertNotIn("full checks", detail.lower())
+
+    def test_level_before_next_check(self):
+        out = self.root / "progress.txt"
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        def snapshot(runtime, tree, directory, checks):
+            first = out.read_text().lower()
+            self.assertIn("requested level: " + requested, first)
+            for name in ("docker", "github login", "worker image"):
+                self.assertIn(name + " — green", first)
+            subprocess.run(checks[-1], cwd=tree / directory, stdout=sys.stderr,
+                           stderr=sys.stderr, check=True)
+
+        def held(**kwargs):
+            text = out.read_text().lower()
+            lines = [l for l in text.splitlines() if "review container —" in l]
+            self.assertEqual(len(lines), 1)
+            self.assertIn(level + " checks", lines[0])
+            self.assertIn(verdict, lines[0])
+            self.assertNotIn("setup complete", text)
+            return "green", "Full checks succeeded here."
+
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "check_computer", side_effect=held), \
+                patch.object(setup_status, "check_repo", return_value=("green", "Available.")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "Installed.")), \
+                patch.object(setup_status, "check_proof", return_value=("green", "Verified.")):
+            worker.return_value.run_container.side_effect = snapshot
+            for options, smoke, level, verdict in [
+                    ([], "true", "readiness", "green"), (["--full"], "true", "full", "green"),
+                    (["--upgrade"], "", "full", "green"), ([], None, "full", "green"),
+                    ([], "old", "full", "green"), (["--upgrade"], "false", "readiness", "red"),
+                    (["--upgrade"], "true", "readiness", "green")]:
+                requested = "full" if "--full" in options else "readiness"
+                text = template.replace("{{TEST_COMMAND}}", "true")
+                if smoke is not None:
+                    text = text.replace("{{SMOKE_COMMAND}}", smoke)
+                runner.write_text("#!/bin/sh\nexit 0\n" if smoke == "old" else
+                                  "".join(l for l in text.splitlines(True) if "{{" not in l))
+                runner.chmod(0o755)
+                with out.open("w") as stream, contextlib.redirect_stdout(stream):
+                    code = setup_status.main(["--image", IMAGE, *options])
+                self.assertEqual(code, int(verdict == "red"))
+                next_step = "unchanged" if "--upgrade" in options else "/anchor brief"
+                self.assertEqual(out.read_text().splitlines()[-1], f"Next: {next_step}")
+
+    def test_private_details_stay_local(self):
+        private = str(self.root / "private socket")
+        missing = self.root / "absent-team"
+        runtime = dict(self.runtime(), socket=private)
+        failed = setup_status.check_docker(runtime, None)
+        self.assertIn(private, failed[0][1])
+        self.assertIn(str(missing), setup_status.check_repo(missing, None)[1])
+        (self.state / "login").unlink()
+        out = self.root / "redirected.txt"
+        def held(**kwargs):
+            text = out.read_text()
+            self.assertNotIn(private, text)
+            self.assertIn("Start", text)
+            self.assertIn("gh auth login", text)
+            self.assertIn("Worker image", text)
+            self.assertNotIn("Full checks succeeded", text)
+            return "green", "Full checks succeeded here."
+
+        with patch.object(setup_status, "team_repo", return_value=missing), \
+                patch.object(setup_status, "check_docker", return_value=failed), \
+                patch.object(setup_status, "check_container") as dispatch, \
+                patch.object(setup_status, "check_computer", side_effect=held), \
+                out.open("w") as stream, contextlib.redirect_stdout(stream):
+            self.assertEqual(setup_status.main(["--upgrade"]), 1)
+            dispatch.assert_not_called()
+        report = out.read_text()
+        self.assertNotIn(str(self.root), report)
+        self.assertIn("/anchor setup", report)
+        self.assertIn("Setup incomplete", report)
+        self.assertIn("Next: unchanged", report)
+        self.assertTrue(any(private in p.read_text() for p in self.temporary.rglob("*.log")))
+
     def test_early_missing_parts(self):
         # AC1: each missing part is red with its repair, and the others stay green.
         green = {"Docker": "green", "GitHub login": "green", "Worker image": "green"}
@@ -837,7 +1237,12 @@ class TableTests(Fixture, unittest.TestCase):
                 red, parts, _ = self.table()
                 self.assertEqual(red, expected)
                 for part in red:
-                    self.assertRegex(parts[part][1].lower(), "(?i)" + repair.replace("worker image", "image"))
+                    message = parts[part][1]
+                    if name in ("moved tool", "moved docker"):
+                        self.assertNotIn(repair, message)
+                        self.assertIn(Path(repair).name, message.lower())
+                        message = setup_status.check_controller(home, self.project)[1]
+                    self.assertRegex(message.lower(), "(?i)" + repair.replace("worker image", "image"))
                 restore()
         # The same part was green before, so an earlier result does not count.
         self.assertEqual(self.table()[0], set())
@@ -847,6 +1252,7 @@ class TableTests(Fixture, unittest.TestCase):
     def test_project_without_a_controller(self):
         # AC4: before the installation, the approved image and context come from the command.
         (self.project / "docs/adopted-repo.md").unlink()
+        commit(self.project)
         red, _, _ = self.table("--image", IMAGE)
         self.assertEqual(red, set(PARTS[6:]))
         (self.state / "engine-default").rename(self.state / "engine-other")
@@ -881,8 +1287,1477 @@ class TableTests(Fixture, unittest.TestCase):
         team.rename(self.root / "moved-team")
         status, text = self.show()[1][repo]
         self.assertEqual(status, "red")
-        self.assertIn(str(team), text)
+        self.assertIn(str(team), setup_status.check_repo(team, None)[1])
+        self.assertNotIn(str(team), text)
         self.assertIn("/anchor setup", text)
+
+    def pending_table(self, operation):
+        home, team = self.layout(True)
+        adopted = self.project / "docs/adopted-repo.md"
+        if operation == "adopt":
+            adopted.unlink()
+            commit(self.project)
+            adopted.write_text(self.adopted)
+        path = f"/{team}/tests/**"
+        (self.project / "CLAUDE.md").write_text(f"- Next: /anchor setup\n- Test paths: {path}\n")
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps(dict(permissions=dict(ask=[f"Edit({path})"]))))
+        pending = home / "host-inputs/pending-status.json"
+        pending.parent.mkdir(mode=0o700)
+        pending.write_text(json.dumps(setup_status.pending_inputs(self.project, team, operation)))
+        for change in (patch.dict(os.environ, ANCHOR_PENDING_STATUS=operation),
+                       patch.object(setup_status, "check_controller", return_value=("green", "ready")),
+                       patch.object(setup_status, "check_repo", return_value=("green", "ready")),
+                       patch.object(setup_status, "check_proof", return_value=("green", "ready"))):
+            change.start()
+            self.addCleanup(change.stop)
+        return pending
+
+    def test_pending_status_gates_both_rows(self):
+        pending = self.pending_table("adopt")
+        original = pending.read_bytes()
+        record = json.loads(original)
+        with patch.object(setup_status, "check_container", return_value=("green", "ok")) as worker, \
+                patch.object(setup_status, "check_computer", return_value=("green", "ok")) as computer:
+            def blocked(*options):
+                red, parts, last = self.table(*options)
+                self.assertTrue(set(PARTS[:2]) <= red, parts)
+                worker.assert_not_called()
+                computer.assert_not_called()
+                for name in PARTS[:2]:
+                    self.assertIn("approv", parts[name][1].lower())
+                    self.assertNotIn(str(self.root), parts[name][1])
+                self.assertEqual(last, "Next: unchanged" if "--upgrade" in options else "Next: /anchor setup")
+
+            blocked()
+            blocked("--full", "--upgrade")
+            pending.unlink()
+            blocked("--full")
+            pending.mkdir()
+            blocked("--full")
+            pending.rmdir()
+            pending.write_text("{")
+            blocked("--full")
+            for key in ("roots", "heads", "branch", "paths", "operation"):
+                pending.write_text(json.dumps(dict(record, **{key: "wrong"})))
+                blocked("--full")
+            pending.write_bytes(original)
+            for name in record["files"]:
+                path = self.project / name
+                data = path.read_bytes()
+                path.write_bytes(data + b"\n")
+                blocked("--full")
+                path.write_bytes(data)
+            adopted = self.project / "docs/adopted-repo.md"
+            adopted.write_text(self.adopted.replace("../team", "../other"))
+            blocked("--full")
+            adopted.write_text(self.adopted)
+            with patch.object(setup_status, "private_home", return_value=None):
+                blocked("--full")
+            with patch.object(setup_status, "check_docker", return_value=(("red", "offline"), None)):
+                pending.unlink()
+                blocked("--full")
+                pending.write_bytes(original)
+            self.assertEqual(self.show("--early")[0], 0)
+            worker.assert_not_called()
+            computer.assert_not_called()
+            self.assertEqual(self.table("--full")[0], set())
+            for call in (worker, computer):
+                self.assertTrue(call.call_args.kwargs["full"])
+
+    def test_pending_status_rechecks_before_local_run(self):
+        pending = self.pending_table("relocate")
+        runner = self.project / "scripts/run-checks.sh"
+        record, script = pending.read_bytes(), runner.read_bytes()
+
+        def changed(*args, **kwargs):
+            change()
+            return "green", "ok"
+
+        with patch.object(setup_status, "check_container", side_effect=changed) as worker, \
+                patch.object(setup_status, "check_computer", return_value=("green", "ok")) as computer:
+            for change in (pending.unlink, lambda: runner.write_bytes(script + b"\n"),
+                           lambda: pending.write_bytes(record + b"\n")):
+                self.assertEqual(self.table()[0], {PARTS[0]})
+                computer.assert_not_called()
+                pending.write_bytes(record)
+                runner.write_bytes(script)
+            worker.side_effect = None
+            worker.return_value = ("red", "ordinary test failure")
+            self.assertEqual(self.table()[0], {PARTS[1]})
+            computer.assert_called_once_with(full=False)
+            worker.return_value = ("green", "ok")
+            for args in ((), ("--full",)):
+                self.assertEqual(self.table(*args)[0], set())
+                for call in (worker, computer):
+                    self.assertEqual(call.call_args.kwargs["full"], bool(args))
+
+    def test_local_project_environment(self):
+        runner = self.project / "scripts/run-checks.sh"
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        marker = self.state / "observed"
+        tool = self.tools / "project-tool"
+        private = ("TEST_APPROVAL SESSION REGISTERED_PROJECT REGISTERED_TEAM NOTICES VALIDATOR "
+                   "VALIDATOR_PIN CHECK_PLAN WORKFLOW_BASE WORKFLOW_REVISION BASE_SHA TEAM_TEST_PATHS "
+                   "UPGRADE_COMMIT UPGRADE_PREVIEW REQUIRED_CHECKS").split()
+        values = {"ANCHOR_" + name: "private-marker" for name in private}
+        values.update(PROJECT_SETTING="chosen", ANCHOR_CHECK_JOBS="2")
+        tool.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+keys = [k for k in os.environ if k.startswith("ANCHOR_") and k not in ("ANCHOR_CHECK_JOBS", "ANCHOR_SCRIPTS")]
+Path(%r).write_text(json.dumps([sorted(keys), os.getenv("PROJECT_SETTING"), os.getenv("ANCHOR_CHECK_JOBS")]))
+sys.exit(int(os.getenv("PROJECT_EXIT", "0")))
+""" % str(marker))
+        tool.chmod(0o755)
+        modern = template.replace("{{TEST_COMMAND}}", "project-tool").replace("{{SMOKE_COMMAND}}", "project-tool")
+        modern = "".join(line for line in modern.splitlines(True) if "{{" not in line)
+
+        def check(*args, failed=False):
+            marker.unlink(missing_ok=True)
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                code, parts, text = self.show(*args)
+            self.assertEqual(json.loads(marker.read_text()), [[], "chosen", "2"])
+            self.assertEqual(parts[PARTS[0]][0], "red" if failed else "green")
+            self.assertEqual(code, int(failed))
+            self.assertNotIn("private-marker", text + errors.getvalue())
+            self.assertTrue(all(os.environ[key] == value for key, value in values.items()))
+
+        self.layout(False, mode="authenticated")
+        with patch.dict(os.environ, values):
+            runner.write_text(modern)
+            check()
+            check("--full")
+            runner.write_text(modern.replace("check smoke 'project-tool'", ""))
+            check("--upgrade")
+            runner.write_text("#!/bin/sh\nproject-tool\n")
+            check()
+            with patch.dict(os.environ, PROJECT_EXIT="1"):
+                check(failed=True)
+        runner.write_text(modern)
+        # Install a separate companion registration for the pending call.
+        (self.project / "docs/adopted-repo.md").write_text(self.adopted)
+        pending = self.pending_table("relocate")
+        with patch.dict(os.environ, values), \
+                patch.object(setup_status, "check_container", return_value=("green", "ok")):
+            check()
+            self.assertTrue(pending.exists())
+
+    def test_local_approval_history_is_checked(self):
+        home, team = self.layout(True)
+        saved = home / "host-inputs/approved.json"
+        saved.parent.mkdir(mode=0o700)
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        versions = []
+        for pattern in ("old/**", "tests/**"):
+            path = f"/{team}/{pattern}"
+            (self.project / "CLAUDE.md").write_text(f"- Test paths: {path}\n")
+            settings.write_text(json.dumps(dict(permissions=dict(ask=[f"Edit({path})"]))))
+            (team / "change").write_text(pattern)
+            versions.append(dict(workflow=commit(self.project), code=commit(team), paths=[pattern]))
+        record = dict(roots=[str(self.project), str(team)], versions=versions)
+        checker = self.project / "scripts/check-starter.sh"
+        marker = self.state / "project-ran"
+        checker.write_text("""#!/usr/bin/env python3
+import json, os, sys
+assert sys.argv[1:] == ["--portable"]
+assert "ANCHOR_TEST_APPROVAL" not in os.environ
+assert json.loads(os.environ["ANCHOR_PATH_HISTORY"]) == %r
+""" % versions)
+        checker.chmod(0o755)
+        runner = self.project / "scripts/run-checks.sh"
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        command = 'test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" && touch "' + str(marker) + '"'
+        modern = template.replace("{{SMOKE_COMMAND}}", command)
+        legacy = "#!/bin/sh\n" + command + "\n"
+
+        def verify(data, ok):
+            marker.unlink(missing_ok=True)
+            if file:
+                saved.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=data)))
+            with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(data)), \
+                    patch.object(setup_status, "check_container", return_value=("green", "ok")):
+                code, parts, output = self.show("--upgrade")
+            self.assertEqual((code, marker.exists()), (0, True) if ok else (1, False), output)
+            self.assertEqual(parts[PARTS[0]][0], "green" if ok else "red")
+            self.assertNotIn(str(self.root), output)
+
+        for file in (True, False):
+            saved.unlink(missing_ok=True)
+            for script in (modern, legacy):
+                runner.write_text(script)
+                verify(record, True)
+                verify(dict(record, roots=[str(team)] * 2), False)
+                verify(dict(record, versions=[dict(versions[0], paths=["other/**"]), versions[1]]), False)
+                verify(dict(record, versions=versions[:1]), False)
+                verify(record, True)
+
+    def pending_status_cases(self, mode):
+        home, team = self.layout(True, mode=mode)
+        guide = self.project / "CLAUDE.md"
+        adopted = self.project / "docs/adopted-repo.md"
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        path = f"/{team}/tests/**"
+        calls = self.state / "local-calls"
+        runner = self.project / "scripts/run-checks.sh"
+        runner.write_text(f'#!/bin/sh\necho started >> "{calls}"\n')
+        pending = home / "host-inputs/pending-status.json"
+        pending.parent.mkdir(mode=0o700)
+        for operation, options in (("adopt", ["--full"]), ("relocate", [])):
+            if operation == "adopt":
+                adopted.unlink()
+            else:
+                adopted.write_text(self.adopted.replace("../team", "../old-team"))
+            commit(self.project)
+            adopted.write_text(self.adopted)
+            guide.write_text(f"- Next: /anchor setup\n- Test paths: {path}\n")
+            settings.write_text(json.dumps(dict(permissions=dict(ask=[f"Edit({path})"]))))
+            decision = json.dumps(setup_status.pending_inputs(self.project, team, operation))
+            yield operation, options, pending, decision, calls, team
+
+    def test_companion_declaration_agreement(self):
+        import pr_candidate
+
+        record = self.project / "docs/adopted-repo.md"
+        failures = []
+        for mode in ("local", "authenticated"):
+            home, team = self.layout(True, mode=mode)
+            (team / "sub").mkdir(exist_ok=True)
+            alias = self.root / "alias"
+            if not alias.exists():
+                alias.symlink_to(team)
+            declarations = [str(team), "../team\n- Code repo: ../team", "../team/sub",
+                            "../alias", ".", "../other", "../team"]
+            with patch.object(setup_status, "check_container", return_value=("green", "ok")) as worker, \
+                    patch.object(setup_status, "check_computer", return_value=("green", "ok")) as computer, \
+                    patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                    patch.object(setup_status, "check_proof", return_value=("green", "ok")), \
+                    patch.object(setup_status, "check_controller", return_value=("green", "ok")):
+                for value in declarations:
+                    record.write_text(self.adopted.replace("../team", value))
+                    commit(self.project)
+                    valid = value == "../team"
+                    try:
+                        accepted = pr_candidate.team_repo(self.project) == team
+                    except (ValueError, OSError):
+                        accepted = False
+                    self.assertEqual(accepted, valid)
+                    for options in ([], ["--full"], ["--upgrade"]):
+                        worker.reset_mock()
+                        computer.reset_mock()
+                        red, parts, last = self.table("--home", str(home), *options)
+                        counts = (computer.call_count, worker.call_count)
+                        if counts != (int(valid), int(valid and mode == "local")) or bool(red) == valid:
+                            failures.append((mode, value, options, counts))
+                        if mode == "authenticated" and parts[PARTS[1]][0] != "not used":
+                            failures.append((mode, value, "worker should be unused"))
+                        if "--upgrade" in options:
+                            self.assertEqual(last, "Next: unchanged")
+                def change(*args, **kwargs):
+                    record.write_text(self.adopted.replace("../team", str(team)))
+                    return "green", "ok"
+                if mode == "local":
+                    worker.side_effect = change
+                    computer.reset_mock()
+                    self.assertIn(PARTS[0], self.table("--home", str(home))[0])
+                    computer.assert_not_called()
+                    record.write_text(self.adopted)
+        self.assertEqual(failures, [])
+
+    def test_missing_legacy_companion_record(self):
+        record = self.project / "docs/adopted-repo.md"
+        saved = self.root / "original"
+        saved.write_text(self.adopted)
+        guide = self.project / "CLAUDE.md"
+        original = guide.read_text()
+        failures = []
+        with patch.dict(os.environ), patch.object(setup_status, "check_container",
+                return_value=("green", "ok")) as worker, patch.object(setup_status, "check_computer",
+                return_value=("green", "ok")) as computer, patch.object(setup_status, "check_repo",
+                return_value=("green", "ok")), patch.object(setup_status, "check_controller",
+                return_value=("green", "ok")), patch.object(setup_status, "check_proof", return_value=("green", "ok")):
+            for mode in ("local", "authenticated"):
+                home, team = self.layout(True, mode=mode)
+                options = ["--home", str(home)] if mode == "authenticated" else []
+                for declared in (False, True):
+                    guide.write_text(original + (f"- Test paths: /{team}/tests/**\n" if declared else ""))
+                    if declared:
+                        commit(self.project)
+                    for fault in ("missing", "changed", "link", "unreadable"):
+                        record.unlink(missing_ok=True)
+                        if fault == "link":
+                            record.symlink_to(saved)
+                        elif fault == "changed":
+                            record.write_text(self.adopted.replace("../team", "../other"))
+                        elif fault == "unreadable":
+                            record.write_bytes(b"\xff")
+                        for args, selector, online in (([], "", True), (["--full"], "relocate", True),
+                                                       (["--upgrade"], "", False)):
+                            engine = self.state / "engine-default"
+                            if online:
+                                engine.touch()
+                            else:
+                                engine.unlink(missing_ok=True)
+                            os.environ["ANCHOR_PENDING_STATUS"] = selector
+                            worker.reset_mock()
+                            computer.reset_mock()
+                            try:
+                                red, parts, last = self.table(*options, *args)
+                            except UnicodeError:
+                                failures.append((mode, declared, fault, "no table"))
+                                continue
+                            if worker.called or computer.called or PARTS[0] not in red:
+                                failures.append((mode, declared, fault, args))
+                            if "--upgrade" in args:
+                                self.assertEqual(last, "Next: unchanged")
+                            self.assertNotIn(str(self.root), parts[PARTS[0]][1])
+                    record.unlink(missing_ok=True)
+                    record.write_text(self.adopted)
+                    (self.state / "engine-default").touch()
+                guide.write_text(original)
+                commit(self.project)
+                os.environ.pop("ANCHOR_PENDING_STATUS", None)
+                worker.reset_mock()
+                computer.reset_mock()
+                before = self.state_of(self.project, team)
+                self.assertFalse(self.table(*options)[0])
+                self.assertEqual(worker.call_count, int(mode == "local"))
+                computer.assert_called_once()
+                self.assertEqual(self.state_of(self.project, team), before)
+                if mode == "local":
+                    def remove(*args, **kwargs):
+                        record.unlink()
+                        return "green", "ok"
+                    worker.side_effect = remove
+                    computer.reset_mock()
+                    self.assertIn(PARTS[0], self.table()[0])
+                    computer.assert_not_called()
+                    worker.side_effect = None
+                    record.write_text(self.adopted)
+        self.assertEqual(failures, [])
+
+    def test_committed_record_stops_standalone_dispatch(self):
+        # The commit decides who the project is. A lost working record, or a registration that
+        # no longer verifies, cannot turn a companion into a standalone project.
+        computer = PARTS[0]
+        record = self.project / "docs/adopted-repo.md"
+        guide = self.project / "CLAUDE.md"
+        starts = self.state / "starts"
+        (self.project / "scripts/run-checks.sh").write_text(f'#!/bin/sh\necho started >> "{starts}"\n')
+        commit(self.project)
+        older = guide.read_text()
+        homes = self.root / "user/.local/share/anchor/projects"
+        engine = self.state / "engine-default"
+        commands = ([], ["--full"], ["--upgrade"], ["--full", "--upgrade"])
+        given = ["--image", IMAGE]
+
+        def run(*argv, selector=""):
+            """Return the red parts, the computer row, the last line and the starts of both project rows."""
+            starts.unlink(missing_ok=True)
+            worker.reset_mock()
+            with patch.dict(os.environ, ANCHOR_PENDING_STATUS=selector):
+                red, parts, last = self.table(*argv)
+            started = len(starts.read_text().splitlines()) if starts.exists() else 0
+            return red, parts[computer][1], last, started, worker.return_value.run_container.call_count
+
+        def lose(registration, home, team):
+            """Make the registration stop verifying. Return the step that restores it."""
+            if registration == "team moved":
+                team.rename(self.root / "moved-team")
+                return lambda: (self.root / "moved-team").rename(team)
+            if registration == "home removed":
+                home.rename(self.root / "removed-home")
+                return lambda: (self.root / "removed-home").rename(home)
+            return lambda: None
+
+        failures = []
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_proof", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "ok")):
+            for mode in ("local", "authenticated"):
+                shutil.rmtree(homes, ignore_errors=True)
+                home, team = self.layout(True, mode=mode)
+                chosen = ["--home", str(home)] if mode == "authenticated" else []
+                for current in (False, True):
+                    if current:
+                        guide.write_text(older + f"- Test paths: /{team}/tests/**\n")
+                        commit(self.project)
+                    record.unlink()
+                    for registration in ("valid", "team moved", "home removed"):
+                        restore = lose(registration, home, team)
+                        options = [] if registration == "home removed" else chosen
+                        for image in ([],) if registration == "valid" else ([], given):
+                            for online in (True, False):
+                                engine.touch() if online else engine.unlink(missing_ok=True)
+                                for selector in ("", "adopt", "relocate"):
+                                    for args in commands:
+                                        red, repair, last, here, copy = run(*options, *image, *args, selector=selector)
+                                        case = mode, current, registration, bool(image), online, selector, args
+                                        if "--upgrade" in args:
+                                            self.assertEqual(last, "Next: unchanged", case)
+                                        if here or copy or computer not in red:
+                                            failures.append((*case, here, copy))
+                                            continue
+                                        self.assertIn("registered files", repair, case)
+                                        self.assertNotIn(str(self.root), repair, case)
+                        engine.touch()
+                        # The early check starts no project command in any of these states.
+                        self.early(*options)
+                        self.assertFalse(starts.exists(), (mode, current, registration))
+                        restore()
+                    record.write_text(self.adopted)
+                guide.write_text(older)
+                commit(self.project)
+                # With the record and the registration back, the same fixture runs and changes no input.
+                before = self.state_of(self.project, team)
+                red, _, _, here, copy = run(*chosen)
+                self.assertEqual((red, here, copy), (set(), 1, int(mode == "local")), mode)
+                self.assertEqual(self.state_of(self.project, team), before)
+            self.assertEqual(failures, [])
+
+            # Kept limit: an older companion with an intact record and no registration runs its checks.
+            shutil.rmtree(homes)
+            for args in commands:
+                self.assertEqual(run(*given, *args)[3], 1, args)
+            for selector in ("adopt", "relocate"):
+                self.assertEqual(run(*given, selector=selector)[3:], (0, 0), selector)
+
+            # Kept limit: after a committed removal the commit says standalone.
+            record.unlink()
+            commit(self.project)
+            for args in commands:
+                self.assertEqual(run(*given, *args)[3], 1, args)
+            # A registration that names the folder and no longer verifies does not change that.
+            record.write_text(self.adopted)
+            commit(self.project)
+            home, team = self.layout(True)
+            record.unlink()
+            commit(self.project)
+            restore = lose("team moved", home, team)
+            self.assertEqual(run(*given)[3], 1)
+            restore()
+            # A registration that verifies does, and so does a full test path in the guide.
+            self.assertEqual(run()[3:], (0, 0))
+            shutil.rmtree(homes)
+            guide.write_text(older + f"- Test paths: /{team}/tests/**\n")
+            commit(self.project)
+            self.assertEqual(run(*given)[3:], (0, 0))
+            guide.write_text(older)
+            commit(self.project)
+
+            # A standalone project runs with and without a registration.
+            self.assertEqual(run(*given)[3], 1)
+            self.layout(False)
+            red, _, _, here, copy = run()
+            self.assertEqual((red, here, copy), (set(), 1, 1))
+            # Kept limit: a registration that verifies decides, also when the commit still holds the record.
+            record.write_text(self.adopted)
+            commit(self.project)
+            record.unlink()
+            red, _, _, here, copy = run()
+            self.assertEqual((red, here, copy), (set(), 1, 1))
+
+    def test_history_decides_before_an_older_runner(self):
+        # The table validates with the approved path history itself. A runner that cannot scope
+        # the history starts unchanged and without it, whatever its text looks like.
+        home, _ = self.layout(False)
+        project = self.project
+        record, verdict = self.state / "record", self.state / "verdict"
+        checker = project / "scripts/check-starter.sh"
+        runner = project / "scripts/run-checks.sh"
+        tool = self.tools / "project-tool"
+        checker.write_text(f"""#!/bin/sh
+printf 'check|%s|%s\\n' "$*" "${{ANCHOR_PATH_HISTORY-none}}" >> '{record}'
+[ -z "${{ANCHOR_PATH_HISTORY-}}" ] || exit "$(cat '{verdict}')"
+""")
+        tool.write_text(f"""#!/bin/sh
+printf 'project|%s|%s|%s\\n' "${{ANCHOR_PATH_HISTORY-none}}" "${{ANCHOR_TEST_APPROVAL-none}}" "${{HOST_INPUTS-none}}" >> '{record}'
+""")
+        (project / "scripts/extra.sh").write_text("#!/bin/sh\nscripts/check-starter.sh --portable\n")
+        for file in (checker, tool):
+            file.chmod(0o755)
+        started = f"""printf 'runner|%s|%s|%s\\n' "$0" "$*" "$(pwd -P)" >> '{record}'\n"""
+        stock = """ANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd) || exit 2
+if [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ]; then
+  status=0
+  "$ANCHOR_SCRIPTS/check-starter.sh" --portable || status=$?
+  [ "$status" = 0 ] || exit "$status"
+fi"""
+        once = "./scripts/check-starter.sh --portable || exit $?"
+        # Each older form and the number of validations that the runner makes itself.
+        older = {"released without a call": (":", 0),
+                 "released with the stock call": (stock, 1),
+                 "one line": (once, 1),
+                 "continued": ("scripts/check-starter.sh \\\n  --portable || exit $?", 1),
+                 "repeated": (once + "\n" + once, 2),
+                 "comment that ends in a backslash": ("# see the notes \\\n" + once, 1),
+                 "path in a variable": ('CHECK=./scripts/check-starter.sh\n"$CHECK" --portable || exit $?', 1),
+                 "second script": ("sh scripts/extra.sh || exit $?", 1)}
+        scoped = ("# anchor-private-history-v1\n" + started + "saved=${ANCHOR_PATH_HISTORY-}\nunset ANCHOR_PATH_HISTORY\n"
+                  'ANCHOR_PATH_HISTORY=$saved ./scripts/check-starter.sh --portable || exit $?\nproject-tool\n')
+        versions = [dict(workflow="1" * 40, code="1" * 40, paths=["tests/**"]),
+                    dict(workflow="2" * 40, code="2" * 40, paths=["new-tests/**"])]
+        setup = ["/bin/sh", "-c", f"""printf 'setup|%s\\n' "${{ANCHOR_PATH_HISTORY-none}}" >> '{record}'"""]
+
+        def offline(runtime, tree, directory, checks):
+            env = dict(PATH=os.environ["PATH"], HOME=str(self.root))
+            if runtime.get("path_history"):
+                env["ANCHOR_PATH_HISTORY"] = json.dumps(runtime["path_history"])
+            for command in checks:
+                subprocess.run(command, cwd=tree / directory, env=env, stdout=sys.stderr, stderr=sys.stderr, check=True)
+
+        def computer():
+            return setup_status.check_computer(full=False, home=home)
+
+        def container():
+            return setup_status.check_container(project, dict(self.runtime(), setup=[setup]), home, full=False)
+
+        def observe(row):
+            """Return the color, the text and what the checker, the runner and the project tool recorded."""
+            record.unlink(missing_ok=True)
+            color, text = row()
+            lines = [line.split("|") for line in record.read_text().splitlines()] if record.exists() else []
+            if row is container and lines[:1] == [["setup", "none"]]:
+                lines = lines[1:]
+            for shared in (text, getattr(text, "repair", "")):
+                self.assertNotIn("new-tests", shared)
+            return color, text, lines
+
+        def history(lines):
+            return [json.loads(line[2]) if line[2] != "none" else None for line in lines if line[0] == "check"]
+
+        with patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(versions), ANCHOR_TEST_APPROVAL="",
+                        HOST_INPUTS="private-place"), \
+                patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = offline
+            for name, (call, own) in older.items():
+                source = "#!/bin/sh\n" + started + call + "\nproject-tool\n"
+                runner.write_text(source)
+                for row in (computer, container):
+                    with self.subTest(form=name, row=row.__name__):
+                        verdict.write_text("0")
+                        color, text, lines = observe(row)
+                        self.assertEqual(color, "green", text)
+                        self.assertIn("Full checks", text)
+                        # The table validates once with the history, and before the runner starts.
+                        self.assertEqual(lines[0], ["check", "--portable", json.dumps(versions)])
+                        self.assertEqual(history(lines), [versions] + [None] * own)
+                        # The runner gets no argument and runs in the project folder, or in its copy.
+                        kind, name, arguments, folder = lines[1]
+                        self.assertEqual((kind, arguments), ("runner", ""))
+                        self.assertEqual((Path(folder) / name).resolve(), Path(folder) / "scripts/run-checks.sh")
+                        self.assertEqual(folder == str(project), row is computer)
+                        if row is computer:
+                            self.assertEqual(name, "./scripts/run-checks.sh")
+                        self.assertEqual(lines[-1], ["project", "none", "none", "none"])
+                        self.assertEqual(len(lines), own + 3)
+                        # A refused history stops the row before the runner.
+                        verdict.write_text("2")
+                        color, text, lines = observe(row)
+                        self.assertEqual(color, "red")
+                        self.assertIn("Portable validation", text)
+                        self.assertEqual(lines, [["check", "--portable", json.dumps(versions)]])
+                        # The same holds for a checker that cannot start.
+                        verdict.write_text("0")
+                        checker.chmod(0o644)
+                        color, text, lines = observe(row)
+                        checker.chmod(0o755)
+                        self.assertEqual((color, lines), ("red", []))
+                        self.assertIn("Portable validation", text)
+                        # After the repair the same fixture passes.
+                        self.assertEqual(observe(row)[0], "green")
+                self.assertEqual(runner.read_text(), source)
+
+            # Without a history the table adds no validation.
+            runner.write_text("#!/bin/sh\n" + started + once + "\nproject-tool\n")
+            with patch.dict(os.environ, ANCHOR_PATH_HISTORY=""):
+                for row in (computer, container):
+                    color, text, lines = observe(row)
+                    self.assertEqual((color, history(lines)), ("green", [None]), text)
+                    self.assertEqual(lines[0][0], "runner")
+
+            # A runner with the history line receives the history and scopes it itself.
+            runner.write_text("#!/bin/sh\n" + scoped)
+            for row in (computer, container):
+                with self.subTest(form="history line", row=row.__name__):
+                    verdict.write_text("0")
+                    color, text, lines = observe(row)
+                    self.assertEqual(color, "green", text)
+                    self.assertEqual([line[0] for line in lines], ["runner", "check", "project"])
+                    self.assertEqual(history(lines), [versions])
+                    self.assertEqual(lines[-1], ["project", "none", "none", "none"])
+                    verdict.write_text("2")
+                    color, text, lines = observe(row)
+                    self.assertEqual((color, [line[0] for line in lines]), ("red", ["runner", "check"]))
+
+            # Without a checker file the table has no history. The runner starts unchanged.
+            verdict.write_text("0")
+            checker.unlink()
+            runner.write_text("#!/bin/sh\n" + started + "project-tool\n")
+            for row in (computer, container):
+                color, text, lines = observe(row)
+                self.assertEqual((color, [line[0] for line in lines]), ("green", ["runner", "project"]), text)
+
+    def test_pending_status_without_selector(self):
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "status_base") as base, patch.dict(os.environ):
+            for operation, args, pending, decision, calls, team in self.pending_status_cases("local"):
+                base.return_value = git(team, "rev-parse", "HEAD")
+                for online in (True, False):
+                    if not online:
+                        (self.state / "engine-default").unlink()
+                    for selector in (None, "", "unknown", operation):
+                        if selector is None:
+                            os.environ.pop("ANCHOR_PENDING_STATUS", None)
+                        else:
+                            os.environ["ANCHOR_PENDING_STATUS"] = selector
+                        for content in (None, "{}", decision):
+                            if selector == operation and content == decision:
+                                continue
+                            pending.unlink(missing_ok=True)
+                            if content is not None:
+                                pending.write_text(content)
+                            red, parts, _ = self.table(*args)
+                            self.assertFalse(calls.exists(), (operation, online, selector))
+                            self.assertTrue(set(PARTS[:2]) <= red)
+                            self.assertIn("approv", parts[PARTS[0]][1].lower())
+                            worker.assert_not_called()
+                    pending.write_text(decision)
+                    red, _, _ = self.table(*args)
+                    self.assertEqual(PARTS[1] in red, not online)
+                    self.assertEqual(calls.read_text().splitlines(), ["started"])
+                    calls.unlink()
+                    self.assertEqual(worker.return_value.run_container.call_count, int(online))
+                    worker.reset_mock()
+                    (self.state / "engine-default").touch()
+                pending.unlink()
+                os.environ.pop("ANCHOR_PENDING_STATUS")
+                adopted = self.project / "docs/adopted-repo.md"
+                adopted.unlink()
+                self.assertIn(PARTS[0], self.table(*args)[0])
+                self.assertFalse(calls.exists())
+                adopted.write_text(self.adopted)
+
+    def test_authenticated_pending_status(self):
+        with patch.object(setup_status, "check_container") as worker, patch.dict(os.environ):
+            for operation, args, pending, decision, calls, team in self.pending_status_cases("authenticated"):
+                os.environ["ANCHOR_PENDING_STATUS"] = operation
+                for valid in (False, True):
+                    pending.write_text(decision if valid else "{}")
+                    red, parts, last = self.table(*args)
+                    self.assertEqual({k for k, v in parts.items() if v[0] == "not used"},
+                                     {PARTS[1], PARTS[4], PARTS[5]})
+                    self.assertEqual(red, set() if valid else {PARTS[0]})
+                    self.assertEqual(calls.exists(), valid)
+                    self.assertEqual(last, "Next: /anchor brief" if valid else "Next: /anchor setup")
+                self.assertEqual(calls.read_text().splitlines(), ["started"])
+                calls.unlink()
+                pending.unlink()
+                os.environ.pop("ANCHOR_PENDING_STATUS")
+                revision = commit(self.project)
+                record = dict(roots=[str(self.project), str(team)], versions=[
+                    dict(workflow=revision, code=git(team, "rev-parse", "HEAD"), paths=["tests/**"])])
+                (pending.parent / "approved.json").write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=record)))
+                self.assertEqual(self.table()[0], set())
+                self.assertEqual(calls.read_text().splitlines(), ["started"])
+                calls.unlink()
+                worker.assert_not_called()
+
+    def test_companion_rules_bind_registered_root(self):
+        home, team = self.layout(True)
+        approval = home / "host-inputs/approved.json"
+        approval.parent.mkdir(mode=0o700)
+        base = git(team, "rev-parse", "HEAD")
+        patterns = ["tests/**", "unit tests/*.py"]
+
+        def declare(root, paths, kind, rules=None):
+            (root / "CLAUDE.md").write_text("- Test paths: " + ", ".join(paths) + "\n")
+            settings = root / ".claude/settings.json"
+            settings.parent.mkdir(exist_ok=True)
+            settings.write_text(json.dumps(dict(permissions={kind: [f"Edit({p})" for p in rules or paths]})))
+
+        for kind in ("ask", "deny"):
+            full = [f"/{team}/{p}" for p in patterns]
+            for invalid in (patterns, [p[1:] for p in full], [f"/{team}-other/{p}" for p in patterns],
+                            [full[0], patterns[1]]):
+                declare(self.project, invalid, kind)
+                for op in ("adopt", "relocate"):
+                    with self.assertRaises(ValueError):
+                        setup_status.pending_inputs(self.project, team, op)
+            declare(self.project, full, kind, patterns)
+            with self.assertRaises(ValueError):
+                setup_status.tested_paths(self.project, team)
+            moved = self.root / "moved team"
+            declare(self.project, [f"/{moved}/{p}" for p in patterns], kind)
+            self.assertEqual(setup_status.tested_paths(self.project, moved), patterns)
+            with self.assertRaises(ValueError):
+                setup_status.tested_paths(self.project, team)
+
+        def revision(paths):
+            declare(self.project, paths, "ask")
+            return commit(self.project)
+
+        def dispatch(approved, valid, change_copy=False):
+            data = dict(roots=[str(self.project), str(team)],
+                        versions=[dict(workflow=approved, code=base, paths=patterns)])
+            clean = setup_status.clean_copy
+
+            def copy(repo, target):
+                clean(repo, target)
+                if change_copy and repo == self.project:
+                    declare(target, patterns, "deny")
+
+            for file in (True, False):
+                if file:
+                    approval.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=data)))
+                else:
+                    approval.unlink()
+                with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(data)), \
+                        patch.object(setup_status, "clean_copy", side_effect=copy), \
+                        patch.object(setup_status, "status_base", return_value=base), \
+                        patch.object(setup_status, "review_worker") as worker:
+                    result, _ = setup_status.check_container(team, self.runtime(), home)
+                    self.assertEqual(result, "green" if valid else "red")
+                    if valid:
+                        call = worker.return_value.run_container.call_args
+                        self.assertEqual(call.args[0]["test_paths"], patterns)
+                    else:
+                        worker.assert_not_called()
+
+        relative = revision(patterns)
+        approved = revision(full)
+        dispatch(relative, False)
+        dispatch(approved, True)
+        declare(self.project, patterns, "deny")
+        dispatch(approved, False)
+        commit(self.project)
+        declare(self.project, full, "deny")
+        dispatch(approved, False)
+        commit(self.project)
+        dispatch(approved, False, change_copy=True)
+        dispatch(approved, True)
+
+    def test_status_branch_matches_host_approval(self):
+        shutil.copy2(ROOT / "scripts/anchor_git.py", self.source / "scripts/anchor_git.py")
+        self.pin = commit(self.source)
+        home, team = self.layout(True)
+        for root in (self.project, team):
+            git(root, "config", "--unset-all", f"url.{self.remote}.insteadOf")
+        main = git(team, "rev-parse", "HEAD")
+        git(team, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        (team / "release").write_text("next")
+        release = commit(team)
+        git(team, "push", "-q", self.remote, "HEAD:refs/heads/release")
+        (team / "feature").write_text("candidate")
+        commit(team)
+        (team / ".git/FETCH_HEAD").write_text("preserve\n")
+        real = shutil.which("git")
+        shim = self.tools / "git"
+        shim.write_text(f"""#!/bin/sh
+case " $* " in
+  *" fetch "*|*" ls-remote "*) exec "{real}" -c "url.{self.remote}.insteadOf=https://github.com/acme/app.git" "$@" ;;
+  *) exec "{real}" "$@" ;;
+esac
+""")
+        shim.chmod(0o755)
+        adopted = self.project / "docs/adopted-repo.md"
+        changed = self.adopted.replace("main", "release")
+        path = f"/{team}/tests/**"
+        (self.project / "CLAUDE.md").write_text(f"- Test paths: {path}\n")
+        (self.project / ".claude").mkdir()
+        (self.project / ".claude/settings.json").write_text(json.dumps(
+            dict(permissions=dict(ask=[f"Edit({path})"]))))
+        approved = commit(self.project)
+        private = home / "host-inputs/approved.json"
+        private.parent.mkdir(mode=0o700)
+        clean = setup_status.clean_copy
+
+        def check(revision, expected=None, change_copy=False):
+            decision = dict(roots=[str(self.project), str(team)],
+                            versions=[dict(workflow=revision, code=main, paths=["tests/**"])])
+
+            def copy(repo, target):
+                clean(repo, target)
+                if change_copy and repo == self.project:
+                    (target / "docs/adopted-repo.md").write_text(changed)
+
+            for file in (True, False):
+                if file:
+                    private.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=decision)))
+                else:
+                    private.unlink()
+                before = self.state_of(self.project, team)
+                log = self.state / "docker.log"
+                log.write_text("")
+                with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(decision)), \
+                        patch.object(setup_status, "clean_copy", side_effect=copy), \
+                        patch.object(setup_status, "status_base", wraps=setup_status.status_base) as fetch:
+                    status, detail = setup_status.check_container(team, self.runtime(), home)
+                self.assertEqual(self.state_of(self.project, team), before)
+                self.assertEqual((team / ".git/FETCH_HEAD").read_text(), "preserve\n")
+                if expected is None:
+                    fetch.assert_not_called()
+                    self.assertEqual(status, "red")
+                    self.assertEqual(log.read_text(), "")
+                else:
+                    self.assertEqual(status, "green", detail)
+                    target = self.state / "copy/tree/team"
+                    self.assertEqual(git(target, "rev-parse", "refs/anchor/base"), expected)
+                    self.assertEqual(git(target, "cat-file", "-t", expected), "commit")
+
+        adopted.write_text(changed)
+        next_revision = commit(self.project)
+        check(approved)
+        check(next_revision, release)
+        adopted.write_text(self.adopted)
+        commit(self.project)
+        check(approved, main)
+        check(approved, change_copy=True)
+        for invalid in (changed, self.adopted.split("- Default branch:")[0],
+                        self.adopted + "- Default branch: release\n"):
+            adopted.write_text(invalid)
+            check(approved)
+        adopted.write_text(self.adopted)
+        check(approved, main)
+
+    def test_host_input_location_stays_private(self):
+        runner = self.project / "scripts/run-checks.sh"
+        observed = self.state / "host-input-observed"
+        marker = str(self.root / "private-input-marker")
+        probe = self.tools / "observe-project"
+        probe.write_text("""#!/usr/bin/env python3
+import os, sys
+with open(%r, "a") as stream:
+    print("HOST_INPUTS" in os.environ, os.getenv("PROJECT_SETTING"), os.getenv("ANCHOR_CHECK_JOBS"), file=stream)
+if "HOST_INPUTS" in os.environ:
+    print("unexpected private-input-marker", file=sys.stderr)
+sys.exit(int(os.getenv("FAIL_PROJECT", "0")))
+""" % str(observed))
+        probe.chmod(0o755)
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+
+        def configure(smoke):
+            text = template.replace("{{TEST_COMMAND}}", "observe-project")
+            if smoke is not None:
+                text = text.replace("{{SMOKE_COMMAND}}", smoke)
+            runner.write_text("".join(line for line in text.splitlines(True) if "{{" not in line))
+
+        def verify(*args, failed=False):
+            observed.write_text("")
+            with patch.dict(os.environ, FAIL_PROJECT=str(int(failed))), \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                status, parts, output = self.show(*args)
+            self.assertNotIn("private-input-marker", output + stderr.getvalue())
+            self.assertEqual(os.environ["HOST_INPUTS"], marker)
+            self.assertEqual(set(observed.read_text().splitlines()), {"False chosen 2"})
+            self.assertEqual(status, int(failed), output)
+            self.assertEqual(parts[PARTS[0]][0], "red" if failed else "green")
+
+        with patch.dict(os.environ, HOST_INPUTS=marker, PROJECT_SETTING="chosen", ANCHOR_CHECK_JOBS="2"):
+            self.layout(False, mode="authenticated")
+            configure("observe-project")
+            verify()
+            verify("--full")
+            verify("--upgrade", failed=True)
+            verify("--upgrade")
+            for smoke in ("", None):
+                configure(smoke)
+                verify()
+            runner.write_text("#!/bin/sh\nobserve-project\n")
+            verify("--upgrade")
+            configure("observe-project")
+            (runner.parent / "test_anchor_local.py").write_text(probe.read_text())
+            for args in ([], ["--controller"]):
+                observed.write_text("")
+                direct = subprocess.run([runner, *args], capture_output=True, text=True)
+                self.assertEqual(direct.returncode, 0, direct.stderr)
+                self.assertNotIn("private-input-marker", direct.stdout + direct.stderr)
+                self.assertEqual(set(observed.read_text().splitlines()), {"False chosen 2"})
+
+            pending = self.pending_table("adopt")
+            with patch.object(setup_status, "check_container", return_value=("green", "ok")):
+                verify("--full")
+                team = self.root / "team"
+                record = dict(roots=[str(self.project), str(team)], versions=[
+                    dict(workflow=commit(self.project), code=git(team, "rev-parse", "HEAD"), paths=["tests/**"])])
+                pending.unlink()
+                (pending.parent / "approved.json").write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=record)))
+                os.environ.pop("ANCHOR_PENDING_STATUS")
+                verify()
+
+    def test_relocation_keeps_prior_boundaries(self):
+        from test_pr_candidate import path_history_fixture
+
+        project = self.project
+        old = self.root / "team"
+        approval = path_history_fixture(project, old)
+        team = old.rename(self.root / "moved")
+        approval["roots"][1] = str(team)
+        for name in ("CLAUDE.md", ".claude/settings.json", "docs/adopted-repo.md"):
+            file = project / name
+            file.write_text(file.read_text().replace(str(old), str(team)).replace("../team", "../moved"))
+        home = self.root / "user/.local/share/anchor/projects/moved"
+        local.configure(home, project, team, self.source, self.pin, operation="adopt",
+                        runtimes=[self.runtime()], mode="local",
+                        github=dict(gh=str(self.tools / "gh"), destination="https://github.com/acme/app.git"))
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        pending = private / "pending-status.json"
+        pending.write_text(json.dumps(setup_status.pending_inputs(project, team, "relocate")))
+        saved = private / "approved.json"
+        versions = approval["versions"]
+        calls = []
+
+        def offline(runtime, tree, directory, checks):
+            self.assertEqual(runtime.get("path_history"), versions)
+            env = dict(PATH=os.environ["PATH"], HOME=str(self.root),
+                       ANCHOR_PATH_HISTORY=json.dumps(runtime["path_history"]),
+                       ANCHOR_TEAM_TEST_PATHS="\n".join(runtime["test_paths"]))
+            for cmd in checks:
+                out = subprocess.check_output(cmd, cwd=tree / directory, text=True, env=env)
+                self.assertIn("Portable workflow validation passed", out)
+                self.assertIn("project-ran", out)
+                print(out, file=sys.stderr)
+                calls.append("worker")
+
+        original = setup_status.run_local
+        def observe(command, registered, stream, report):
+            self.assertEqual(setup_status.status_history(registered, team), versions)
+            result = original(command, registered, stream, report)
+            calls.append("local")
+            return result
+
+        with patch.dict(os.environ, ANCHOR_PENDING_STATUS="relocate", ANCHOR_TEST_APPROVAL=""), \
+                patch.object(setup_status, "check_proof", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                patch.object(setup_status, "status_base", return_value=versions[0]["code"]), \
+                patch.object(setup_status, "run_local", side_effect=observe), \
+                patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = offline
+            for source in ("file", "environment"):
+                for record in (approval, dict(approval, roots=["wrong", "roots"]),
+                               dict(approval, versions=[dict(versions[0], paths=["**"]), versions[1]]),
+                               None, approval):
+                    saved.unlink(missing_ok=True)
+                    os.environ["ANCHOR_TEST_APPROVAL"] = ""
+                    if source == "file" and record:
+                        saved.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=record)))
+                    elif record:
+                        os.environ["ANCHOR_TEST_APPROVAL"] = json.dumps(record)
+                    calls.clear()
+                    red = self.table()[0]
+                    if record == approval:
+                        self.assertFalse(red)
+                        self.assertEqual(calls, ["worker", "local"])
+                    else:
+                        self.assertTrue(set(PARTS[:2]) <= red)
+                        self.assertFalse(calls)
+
+    def test_status_checks_real_path_history(self):
+        from test_pr_candidate import path_history_fixture, legacy_history_runner
+        for companion in (False, True):
+            home, team = self.layout(companion)
+            project = self.project
+            record = path_history_fixture(project, team)
+            private = home / "host-inputs/approved.json"
+            private.parent.mkdir(mode=0o700)
+            marker = self.state / "project-results"
+            runner = project / "scripts/run-checks.sh"
+            modern = runner.read_text()
+
+            def offline(runtime, tree, directory, checks):
+                env = dict(PATH=os.environ["PATH"], HOME=str(self.root))
+                if runtime.get("path_history"):
+                    env["ANCHOR_PATH_HISTORY"] = json.dumps(runtime["path_history"])
+                if runtime.get("test_paths"):
+                    env["ANCHOR_TEAM_TEST_PATHS"] = "\n".join(runtime["test_paths"])
+                for cmd in checks:
+                    result = subprocess.run(cmd, cwd=tree / directory, capture_output=True, text=True, env=env)
+                    print(result.stdout, file=sys.stderr)
+                    if result.returncode:
+                        raise subprocess.CalledProcessError(result.returncode, cmd)
+                    if "project-ran" in result.stdout:
+                        marker.write_text("ran")
+
+            def exercise(decision, ok):
+                marker.unlink(missing_ok=True)
+                if file:
+                    private.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=decision)))
+                with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(decision),
+                                ANCHOR_PATH_HISTORY=""), \
+                        patch.object(setup_status, "status_base", return_value=record["versions"][0]["code"]), \
+                        patch.object(setup_status, "review_worker") as worker:
+                    worker.return_value.run_container.side_effect = offline
+                    with tempfile.TemporaryFile(mode="w+") as stream:
+                        try:
+                            passed = setup_status.run_local(setup_status.project_command(project, False), home, stream)
+                        except (ValueError, subprocess.SubprocessError):
+                            passed = False
+                        stream.seek(0)
+                        output = stream.read()
+                    # An older runner validates by itself without the history. In a standalone project
+                    # with changed test paths that validation refuses, as it does without the table.
+                    older_standalone = script != modern and not companion
+                    self.assertEqual(passed, ok and not older_standalone, output)
+                    self.assertEqual("project-ran" in output, ok and not older_standalone)
+                    if ok:
+                        self.assertEqual(output.count("Portable workflow validation passed"),
+                                         2 if script != modern and companion else 1)
+                        result, detail = setup_status.check_container(team, self.runtime(), home, full=False)
+                        self.assertEqual(result, "red" if older_standalone else "green", detail)
+                        self.assertEqual(marker.exists(), not older_standalone)
+
+            for file in (True, False):
+                private.unlink(missing_ok=True)
+                for script in (modern, legacy_history_runner()):
+                    runner.write_text(script)
+                    exercise(record, True)
+                    exercise(dict(record, versions=record["versions"][:1]), False)
+                    exercise(dict(record, roots=["wrong", "roots"]), False)
+                    self.assertEqual(runner.read_text(), script)
+            runner.write_text(modern)
+
+    def pending_layout(self, operation):
+        import hashlib
+
+        home, team = self.layout(True)
+        adoption = self.project / "docs/adopted-repo.md"
+        guide = self.project / "CLAUDE.md"
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        path = f"/{team}/tests/**"
+
+        def declare(pattern):
+            guide.write_text(f"- Test paths: \u0060{pattern}\u0060\n")
+            settings.write_text(json.dumps({"permissions": {"ask": [f"Edit({pattern})"]}}))
+
+        if operation == "adopt":
+            adoption.unlink()
+        else:
+            adoption.write_text(self.adopted.replace("../team", "../old-team"))
+            declare(f"/{self.root}/old-team/tests/**")
+        start = commit(self.project)
+        adoption.write_text(self.adopted)
+        declare(path)
+        tip = git(team, "rev-parse", "HEAD")
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        pending = private / "pending-status.json"
+        record = dict(operation=operation, roots=[str(self.project), str(team)],
+                      heads=[start, tip], branch="main", paths=["tests/**"],
+                      files={str(p.relative_to(self.project)): hashlib.sha256(p.read_bytes()).hexdigest()
+                             for p in (guide, settings, adoption, self.project / "scripts/run-checks.sh")})
+        args = ["--full"] if operation == "adopt" else []
+        log = self.state / "docker.log"
+
+        def authorize(data):
+            pending.write_text(json.dumps(data))
+            pending.chmod(0o600)
+
+        def refuse():
+            log.write_text("")
+            self.assertEqual(setup_status.check_container(team, self.runtime(), home, full=bool(args))[0], "red")
+            self.assertEqual(log.read_text(), "")
+
+        with patch.object(setup_status, "status_base", create=True, return_value=tip), \
+                patch.dict(os.environ, ANCHOR_PENDING_STATUS=operation, ANCHOR_TEST_APPROVAL=""):
+            authorize(record)
+            self.assertEqual(self.table(*args)[0], set())
+            self.assertIn("ANCHOR_TEAM_TEST_PATHS=tests/**", log.read_text())
+            copy = self.state / "copy/tree"
+            self.assertEqual(git(copy / "team", "rev-parse", "refs/anchor/base"), tip)
+            self.assertFalse(list(copy.rglob("pending-status.json")))
+            self.assertNotIn("ANCHOR_PENDING_STATUS", log.read_text())
+            pending.unlink()
+            refuse()
+            fake = self.project / "pending-status.json"
+            fake.write_text(json.dumps(record))
+            refuse()
+            fake.unlink()
+            for key, value in (("roots", [str(team)] * 2), ("heads", [start, "0" * 40]),
+                               ("branch", "other"), ("paths", ["other/**"]), ("operation", "other")):
+                authorize(dict(record, **{key: value}))
+                refuse()
+            authorize(record)
+            with patch.dict(os.environ, ANCHOR_PENDING_STATUS=""):
+                refuse()
+            for file in (guide, settings, adoption, self.project / "scripts/run-checks.sh"):
+                old = file.read_bytes()
+                file.write_bytes(old.replace(b"tests/", b"private/") if b"tests/" in old else old + b"\n")
+                refuse()
+                file.write_bytes(old)
+            real = setup_status.clean_copy
+            def changed(repo, target):
+                real(repo, target)
+                if repo == self.project:
+                    (target / "CLAUDE.md").write_text("- Test paths: other/**\n")
+            with patch.object(setup_status, "clean_copy", changed):
+                refuse()
+            self.assertEqual(self.table(*args)[0], set())
+            new = commit(self.project)
+            refuse()
+            pending.unlink()
+            saved = dict(roots=record["roots"], versions=[dict(workflow=new, code=tip, paths=record["paths"])])
+            (private / "approved.json").write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=saved)))
+            with patch.dict(os.environ, ANCHOR_PENDING_STATUS=""):
+                self.assertEqual(self.table()[0], set())
+
+    def test_pending_adoption_before_commit(self):
+        self.pending_layout("adopt")
+
+    def test_pending_relocation_before_commit(self):
+        self.pending_layout("relocate")
+
+    def test_established_mapping_requires_protections(self):
+        home, team = self.layout(True)
+        base = git(team, "rev-parse", "HEAD")
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        saved = private / "approved.json"
+        guide = self.project / "CLAUDE.md"
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        path = f"/{team}/tests/**"
+        declaration = f"- Test paths: {path}\n"
+        log = self.state / "docker.log"
+
+        def rule(key, pattern=path):
+            settings.write_text(json.dumps(dict(permissions={key: [f"Edit({pattern})"]})))
+
+        def check(revision, valid):
+            decision = dict(roots=[str(self.project), str(team)],
+                            versions=[dict(workflow=revision, code=base, paths=["tests/**"])])
+            for file in (True, False):
+                if file:
+                    saved.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=decision)))
+                    saved.chmod(0o600)
+                else:
+                    saved.unlink()
+                for full in (False, True):
+                    log.write_text("")
+                    with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(decision)), \
+                            patch.object(setup_status, "status_base", return_value=base) as lookup:
+                        status, message = setup_status.check_container(team, self.runtime(), home, full=full)
+                    self.assertEqual(status, "green" if valid else "red", message)
+                    if valid:
+                        lookup.assert_called_once()
+                        self.assertIn("ANCHOR_TEAM_TEST_PATHS=tests/**", log.read_text())
+                    else:
+                        self.assertIn("companion", message.lower())
+                        self.assertEqual(log.read_text(), "")
+
+        guide.write_text(declaration)
+        rule("ask", "other/**")
+        invalid = commit(self.project)
+        rule("ask")
+        approved = commit(self.project)
+        check(invalid, False)  # A later commit cannot supply a missing rule at approval.
+        check(approved, True)
+        rule("allow")
+        commit(self.project)
+        rule("deny")
+        check(approved, False)  # The worktree alone has the repair.
+        commit(self.project)
+        check(approved, True)
+        guide.write_text("# Paths removed\n")
+        commit(self.project)
+        check(approved, False)
+        guide.write_text(declaration)
+        commit(self.project)
+        rule("ask", "wrong/**")
+        check(approved, False)
+        rule("deny")
+        original = setup_status.clean_copy
+        def strip(repo, target):
+            original(repo, target)
+            if repo == self.project:
+                (target / ".claude/settings.json").write_text("{}")
+        with patch.object(setup_status, "clean_copy", strip):
+            check(approved, False)
+        check(approved, True)
+
+    def test_status_fetch_preserves_originals(self):
+        # Use the installed policy. Route only the test URL to the local bare remote.
+        shutil.copy2(ROOT / "scripts/anchor_git.py", self.source / "scripts/anchor_git.py")
+        self.pin = commit(self.source)
+        home, team = self.layout(True)
+        for repo in (self.project, team):
+            git(repo, "config", "--unset-all", f"url.{self.remote}.insteadOf")
+        tip = git(team, "rev-parse", "HEAD")
+        git(team, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        git(team, "update-ref", "refs/remotes/origin/main", tip)
+        (team / "candidate").write_text("branch")
+        candidate = commit(team)
+        (team / ".git/FETCH_HEAD").write_text("preserve\n")
+        path = f"/{team}/tests/**"
+        (self.project / "CLAUDE.md").write_text(f"- Test paths: {path}\n")
+        (self.project / ".claude").mkdir()
+        (self.project / ".claude/settings.json").write_text(json.dumps(
+            {"permissions": {"ask": [f"Edit({path})"]}}))
+        approval = dict(roots=[str(self.project), str(team)], versions=[
+            dict(workflow=commit(self.project), code=tip, paths=["tests/**"])])
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        (private / "approved.json").write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=approval)))
+        upstream = self.root / "upstream"
+        git(self.root, "clone", "-q", "-b", "main", self.remote, upstream)
+        git(upstream, "config", "user.name", "Test")
+        git(upstream, "config", "user.email", "test@example.invalid")
+        real = shutil.which("git")
+        move = self.state / "move"
+        shim = self.tools / "git"
+        shim.write_text(f"""#!/bin/sh
+set -e
+case " $* " in
+  *" fetch "*|*" ls-remote "*)
+    "{real}" -c "url.{self.remote}.insteadOf=https://github.com/acme/app.git" "$@"
+    case " $* " in
+      *" fetch "*" refs/heads/main "*)
+        if [ -f "{move}" ]; then
+          "{real}" -C "{self.remote}" update-ref refs/heads/main "$(cat "{move}")"
+          "{real}" -C "{team}" update-ref refs/heads/concurrent "{candidate}"
+        fi ;;
+    esac ;;
+  *) exec "{real}" "$@" ;;
+esac
+""")
+        shim.chmod(0o755)
+
+        def state():
+            return self.state_of(self.project, team), (team / ".git/FETCH_HEAD").read_bytes()
+
+        def check(expected=None, concurrent=False):
+            before = state()
+            log = self.state / "docker.log"
+            log.write_text("")
+            result, detail = setup_status.check_container(team, self.runtime(), home)
+            if concurrent:
+                self.assertEqual(git(team, "rev-parse", "refs/heads/concurrent"), candidate)
+                git(team, "update-ref", "-d", "refs/heads/concurrent", candidate)
+            self.assertEqual(state(), before)
+            if expected is None:
+                self.assertEqual(result, "red")
+                self.assertEqual(log.read_text(), "")
+            else:
+                self.assertEqual(result, "green", detail)
+                copy = self.state / "copy/tree/team"
+                self.assertEqual(git(copy, "rev-parse", "refs/anchor/base"), expected)
+                self.assertEqual(git(copy, "cat-file", "-t", expected), "commit")
+                self.assertEqual(git(copy, "rev-parse", "HEAD"), candidate)
+                self.assertEqual(git(copy, "remote"), "")
+
+        check(tip)
+        (upstream / "advanced").write_text("advanced")
+        advanced = commit(upstream)
+        git(upstream, "push", "-q", "origin", "main")
+        check(advanced)
+        move.write_text(tip)
+        check(concurrent=True)
+        move.unlink()
+        git(self.remote, "update-ref", "-d", "refs/heads/main")
+        check()
+        git(self.remote, "update-ref", "refs/heads/main", advanced)
+        missing = self.root / "offline"
+        self.remote.rename(missing)
+        check()
+        missing.rename(self.remote)
+        check(advanced)
+
+    def test_companion_mapping_and_base(self):
+        home, team = self.layout(True)
+        path = f"/{team}/tests/**"
+        guide = self.project / "CLAUDE.md"
+        guide.write_text(f"- Test paths: \u0060{path}\u0060\n")
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"permissions": {"ask": [f"Edit({path})"]}}))
+        revision = commit(self.project)
+        base = git(team, "rev-parse", "HEAD")
+        (team / "feature").write_text("new")
+        commit(team)
+        record = dict(roots=[str(self.project), str(team)],
+                      versions=[dict(workflow=revision, code=base, paths=["tests/**"])])
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        approval = private / "approved.json"
+
+        def approve(data):
+            approval.write_text(json.dumps({"ANCHOR_TEST_APPROVAL": data}))
+            approval.chmod(0o600)
+
+        def check(color):
+            before = self.state_of(self.project, team)
+            result, message = setup_status.check_container(team, self.runtime(), home)
+            self.assertEqual(result, color, message)
+            self.assertEqual(self.state_of(self.project, team), before)
+            if color == "red":
+                self.assertIn("companion", message.lower())
+
+        with patch.object(setup_status, "status_base", return_value=base) as lookup, \
+                patch.dict(os.environ, {"ANCHOR_TEST_APPROVAL": "", "ANCHOR_TEAM_TEST_PATHS": "wrong"}):
+            approve(record)
+            check("green")
+            lookup.assert_called_once_with((home, self.project, team), "main", unittest.mock.ANY)
+            self.assertNotEqual(lookup.call_args.args[2], team)
+            self.assertIn("ANCHOR_TEAM_TEST_PATHS=tests/**", (self.state / "docker.log").read_text())
+            snapshot = self.state / "copy/tree/team"
+            self.assertEqual(git(snapshot, "rev-parse", "refs/anchor/base"), base)
+            self.assertNotIn("refs/anchor/base", git(team, "for-each-ref"))
+            (self.state / "docker.log").write_text("")
+            approval.unlink()
+            for tip in (None, base):
+                lookup.return_value = tip
+                check("red")
+            approve(record)
+            lookup.return_value = None
+            check("red")
+            lookup.return_value = base
+            for bad in (dict(record, roots=[str(team)] * 2),
+                        dict(record, versions=[dict(record["versions"][0], workflow="0" * 40)]),
+                        dict(record, versions=[dict(record["versions"][0], paths=["other/**"])])):
+                approve(bad)
+                check("red")
+            approve(record)
+            original = guide.read_text()
+            guide.write_text(original.replace("tests/", "private/"))
+            check("red")
+            guide.write_text(original)
+            copy = setup_status.clean_copy
+
+            def race(repo, target):
+                copy(repo, target)
+                if repo == team:
+                    guide.write_text(original.replace("tests/", "other/"))
+
+            with patch.object(setup_status, "clean_copy", race):
+                self.assertEqual(setup_status.check_container(team, self.runtime(), home)[0], "red")
+            self.assertEqual((self.state / "docker.log").read_text(), "")
+            guide.write_text(original)
+            check("green")
+
+    def test_table_levels(self):
+        self.layout(False)
+        runner = self.project / "scripts/run-checks.sh"
+        legacy = runner.read_text()
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+        marker = self.state / "commands"
+        seen = []
+
+        def run_copy(runtime, tree, directory, checks):
+            seen.append(checks[-1])
+            subprocess.run(checks[-1], cwd=tree / directory, stdout=sys.stderr,
+                           stderr=sys.stderr, check=True)
+
+        def configure(smoke, test="true"):
+            script = template.replace("{{TEST_COMMAND}}", f"echo test >> {marker} && {test}")
+            if smoke is not None:
+                script = script.replace("{{SMOKE_COMMAND}}", smoke)
+            runner.write_text("".join(l for l in script.splitlines(True) if "{{" not in l))
+
+        def check(args, level, red, calls):
+            marker.write_text("")
+            before = self.state_of(self.project)
+            failed, parts, last = self.table(*args)
+            self.assertEqual(failed, set(PARTS[:2]) if red else set())
+            self.assertEqual(self.state_of(self.project), before)
+            for row in PARTS[:2]:
+                self.assertIn(level, parts[row][1].lower())
+            self.assertEqual(marker.read_text().splitlines(), calls)
+            if "--upgrade" in args:
+                self.assertEqual(last, "Next: unchanged")
+
+        with patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = run_copy
+            configure(f"echo smoke >> {marker}", "exit 9")
+            self.assertEqual(len(self.show("--early")[1]), 3)
+            self.assertFalse(seen)
+            check([], "readiness", False, ["smoke"] * 2)
+            check(["--upgrade"], "readiness", False, ["smoke"] * 2)
+            for args in (["--full"], ["--full", "--upgrade"]):
+                check(args, "full", True, ["test", "smoke"] * 2)
+            configure("exit 1")
+            check([], "readiness", True, [])
+            for smoke in (None, ""):
+                configure(smoke)
+                check([], "full", False, ["test"] * 2)
+                configure(smoke, "exit 9")
+                check(["--upgrade"], "full", True, ["test"] * 2)
+            runner.write_text(legacy)
+            check([], "full", False, [])
+            self.assertEqual(seen[-1][-1:], ["./scripts/run-checks.sh"])
+            (self.state / "broken").touch()
+            check([], "full", True, [])
+            (self.state / "broken").unlink()
+            check([], "full", False, [])
+
+    def test_upgrade_keeps_custom_checks(self):
+        skills = ROOT / ".claude/skills/anchor"
+        def commands(text):
+            return [s.split() for s in re.findall(r"\x60python3 scripts/setup_status\.py([^\x60]*)\x60", text)]
+
+        def action(name):
+            return (skills / "actions" / (name + ".md")).read_text()
+
+        upgrade, = commands(action("upgrade").split("8. Install the controller")[1])
+        self.assertEqual(upgrade, ["--upgrade"])
+        runner = self.project / "scripts/run-checks.sh"
+        tool = self.tools / "project-lint"
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+        available = False
+        def isolated(runtime, tree, directory, checks):
+            path = str(self.tools) + os.pathsep + os.defpath if available else os.defpath
+            subprocess.run(checks[-1], cwd=tree / directory, env=dict(os.environ, PATH=path),
+                           stdout=sys.stderr, stderr=sys.stderr, check=True)
+
+        for name in ("setup", "adopt"):
+            home, team = self.layout(name == "adopt")
+            intro, final = action(name).split("\n10. ", 1)
+            repeat = commands(intro)[0]
+            first, = commands(final.split("\n11. ")[0])
+            template = (ROOT / "scripts/run-checks.sh").read_text()
+            if team != self.project:
+                template = template.replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")/../../team"')
+            custom = (template.replace("{{TEST_COMMAND}}", "true").replace("{{LINT_COMMAND}}", "project-lint")
+                      .replace("{{BUILD_COMMAND}}", "true").replace("{{SMOKE_COMMAND}}", "true"))
+            runner.write_text(custom)
+            with patch.object(setup_status, "review_worker") as worker:
+                worker.return_value.run_container.side_effect = isolated
+                available = False
+                self.assertEqual(self.table(*first)[0], {PARTS[1]}, name)
+                available = True
+                self.assertEqual(self.table(*first)[0], set())
+                available = False
+                self.assertEqual(self.table(*repeat)[0], set())
+                current = (home / "current").read_bytes()
+                args = home, self.project, team, self.source, self.pin
+                with patch.object(local, "install", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                    local.configure(*args, operation="upgrade", runtimes=[self.runtime()])
+                self.assertEqual((home / "current").read_bytes(), current)
+                self.assertEqual(local.configure(*args, operation="upgrade",
+                                                 runtimes=[self.runtime()])["pin"], self.pin)
+                self.assertEqual(self.table(*upgrade)[0], set())
+                self.assertEqual(runner.read_text(), custom)
+                runner.write_text(custom.replace("check smoke 'true'", ""))
+                self.assertEqual(self.table(*upgrade)[0], {PARTS[1]})
+                runner.write_text(custom.replace("check smoke 'true'", "check smoke 'false'"))
+                self.assertEqual(self.table(*upgrade)[0], set(PARTS[:2]))
+                runner.write_text(custom)
+                self.assertEqual(self.table(*upgrade)[0], set())
+
+        help_section = (skills / "help.md").read_text().split("## setup / kickoff")[1].split("\n## ")[0]
+        examples = commands(help_section)
+        self.assertIn([], examples)
+        self.assertIn(["--full"], examples)
+        with patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = isolated
+            for args in examples:
+                self.assertEqual(self.table(*args)[0], {PARTS[1]} if "--full" in args else set())
 
     def test_table_shows_what_the_controller_uses(self):
         # AC4: after the installation, an option cannot turn a part green. An early check can try other values.
@@ -893,6 +2768,23 @@ class TableTests(Fixture, unittest.TestCase):
         code, parts, _ = self.show("--early", "--context", "other")
         self.assertEqual((code, set(self.colors(parts).values())), (0, {"green"}))
 
+    def test_status_uses_registered_cpu_budget(self):
+        home, _ = self.layout(True)
+        file = home / "runtimes.json"
+        log = self.state / "docker.log"
+        active = (home / "current").read_bytes()
+        for cpus in (3, 8, 2):
+            file.write_text(json.dumps([dict(self.runtime(), cpus=cpus)]))
+            log.write_text("")
+            with patch.dict(os.environ, ANCHOR_CHECK_JOBS="1", ANCHOR_CPUS="17"):
+                self.assertFalse(self.table("--upgrade")[0])
+            runs = [line.split() for line in log.read_text().splitlines() if "--cpus=" in line]
+            self.assertTrue(runs)
+            for run in runs:
+                self.assertIn(f"--cpus={cpus}", run)
+                self.assertIn("--network=none", run)
+            self.assertEqual((home / "current").read_bytes(), active)
+
     def test_container_uses_the_installed_worker(self):
         # AC3, AC4: the container has the limits of a review. Before the installation, the project's copy has them.
         def limits():
@@ -902,8 +2794,11 @@ class TableTests(Fixture, unittest.TestCase):
             return {word for line in checks for word in line.split() if word.startswith("--cpus")}
 
         (self.project / "docs/adopted-repo.md").unlink()
+        commit(self.project)
         self.table("--image", IMAGE)
         self.assertEqual(limits(), {"--cpus=2"})
+        (self.project / "docs/adopted-repo.md").write_text(self.adopted)
+        commit(self.project)
         for companion in (False, True):
             with self.subTest(companion=companion):
                 self.layout(companion)

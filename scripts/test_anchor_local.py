@@ -893,6 +893,53 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                         observed.assert_not_called()
                     probe.assert_not_called()
 
+    def test_runtime_cpu_budget(self):
+        import json, os, sys
+        import anchor_worker as worker
+        from unittest.mock import patch
+        source, pin = self.distribution()
+        args = self.root / "cpu-home", self.project, self.project
+        pair = local.roots(*args)
+        socket = self.root / "socket"
+        socket.touch()
+        runtime = dict(docker=sys.executable, socket=str(socket), image="sha256:" + "a"*64)
+        with patch.object(worker, "docker", return_value=b"") as docker, \
+                patch.dict(os.environ, ANCHOR_CHECK_JOBS="1", ANCHOR_CPUS="17"):
+            for cpu in (None, 2, 8):
+                docker.reset_mock()
+                profile = runtime if cpu is None else dict(runtime, cpus=cpu)
+                worker.run_container(profile, self.project, ".", [["setup"], ["suite"]])
+                runs = [c.args for c in docker.call_args_list if c.args[1] == "run"]
+                self.assertEqual(len(runs), 3)
+                for argv in runs:
+                    self.assertEqual([x for x in argv[2:] if x.startswith("--cpus=")], [f"--cpus={cpu or 2}"])
+                    for flag in ("--memory=2g", "--pids-limit=256", "--network=none", "--read-only"):
+                        self.assertIn(flag, argv)
+            for bad in (True, False, 0, -1, 1.5, "8", None):
+                docker.reset_mock()
+                profile = dict(runtime, cpus=bad)
+                with self.assertRaises(ValueError):
+                    worker.run_container(profile, self.project, ".", [["suite"]])
+                with self.assertRaises(ValueError):
+                    local.configure(*args, source, pin, operation="setup", runtimes=[profile])
+                docker.assert_not_called()
+                self.assertFalse(args[0].exists())
+
+        with patch("shutil.which", return_value=sys.executable), \
+                patch("subprocess.check_output", return_value=f"unix://{socket}"), \
+                patch.object(worker, "select_runtime"):
+            converted = local.local_profile(dict(image=runtime["image"], cpus=8), pair)
+            self.assertEqual(converted["runtimes"][0]["cpus"], 8)
+        profile = dict(runtime, cpus=8)
+        local.configure(*args, source, pin, operation="setup", runtimes=[profile])
+        for _ in range(2):
+            active = (args[0] / "current").read_bytes()
+            with self.assertRaises(ValueError):
+                local.configure(*args, source, pin, operation="upgrade", runtimes=[dict(runtime, cpus=0)])
+            self.assertEqual((args[0] / "current").read_bytes(), active)
+            local.configure(*args, source, pin, operation="upgrade", runtimes=[profile])
+            self.assertEqual(json.loads((args[0] / "runtimes.json").read_text()), [profile])
+
     def test_worker_before_activation(self):
         # AC1, AC5: only the normal command validates a usable host before calling the installer.
         import io, json, sys
@@ -3016,6 +3063,50 @@ print(json.dumps(dict(q, status="passed", isolated=True)))
                     self.assertEqual(run.returncode == 0, action == "ok", run.stderr)
                     self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], action != "ok")
 
+    def test_protected_read_output_options(self):
+        import os, shutil, subprocess
+        from test_pr_candidate import git
+
+        marker = self.root / "dispatch"
+        shim = self.root / "git"
+        shim.write_text(f"""#!/bin/sh
+case " $* " in
+    *" diff "*) echo dispatched >> "{marker}"; exit 9 ;;
+esac
+exec "{shutil.which("git")}" "$@"
+""")
+        shim.chmod(0o755)
+        for args, _ in self.git_fixture("raise SystemExit(1)"):
+            with local.git_session(*args, default_branch="main") as (active, env):
+                copied = Path(env["ANCHOR_SESSION"]) / "copies/repo"
+                git(args[2], "clone", "--quiet", "--no-local", str(args[2]), str(copied))
+                git(copied, "remote", "remove", "origin")
+                for repo in (args[2], copied):
+                    (repo / "app").write_text("changed\n")
+                    before = git(repo, "show-ref"), (repo / ".git/index").read_bytes()
+                    command = [active.git_policy, "-C", repo, "diff"]
+                    guarded = dict(env, PATH=str(self.root) + os.pathsep + env["PATH"])
+                    target = self.root / "output"
+                    target.unlink(missing_ok=True)
+                    for options in (["--output", str(target)], [f"--output={target}"]):
+                        with self.subTest(repo=repo.name, option=options[0]):
+                            marker.unlink(missing_ok=True)
+                            rejected = subprocess.run([*command, *options], env=guarded, capture_output=True)
+                            self.assertFalse(marker.exists())
+                            self.assertEqual(rejected.returncode, 125)
+                            self.assertEqual(before, (git(repo, "show-ref"), (repo / ".git/index").read_bytes()))
+                            plain = subprocess.check_output(command, env=env)
+                            self.assertIn(b"+changed", plain)
+                            self.assertEqual(plain, subprocess.check_output(
+                                [*command, "--output-indicator-new=+"], env=env))
+                    self.assertFalse(target.exists())
+                    target.write_text("sentinel")
+                    for options in (["--output", str(target)], [f"--output={target}"]):
+                        result = subprocess.run([*command, *options], env=guarded, capture_output=True)
+                        with self.subTest(existing=repo.name, option=options[0]):
+                            self.assertEqual(result.returncode, 125)
+                            self.assertEqual(target.read_text(), "sentinel")
+
     def test_protected_fetch_binds_the_configured_branch(self):
         import os, shutil, subprocess
         from test_pr_candidate import git
@@ -3428,6 +3519,75 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             path.write_bytes(original)
             shutil.rmtree(other)
             commit(project)
+
+    def test_large_isolated_checker(self):
+        import hashlib, json, os, tarfile
+        import anchor_worker as worker
+        import pr_candidate as verifier
+        from unittest.mock import patch
+
+        session = self.root / "session"
+        parent = session / "copies"
+        tree = parent / "candidate/tree"
+        tree.mkdir(parents=True)
+        (tree / "checker").write_text("candidate")
+        (session / "request").write_text(json.dumps(dict(roots=[str(tree)] * 2)))
+        base = "a" * 40
+        source = Path(__file__).with_name("check-starter.sh").read_text() + "\n#" + "x" * 140000
+        binding = dict(base=base, pin=base, protocol=2, digest=hashlib.sha256(source.encode()).hexdigest())
+        q = dict(run_id="2"*32, operation="review", project=str(tree), code=str(tree),
+                 project_commit=base, code_commit=base, validator=source, evidence=binding)
+        runtime = dict(image="sha256:" + "a"*64, setup=[["setup"]], readiness=[["smoke"]])
+        archives, commands, volumes = [], [], set()
+
+        def docker(profile, *args, **kwargs):
+            if args[:2] == ("volume", "create"):
+                volumes.add(args[2])
+            if args[:2] == ("volume", "rm"):
+                volumes.remove(args[2])
+            if args[0] != "run":
+                return b""
+            self.assertLess(max(len(arg.encode()) for arg in args), 131072)
+            if kwargs.get("stdin") is not None:
+                with tarfile.open(fileobj=kwargs["stdin"]) as archive:
+                    self.assertEqual(archive.extractfile("tree/checker").read(), b"candidate")
+                    archives.append(archive.extractfile("checker").read() if "checker" in archive.getnames() else None)
+                return b""
+            self.assertIn("--read-only", args)
+            self.assertTrue(any(arg.endswith(":/work:ro") for arg in args))
+            if kwargs.get("capture"):
+                self.assertEqual(archives[-1], source.encode())
+                self.assertEqual(args[-3:], ("--protected-evidence", base, "."))
+                if interrupt:
+                    raise KeyboardInterrupt
+                return b"anchor-evidence-v2\nWorkflow evidence verified"
+            self.assertIsNone(archives[-1])
+            commands.append(args[args.index("--entrypoint") + 1])
+            return b""
+
+        with patch.object(worker, "docker", docker), patch.object(Path, "cwd", return_value=parent), \
+                patch.object(verifier, "head", return_value=base), patch.object(verifier, "clean"), \
+                patch.object(verifier, "session_base", return_value=base), patch.dict(os.environ), \
+                patch.object(verifier, "GIT", "git"):
+            for bad in ("", source[:-1], source + "changed"):
+                with self.assertRaises(ValueError):
+                    worker.suite(dict(q, validator=bad), session, runtime)
+                self.assertFalse(commands or archives)
+            interrupt = True
+            with self.assertRaises(KeyboardInterrupt):
+                worker.suite(q, session, runtime)
+            self.assertFalse(commands or volumes)
+            interrupt = False
+            for operation in ("review", "merge", "verify"):
+                commands.clear()
+                result = worker.suite(dict(q, operation=operation), session, runtime)
+                self.assertEqual(result["receipt"], binding)
+                self.assertEqual(commands, ["setup", "./scripts/run-checks.sh"])
+                self.assertFalse(volumes)
+            commands.clear()
+            worker.suite(dict(q, operation="readiness"), session, runtime)
+            self.assertEqual(commands, ["setup", "smoke"])
+            self.assertEqual(set(session.iterdir()), {parent, session / "request"})
 
     def test_installed_evidence_check_precedes_project_commands(self):
         import anchor_worker as worker

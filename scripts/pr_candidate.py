@@ -62,20 +62,36 @@ def within(path, root):
     return False
 
 
-def team_repo(project):
-    path = "docs/adopted-repo.md"
-    if not git(project, "ls-tree", "HEAD", "--", path):
-        return project
-    text = git(project, "show", "HEAD:" + path).decode()
-    matches = re.findall(r"(?m)^- Code repo: *`?([^`\r\n]+?)`? *$", text)
-    if len(matches) != 1 or os.path.isabs(matches[0]):
-        raise ValueError("expected one relative Code repo path")
-    team = (project / matches[0]).resolve(strict=True)
-    if (os.path.normpath(matches[0]) != os.path.relpath(team, project)
+def code_repo_path(text):
+    """Count declarations before parsing so an empty duplicate cannot disappear."""
+    lines = [line for line in text.splitlines() if line.startswith("- Code repo:")]
+    if len(lines) == 1:
+        value = lines[0].partition(":")[2].strip()
+        if value.startswith("`") and value.endswith("`"):
+            value = value[1:-1]
+        if value.strip() and "`" not in value and not os.path.isabs(value):
+            return value
+    raise ValueError("expected one relative Code repo path")
+
+
+def declared_repository(project, text, read):
+    name = code_repo_path(text)
+    team = (project / name).resolve(strict=True)
+    if (os.path.normpath(name) != os.path.relpath(team, project)
             or within(team, project) or within(project, team)
-            or Path(os.fsdecode(git(team, "rev-parse", "--show-toplevel")).strip()).resolve() != team):
+            or Path(os.fsdecode(read(team, "rev-parse", "--show-toplevel")).strip()).resolve() != team):
         raise ValueError("expected a separate team repo at its recorded relative path")
     return team
+
+
+def team_repo(project):
+    path = "docs/adopted-repo.md"
+    entry = git(project, "ls-tree", "HEAD", "--", path)
+    if not entry:
+        return project
+    if not entry.startswith(b"100644 blob "):
+        raise ValueError("expected a regular adoption record")
+    return declared_repository(project, git(project, "show", "HEAD:" + path).decode(), git)
 
 
 def snapshot_roots(registered, target):
@@ -672,9 +688,8 @@ def workflow_base(project, team, revision):
         rules = "docs/adopted-repo.md"
         if not git(project, "ls-tree", base, "--", rules).startswith(b"100644 blob "):
             raise ValueError
-        paths = re.findall(r"(?m)^- Code repo: *\x60?([^\x60\r\n]+?)\x60? *$",
-                           git(project, "show", base + ":" + rules).decode())
-        if len(paths) != 1 or os.path.normpath(paths[0]) != os.path.relpath(team, project):
+        name = code_repo_path(git(project, "show", base + ":" + rules).decode())
+        if os.path.normpath(name) != os.path.relpath(team, project):
             raise ValueError
         return base
     except (KeyError, ValueError, TypeError, subprocess.CalledProcessError):

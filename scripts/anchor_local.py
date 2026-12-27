@@ -1680,9 +1680,11 @@ def configure(home, project, team, source, pin, *, operation, runtimes, mode=Non
 
     records = {}
     if mode == "local":
+        from anchor_worker import cpu_option
         if not isinstance(runtimes, list) or not runtimes:
             raise ValueError("restore the approved worker profile and retry")
         for runtime in runtimes:
+            cpu_option(runtime)
             if (not re.fullmatch("sha256:[a-f0-9]{64}", runtime["image"])
                     or any(not Path(runtime[name]).is_absolute() or any(
                         within(Path(runtime[name]), Path(root)) for root in pair)
@@ -1805,6 +1807,7 @@ def local_profile(profile, pair):
         return str(path.resolve())
 
     if "image" in profile:
+        anchor_worker.cpu_option(profile)
         docker = shutil.which("docker")
         if not docker:
             raise ValueError("start an approved local Docker context before setup")
@@ -1816,9 +1819,12 @@ def local_profile(profile, pair):
         runtime = dict(docker=str(Path(docker).resolve(strict=True)),
                        socket=str(Path(endpoint[7:]).resolve(strict=True)), image=profile["image"],
                        setup=profile.get("setup", []), readiness=profile.get("readiness", []))
+        if "cpus" in profile:
+            runtime["cpus"] = profile["cpus"]
         profile["runtimes"] = [runtime]
     runtimes = profile.get("runtimes", [])
     for runtime in runtimes:
+        anchor_worker.cpu_option(runtime)
         for name in ("docker", "socket"):
             independent(runtime[name])
     with tempfile.TemporaryDirectory() as client:

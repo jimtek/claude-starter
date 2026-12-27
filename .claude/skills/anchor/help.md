@@ -8,9 +8,22 @@ Set up the project and its checks. Claude interviews you, fills in `SPEC.md`,
 `REVIEW.md` and CLAUDE.md, and proves that each check can fail. Run it again to
 check or repair a setup.
 
-Setup names missing parts before the first question. At the end, a table shows
-each part as green, red or not used, with the repair for each red part. Print
-the table at any time with `python3 scripts/setup_status.py`.
+Setup names missing parts before the first question. First setup and adoption
+end with full project checks. Run `python3 scripts/setup_status.py --full`
+to repeat them. The table shows each part as green, red or not used, with the
+repair for each red part.
+
+On a finished project, setup requests readiness. Run
+`python3 scripts/setup_status.py` to see it. Both project rows show the
+level that ran. With an older runner or an absent or empty smoke command,
+the table runs full checks. A failed smoke check stays red. A project
+needs at least one project command. Readiness cannot replace a required
+full check. Run `scripts/run-checks.sh` for full verification on this
+computer.
+
+Results appear as checks finish. Repair a red part and repeat the same
+command. If setup is pending, the final Next line suggests `/anchor brief`
+on success or `/anchor setup` on failure. It preserves work in progress.
 
     /anchor setup [path]
 
@@ -26,6 +39,8 @@ Examples:
 
 ## upgrade / upgrade-starter
 Preview starter updates while preserving this project's settings and checks.
+The final table requests readiness and keeps Next unchanged. Repeat it with
+`python3 scripts/setup_status.py --upgrade`. Add `--full` for full checks.
 
     /anchor upgrade [branch or tag]
     /anchor upgrade-starter v1.2.0

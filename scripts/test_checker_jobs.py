@@ -448,6 +448,62 @@ exec "$REAL_GIT" "$@"
             rules["deny"].extend([edit, "Read(private notes/**)"])
             self.assertEqual(run(rules), (0, 2))
 
+    def test_temporary_import_history(self):
+        from test_pr_candidate import commit, git
+
+        tools = self.root / "history"
+        tools.mkdir()
+        executable(tools / "git", """#!/bin/sh
+case " $* " in *" log "*" -- $UNREADABLE "*) exit 128 ;; esac
+exec "$REAL_GIT" "$@"
+""")
+        for companion in (False, True):
+            project, team, history, env = self.workflow_pair(companion)
+            note = "docs/decisions/guide.md"
+            child = "docs/decisions/child.md"
+            (project / "docs/handoff.md").write_text(
+                "@decisions/guide.md\n@docs/decisions/guide.md\n@absent.md\n")
+            commit(project)
+            (project / note).write_text("@child.md\n@docs/handoff.md\n")
+            added = commit(project)
+            (project / child).write_text("private-marker\n")
+            first = commit(project)
+            (project / child).write_text("changed\n")
+            second = commit(project)
+            (project / child).write_text("private-marker\n")
+            third = commit(project)
+            (project / child).unlink()
+            deleted = commit(project)
+            (project / note).unlink()
+            removed = commit(project)
+            expected = [f"REVIEW {git(project, 'rev-parse', '--short', rev)}: loaded instructions: {path}"
+                        for path, changes in [(note, [added, removed]), (child, [first, second, third, deleted])]
+                        for rev in sorted(changes)]
+
+            def check(*args, **overrides):
+                result = subprocess.run(["scripts/check-starter.sh", *args], cwd=project, text=True,
+                                        capture_output=True, env=dict(env, **overrides))
+                self.assertNotIn("private-marker", result.stdout + result.stderr)
+                return result
+
+            protected = ("--protected-evidence", history["code"], os.path.relpath(team, project))
+            broken = check(*protected, PATH=str(tools) + os.pathsep + env["PATH"],
+                           REAL_GIT=shutil.which("git"), UNREADABLE=child)
+            with self.subTest(companion=companion, mode="failed history"):
+                self.assertEqual(broken.returncode, 1, broken.stdout)
+                self.assertIn("cannot read loaded instructions", broken.stdout)
+                self.assertNotIn("anchor-evidence-v2", broken.stdout)
+            for args in [(), ("--portable",), protected]:
+                with self.subTest(companion=companion, mode=args[:1]):
+                    result = check(*args)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("Workflow evidence verified", result.stdout)
+                    lines = [line for line in result.stdout.splitlines()
+                             if "loaded instructions: docs/decisions/" in line]
+                    self.assertEqual(lines, expected)
+                    self.assertNotIn("loaded instructions: absent.md", result.stdout)
+                    self.assertEqual("anchor-evidence-v2" in result.stdout, args == protected)
+
     def test_upgrade_includes_checker_driver(self):
         # Exercise the real upgrade fixture without changing the serial suite.
         checker = ROOT / "scripts/check-starter.sh"

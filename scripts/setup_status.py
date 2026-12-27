@@ -41,11 +41,18 @@ def ask(*command, cwd=None):
         return None
 
 
-def team_repo():
-    """Return the code repo of a companion, or the project itself."""
-    record = PROJECT / "docs/adopted-repo.md"
-    found = re.search(r"(?m)^- Code repo: *`?([^`\r\n]+?)`? *$", record.read_text()) if record.is_file() else None
+def declared_team(text):
+    found = re.search(r"(?m)^- Code repo: *\x60?([^\x60\r\n]+?)\x60? *$", text)
     return (PROJECT / found[1]).resolve() if found else PROJECT
+
+
+def team_repo():
+    """Discovery only. Dispatch checks the record again before either run."""
+    record = PROJECT / "docs/adopted-repo.md"
+    with contextlib.suppress(OSError, ValueError, RuntimeError):
+        if record.resolve() == record and record.is_file():
+            return declared_team(record.read_text())
+    return PROJECT
 
 
 def private_home(team, chosen=None):
@@ -510,7 +517,8 @@ class InputRefusal(LocalDetail):
 
 def dispatch_inputs(team, home, opts):
     """A selector requests pending approval. Its absence does not establish a settled layout."""
-    if team_repo() != team:
+    record = PROJECT / "docs/adopted-repo.md"
+    if record.is_symlink() or record.parent.is_symlink() or team_repo() != team:
         raise ValueError("team changed")
     operation = os.environ.get("ANCHOR_PENDING_STATUS")
     if operation:
@@ -519,7 +527,6 @@ def dispatch_inputs(team, home, opts):
         return pending_companion(team, home, operation, opts.full)
     if home and host_record(home, "pending-status.json") is not None:
         raise ValueError("pending operation missing")
-    record = PROJECT / "docs/adopted-repo.md"
     if team == PROJECT:
         guide = local.read_reference(PROJECT / "CLAUDE.md") or b""
         if not home and (PROJECT / ".git").exists() and local.distribution_git(
@@ -820,6 +827,13 @@ def main(argv=None):
 
     team = team_repo()
     home = private_home(team, opts.home)
+    # A lost working declaration must not hide an existing registration.
+    if not home and team == PROJECT and (PROJECT / ".git").exists() and not opts.early:
+        with contextlib.suppress(OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            prior = declared_team(committed_document("HEAD", "docs/adopted-repo.md").decode())
+            registered = private_home(prior, opts.home) if prior != PROJECT else None
+            if registered:
+                team, home = prior, registered
     # shortcut: checks the first saved engine only, extend it when a project saves several.
     runtime = (saved(home, "runtimes.json") or [None])[0]
     image = runtime["image"] if runtime else opts.image

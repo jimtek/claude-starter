@@ -1631,6 +1631,147 @@ assert json.loads(os.environ["ANCHOR_PATH_HISTORY"]) == %r
             red, _, _, here, copy = run()
             self.assertEqual((red, here, copy), (set(), 1, 1))
 
+    def test_history_decides_before_an_older_runner(self):
+        # The table validates with the approved path history itself. A runner that cannot scope
+        # the history starts unchanged and without it, whatever its text looks like.
+        home, _ = self.layout(False)
+        project = self.project
+        record, verdict = self.state / "record", self.state / "verdict"
+        checker = project / "scripts/check-starter.sh"
+        runner = project / "scripts/run-checks.sh"
+        tool = self.tools / "project-tool"
+        checker.write_text(f"""#!/bin/sh
+printf 'check|%s|%s\\n' "$*" "${{ANCHOR_PATH_HISTORY-none}}" >> '{record}'
+[ -z "${{ANCHOR_PATH_HISTORY-}}" ] || exit "$(cat '{verdict}')"
+""")
+        tool.write_text(f"""#!/bin/sh
+printf 'project|%s|%s|%s\\n' "${{ANCHOR_PATH_HISTORY-none}}" "${{ANCHOR_TEST_APPROVAL-none}}" "${{HOST_INPUTS-none}}" >> '{record}'
+""")
+        (project / "scripts/extra.sh").write_text("#!/bin/sh\nscripts/check-starter.sh --portable\n")
+        for file in (checker, tool):
+            file.chmod(0o755)
+        started = f"""printf 'runner|%s|%s|%s\\n' "$0" "$*" "$(pwd -P)" >> '{record}'\n"""
+        stock = """ANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd) || exit 2
+if [ -f "$ANCHOR_SCRIPTS/check-starter.sh" ]; then
+  status=0
+  "$ANCHOR_SCRIPTS/check-starter.sh" --portable || status=$?
+  [ "$status" = 0 ] || exit "$status"
+fi"""
+        once = "./scripts/check-starter.sh --portable || exit $?"
+        # Each older form and the number of validations that the runner makes itself.
+        older = {"released without a call": (":", 0),
+                 "released with the stock call": (stock, 1),
+                 "one line": (once, 1),
+                 "continued": ("scripts/check-starter.sh \\\n  --portable || exit $?", 1),
+                 "repeated": (once + "\n" + once, 2),
+                 "comment that ends in a backslash": ("# see the notes \\\n" + once, 1),
+                 "path in a variable": ('CHECK=./scripts/check-starter.sh\n"$CHECK" --portable || exit $?', 1),
+                 "second script": ("sh scripts/extra.sh || exit $?", 1)}
+        scoped = ("# anchor-private-history-v1\n" + started + "saved=${ANCHOR_PATH_HISTORY-}\nunset ANCHOR_PATH_HISTORY\n"
+                  'ANCHOR_PATH_HISTORY=$saved ./scripts/check-starter.sh --portable || exit $?\nproject-tool\n')
+        versions = [dict(workflow="1" * 40, code="1" * 40, paths=["tests/**"]),
+                    dict(workflow="2" * 40, code="2" * 40, paths=["new-tests/**"])]
+        setup = ["/bin/sh", "-c", f"""printf 'setup|%s\\n' "${{ANCHOR_PATH_HISTORY-none}}" >> '{record}'"""]
+
+        def offline(runtime, tree, directory, checks):
+            env = dict(PATH=os.environ["PATH"], HOME=str(self.root))
+            if runtime.get("path_history"):
+                env["ANCHOR_PATH_HISTORY"] = json.dumps(runtime["path_history"])
+            for command in checks:
+                subprocess.run(command, cwd=tree / directory, env=env, stdout=sys.stderr, stderr=sys.stderr, check=True)
+
+        def computer():
+            return setup_status.check_computer(full=False, home=home)
+
+        def container():
+            return setup_status.check_container(project, dict(self.runtime(), setup=[setup]), home, full=False)
+
+        def observe(row):
+            """Return the color, the text and what the checker, the runner and the project tool recorded."""
+            record.unlink(missing_ok=True)
+            color, text = row()
+            lines = [line.split("|") for line in record.read_text().splitlines()] if record.exists() else []
+            if row is container and lines[:1] == [["setup", "none"]]:
+                lines = lines[1:]
+            for shared in (text, getattr(text, "repair", "")):
+                self.assertNotIn("new-tests", shared)
+            return color, text, lines
+
+        def history(lines):
+            return [json.loads(line[2]) if line[2] != "none" else None for line in lines if line[0] == "check"]
+
+        with patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(versions), ANCHOR_TEST_APPROVAL="",
+                        HOST_INPUTS="private-place"), \
+                patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = offline
+            for name, (call, own) in older.items():
+                source = "#!/bin/sh\n" + started + call + "\nproject-tool\n"
+                runner.write_text(source)
+                for row in (computer, container):
+                    with self.subTest(form=name, row=row.__name__):
+                        verdict.write_text("0")
+                        color, text, lines = observe(row)
+                        self.assertEqual(color, "green", text)
+                        self.assertIn("Full checks", text)
+                        # The table validates once with the history, and before the runner starts.
+                        self.assertEqual(lines[0], ["check", "--portable", json.dumps(versions)])
+                        self.assertEqual(history(lines), [versions] + [None] * own)
+                        # The runner gets no argument and runs in the project folder, or in its copy.
+                        kind, name, arguments, folder = lines[1]
+                        self.assertEqual((kind, arguments), ("runner", ""))
+                        self.assertEqual((Path(folder) / name).resolve(), Path(folder) / "scripts/run-checks.sh")
+                        self.assertEqual(folder == str(project), row is computer)
+                        if row is computer:
+                            self.assertEqual(name, "./scripts/run-checks.sh")
+                        self.assertEqual(lines[-1], ["project", "none", "none", "none"])
+                        self.assertEqual(len(lines), own + 3)
+                        # A refused history stops the row before the runner.
+                        verdict.write_text("2")
+                        color, text, lines = observe(row)
+                        self.assertEqual(color, "red")
+                        self.assertIn("Portable validation", text)
+                        self.assertEqual(lines, [["check", "--portable", json.dumps(versions)]])
+                        # The same holds for a checker that cannot start.
+                        verdict.write_text("0")
+                        checker.chmod(0o644)
+                        color, text, lines = observe(row)
+                        checker.chmod(0o755)
+                        self.assertEqual((color, lines), ("red", []))
+                        self.assertIn("Portable validation", text)
+                        # After the repair the same fixture passes.
+                        self.assertEqual(observe(row)[0], "green")
+                self.assertEqual(runner.read_text(), source)
+
+            # Without a history the table adds no validation.
+            runner.write_text("#!/bin/sh\n" + started + once + "\nproject-tool\n")
+            with patch.dict(os.environ, ANCHOR_PATH_HISTORY=""):
+                for row in (computer, container):
+                    color, text, lines = observe(row)
+                    self.assertEqual((color, history(lines)), ("green", [None]), text)
+                    self.assertEqual(lines[0][0], "runner")
+
+            # A runner with the history line receives the history and scopes it itself.
+            runner.write_text("#!/bin/sh\n" + scoped)
+            for row in (computer, container):
+                with self.subTest(form="history line", row=row.__name__):
+                    verdict.write_text("0")
+                    color, text, lines = observe(row)
+                    self.assertEqual(color, "green", text)
+                    self.assertEqual([line[0] for line in lines], ["runner", "check", "project"])
+                    self.assertEqual(history(lines), [versions])
+                    self.assertEqual(lines[-1], ["project", "none", "none", "none"])
+                    verdict.write_text("2")
+                    color, text, lines = observe(row)
+                    self.assertEqual((color, [line[0] for line in lines]), ("red", ["runner", "check"]))
+
+            # Without a checker file the table has no history. The runner starts unchanged.
+            verdict.write_text("0")
+            checker.unlink()
+            runner.write_text("#!/bin/sh\n" + started + "project-tool\n")
+            for row in (computer, container):
+                color, text, lines = observe(row)
+                self.assertEqual((color, [line[0] for line in lines]), ("green", ["runner", "project"]), text)
+
     def test_pending_status_without_selector(self):
         with patch.object(setup_status, "review_worker") as worker, \
                 patch.object(setup_status, "status_base") as base, patch.dict(os.environ):

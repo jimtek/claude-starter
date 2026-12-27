@@ -821,6 +821,59 @@ class CandidateTests(unittest.TestCase):
         checker.chmod(0o755)
         return checker
 
+    def test_older_runner_starts_unchanged(self):
+        import os
+        from unittest.mock import patch
+        import setup_status
+
+        project = self.root.resolve() / "standalone"
+        init(project)
+        history = path_history_fixture(project, project)["versions"]
+        runner = project / "scripts/run-checks.sh"
+        current = runner.read_text()
+        notice = "Portable workflow validation passed"
+        work = 'test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" && echo project-ran\n'
+
+        def run():
+            with tempfile.TemporaryFile(mode="w+") as stream:
+                passed = setup_status.run_local(["./scripts/run-checks.sh"], None, stream)
+                stream.seek(0)
+                return passed, stream.read()
+
+        with patch.object(setup_status, "PROJECT", project), \
+                patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history), ANCHOR_TEST_APPROVAL=""):
+            # The table validates with the history. A runner without a validation of its own then runs.
+            runner.write_text("#!/bin/sh\necho runner-started\n" + work)
+            passed, output = run()
+            self.assertTrue(passed, output)
+            self.assertEqual(output.count(notice), 1)
+            self.assertIn("project-ran", output)
+            # An older runner that validates by itself starts unchanged and gets no history. In a standalone
+            # project with changed test paths its own validation refuses, as it does without the table.
+            for call in ('"$ANCHOR_SCRIPTS/check-starter.sh" --portable', "scripts/check-starter.sh \\\n  --portable",
+                         "# see the notes \\\nscripts/check-starter.sh --portable"):
+                source = ('#!/bin/sh\nset -e\necho runner-started\nANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd)\n'
+                          + call + "\n" + work)
+                runner.write_text(source)
+                passed, output = run()
+                self.assertFalse(passed, output)
+                self.assertEqual(output.count(notice), 1, output)
+                self.assertIn("runner-started", output)
+                self.assertIn("test path approval", output)
+                self.assertNotIn("project-ran", output)
+                self.assertEqual(runner.read_text(), source)
+            # A history that the checker refuses stops the row before the runner starts.
+            with patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history[:1])):
+                passed, output = run()
+            self.assertFalse(passed, output)
+            self.assertNotIn("runner-started", output)
+            # The repair is the current runner, which scopes the history itself.
+            runner.write_text(current)
+            passed, output = run()
+            self.assertTrue(passed, output)
+            self.assertEqual(output.count(notice), 1)
+            self.assertIn("project-ran", output)
+
     def test_legacy_portable_continuations(self):
         import os
         from unittest.mock import patch

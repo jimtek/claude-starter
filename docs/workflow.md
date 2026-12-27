@@ -476,6 +476,10 @@ runs the smoke command. An older runner or a missing or empty smoke command
 selects full checks. If smoke fails, repair the cause and repeat the command.
 A failure does not select a second run at a different level.
 
+The table validates the approved test path history before it starts an older
+runner. The older runner's own validation gets no history. If that validation
+fails after a change of test paths, upgrade the runner.
+
 Run `scripts/run-checks.sh` for full project checks here. Use the full table
 to check both environments. Neither readiness nor a focused test replaces
 required full checks. Only the trusted host can reuse eligible results for

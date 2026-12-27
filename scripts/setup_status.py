@@ -490,28 +490,29 @@ class ProjectRun:
         self.command = project_command(root, full)
         self.token = os.urandom(16).hex()
         self.setup = False
-        self.adapted = False
-        self.reporting = False
+        self.reporting = self.scopes_history = False
         with contextlib.suppress(OSError):
-            self.reporting = b"# anchor-report-v1" in (root / self.command[0]).read_bytes().splitlines()
+            lines = (root / self.command[0]).read_bytes().splitlines()
+            self.reporting = b"# anchor-report-v1" in lines
+            self.scopes_history = b"# anchor-private-history-v1" in lines
 
-    def launch(self, command, setup):
+    def launch(self, setup, history):
         self.setup = bool(setup)
-        self.adapted = command != self.command
-        report = self.reporting or self.adapted
-        if not self.setup and not report:
-            return command
+        unscoped = bool(history) and not self.scopes_history
+        if not self.setup and not self.reporting and not unscoped:
+            return self.command
         # Supply the marker to the final command only. Setup commands share
         # the worker's scratch space and log, but cannot select a level.
         start = r'printf "\n%s start\n" "$1"; '
-        if report:
+        if self.reporting:
             start += 'export ANCHOR_STATUS_REPORT="$1"; '
-        return ["/bin/sh", "-c", start + 'shift; exec "$@"', "status", self.token, *command]
+        if unscoped:
+            start += "unset ANCHOR_PATH_HISTORY; "  # An older runner would pass it to project commands.
+        return ["/bin/sh", "-c", start + 'shift; exec "$@"', "status", self.token, *self.command]
 
     def result(self, log):
         token = self.token.encode()
         started = not self.setup
-        launched = not self.adapted
         accepts_level = self.reporting or "--readiness" in self.command
         prefix = token + b" " if self.reporting else b"== project level: "
         with log.open("rb") as stream:
@@ -521,19 +522,19 @@ class ProjectRun:
                     started = True
                 if line == token + b" validation":
                     return "Portable validation", False
-                if started and line == token + b" launched":
-                    launched = True
-                if started and launched and accepts_level and line.startswith(prefix):
+                if started and accepts_level and line.startswith(prefix):
                     level = line[len(prefix):]
                     if level in (b"readiness", b"full"):
                         return level.decode().capitalize() + " checks", True
         if not started:
             return "Worker setup", False
-        if not launched:
-            return "Runner startup", False
         if accepts_level:
             return "Portable validation or runner startup", False
         return "Full checks", True
+
+
+# An older runner cannot scope the history. Validate first, then start it unchanged and without the history.
+PRECHECK = r'''./scripts/check-starter.sh --portable || { status=$?; printf "\n%s validation\n" "$1"; exit "$status"; }'''
 
 
 class InputRefusal(LocalDetail):
@@ -608,7 +609,9 @@ def check_container(team, runtime, home=None, *, full=True, pending=None):
                 setup = [["/bin/sh", "-c", 'unset ANCHOR_PATH_HISTORY; exec "$@"', "setup", *step]
                          for step in setup]
             run = ProjectRun(copies[0], full)
-            launch = run.launch(history_command(copies[0], run.command, history), setup)
+            launch = run.launch(setup, history)
+            if history and not run.scopes_history:
+                setup = [*setup, ["/bin/sh", "-c", PRECHECK, "status", run.token]]
             review_worker(home, team).run_container(dict(runtime, client=str(folder / "client")), tree,
                                                     str(copies[0].relative_to(tree)), [*setup, launch])
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
@@ -713,83 +716,31 @@ def relative_versions(versions):
     return result
 
 
-# Older stock runners invoke the portable checker themselves but never unset
-# its environment. Scope the assignment to that call in a private execution
-# copy. Keep the original $0, arguments, directory and exit status.
-LEGACY_CHECK = r"""
-anchor_report=${ANCHOR_STATUS_REPORT-}
-unset ANCHOR_STATUS_REPORT
-./scripts/check-starter.sh --portable || {
-    status=$?
-    printf '\n%s validation\n' "$anchor_report"
-    exit "$status"
-}
-unset anchor_versions
-anchor_versions=$ANCHOR_PATH_HISTORY
-unset ANCHOR_PATH_HISTORY
-[ -x "$0" ] || exit 1
-# Inspect logical lines, but preserve physical lines, arguments and interpreter.
-file=$(mktemp) || exit 1
-trap 'rm -f "$file"' EXIT
-awk '
-    NR == 1 { shell = $0 == "#!/bin/sh" }
-    {
-        original = line = $0
-        while (sub(/\\$/, "", line)) {
-            if (getline <= 0) { failed = 1; exit 1 }
-            original = original "\n" $0
-            line = line $0
-        }
-        $0 = line
-    }
-    /check-starter[.]sh.*--portable/ && !/^[[:space:]]*#/ {
-        found = 1
-        if (!shell || ($1 != "\"$ANCHOR_SCRIPTS/check-starter.sh\"" &&
-            $1 != "./scripts/check-starter.sh" && $1 != "scripts/check-starter.sh")) exit 1
-        if ($2 != "--portable" || (NF > 2 && $3 != "||")) exit 1
-        print "ANCHOR_PATH_HISTORY=\"$anchor_versions\" " original
-        next
-    }
-    { print original }
-    END { if (!found && !failed) exit 3 }
-' "$0" > "$file"
-case $? in
-    0) echo "Using legacy portable validation with scoped path history." >&2 ;;
-    3) rm -f "$file" || exit 1
-       printf '\n%s launched\n' "$anchor_report"
-       exec "$0" "$@" ;;
-    *) echo "Unsupported portable check. Use the standard runner form and retry." >&2
-       printf '\n%s validation\n' "$anchor_report"
-       exit 1 ;;
-esac
-printf '\n%s launched\n' "$anchor_report"
-( . "$file" )
-"""
-
-
-def history_command(root, command, history):
-    if history and b"# anchor-private-history-v1" not in (root / command[0]).read_bytes().splitlines():
-        return ["/bin/sh", "-c", LEGACY_CHECK, *command]
-    return command
-
-
 def run_local(command, home, stream, report=None):
     env = {key: value for key, value in os.environ.items()
            if key != "HOST_INPUTS" and (not key.startswith("ANCHOR_") or key == "ANCHOR_CHECK_JOBS")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     history = status_history(home, team_repo())
     if history:
-        env["ANCHOR_PATH_HISTORY"] = json.dumps(history)
-    launch = history_command(PROJECT, command, history)
-    if report:
-        report.adapted = launch != command
-        if report.reporting or report.adapted:
-            env["ANCHOR_STATUS_REPORT"] = report.token
-    result = subprocess.run(launch, cwd=PROJECT, env=env, stdin=subprocess.DEVNULL,
-                            stdout=stream, stderr=stream)
-    if report and report.adapted and result.returncode in (126, 127):
-        raise OSError("could not start the adapted runner")
-    return result.returncode == 0
+        shared = dict(env, ANCHOR_PATH_HISTORY=json.dumps(history))
+        if b"# anchor-private-history-v1" in (PROJECT / command[0]).read_bytes().splitlines():
+            env = shared
+        else:
+            # An older runner cannot scope the history. Validate first, then start it unchanged.
+            try:
+                refused = subprocess.run(["./scripts/check-starter.sh", "--portable"], cwd=PROJECT, env=shared,
+                                         stdin=subprocess.DEVNULL, stdout=stream, stderr=stream).returncode
+            except OSError as error:
+                print(error, file=stream, flush=True)
+                refused = True
+            if refused:
+                if report:
+                    print(f"\n{report.token} validation", file=stream, flush=True)
+                return False
+    if report and report.reporting:
+        env["ANCHOR_STATUS_REPORT"] = report.token
+    return subprocess.run(command, cwd=PROJECT, env=env, stdin=subprocess.DEVNULL,
+                          stdout=stream, stderr=stream).returncode == 0
 
 
 def check_computer(*, full=True, home=None):

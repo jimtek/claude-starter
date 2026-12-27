@@ -887,8 +887,7 @@ task_states='
   id != "" && /^- Test commit:/ { first = $4; if (NF != 4 || first !~ /^[0-9a-f]+$/ && first != "none" && first != "pending") first = "invalid" }
   id != "" && /^- Test fixes:/ { fixes = hashes($0) }
   END { flush() }'
-# feature_records DIR NUMBER: prints "<commit> <line>" for each record line of
-# a feature, newest first. Its fields are "Key: value" with " | " between them.
+# Feature records, newest first, tagged with the holding commit.
 feature_records() {
   # A message cannot supply the separator used for the next commit ID.
   separator=$(printf '\001')
@@ -937,8 +936,7 @@ feature_records() {
     [ "$code" = . ] && git merge-base --is-ancestor "$holder" "$base" || exit 1
   done || return 1
   grep -v '^[0-9a-f]* Repeated$' "$inputs/records"
-  # A parallel batch writes its records as JSON in one progress commit. The
-  # helper that writes it needs python3 too.
+  # Batch records are JSON.
   batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || return 1
   [ -n "$batches" ] || return 0
   printf '%s\n' "$batches" |
@@ -1151,7 +1149,6 @@ except Exception:
     sys.exit(1)
 ' "$2" "$code" "$1/tasks.md" "$inputs/$1/tasks.md" "$independent" "$base"
 }
-# A record holds no code. An instruction file tells Claude how to act.
 record_path() {
   case $1 in
     specs/_template/*) return 1 ;;
@@ -1167,7 +1164,6 @@ instruction_path() {
   esac
   return 1
 }
-# field LINE KEY: prints the value of one field of a record line.
 field() {
   printf '%s\n' "$1" | awk -v key="$2: " '
     {
@@ -1180,11 +1176,9 @@ field() {
       }
     }'
 }
-# The code repo holds the commits to examine. A companion names it.
 code=.
 if [ -f "$adopted" ]; then code=${path:-.}; fi
-# The base is the tip of the default branch. A protected snapshot holds it in
-# one ref. A local run trusts the remote-tracking ref.
+# Use the protected base ref or the local remote-tracking tip.
 base=
 protected=no
 if [ "$history" = yes ] && git -C "$code" rev-parse -q --verify HEAD >/dev/null 2>&1; then
@@ -1210,8 +1204,7 @@ base_spec=
 if [ "$code" = . ] && [ -n "$base" ]; then
   base_spec=$(document_at "$base" SPEC.md) || history_failure "the project spec at the base"
 fi
-# Draft templates get structural checks. Removing an approval cannot
-# turn an active project back into a template or authorize delivery.
+# Removing approval cannot restore template status.
 if [ "$code" = . ] && [ "$history" = yes ]; then
   tip_spec=$(document_at "$workflow_head" SPEC.md) || history_failure "the project spec at HEAD"
   if ! printf '%s\n' "$tip_spec" | grep -q "$approved_status"; then
@@ -1441,13 +1434,11 @@ with tempfile.TemporaryDirectory() as tmp:
 PY
 }
 
-# Commit coverage. Each candidate commit needs a record of a done task, unless it
-# merges the default branch or changes only workflow records.
+# Require coverage outside default merges and workflow records.
 if [ "$evidence" != verified ]; then
   :
 elif ! git -C "$code" rev-parse -q --verify HEAD >/dev/null 2>&1; then
-  # A newly adopted team repo may have no commits yet. Never infer that
-  # from a failed HEAD read when the repo has refs or tasks to verify.
+  # Only an empty repo can lack HEAD.
   refs=$(git -C "$code" for-each-ref --count=1) || history_failure "the code refs"
   if [ "$code" = . ] || [ -n "$eligible$refs" ] || ! git -C "$code" symbolic-ref -q HEAD >/dev/null; then
     history_failure "the code revision"
@@ -1480,8 +1471,7 @@ else
   [ "$code" != . ] || workflow_start=$start
   loaded=$(loaded_changes "$workflow_start" "$workflow_head") || history_failure "loaded instructions"
   [ -z "$loaded" ] || printf '%s\n' "$loaded"
-  # Collect the commits that each task record names. An open task names the
-  # start of work in progress.
+  # Collect covered commits and open task roots.
   named=
   roots=
   stubs=
@@ -1491,7 +1481,6 @@ else
   judged=
   integrations=
   older_tasks=0
-  # reaches FIRST LAST: LAST holds FIRST in the history of the code repo.
   brief() { git -C "$code" rev-parse --short "$1"; }
   reaches() { git -C "$code" merge-base --is-ancestor "$1" "$2"; }
   resolve() {
@@ -1503,7 +1492,6 @@ else
     [ "$(git -C "$code" cat-file -t "$oid")" = commit ] || return 1
     printf '%s\n' "$oid"
   }
-  # The "Test paths" patterns, relative to the code repo.
   paths=$(listed_test_paths) || paths=
   if [ "$protected" = yes ] && [ "$code" != . ] && [ -n "${ANCHOR_TEAM_TEST_PATHS-}" ]; then
     paths=$ANCHOR_TEAM_TEST_PATHS
@@ -1519,8 +1507,7 @@ else
       "Run $again"
     exit 1
   fi
-  # A change takes effect after its approved code boundary. Keep those
-  # boundaries with the patterns so later edits cannot relabel earlier work.
+  # Use the paths in force at each code boundary.
   path_versions() {
     python3 -I - "$code" "$start" "$workflow_head" "$base" "$@" <<'PY'
 import json, os, re, subprocess, sys
@@ -1634,8 +1621,7 @@ PY
   else
     versions=
   fi
-  # Keep refusals on the checker output even when a caller captures
-  # the list of non-test files or test corrections in a subshell.
+  # Retain checker output across command substitutions.
   exec 3>&1
   path_history_failure() {
     refuse "test path approval: $1 for $2" \
@@ -1721,9 +1707,7 @@ $stub_paths
 EOF
     echo "REVIEW stub $stub: inspect the code repository with git show --no-ext-diff --no-textconv $stub"
   }
-  # Print each changed criterion as AC1:open or AC1:none. Compare its text and
-  # examples without white space. A row of SCOPES holds the task, its state, its
-  # criteria and the revision of its approved scope.
+  # Compare criteria and examples at each approved scope, ignoring spacing.
   changed_criteria() {
     python3 -I - "$workflow_head" "$1" "$2" <<'PY'
 import re, subprocess, sys
@@ -1746,11 +1730,9 @@ for item, found in sorted(states.items(), key=lambda pair: int(pair[0][2:])):
         print(item + (":open" if "open" in found else ":none"))
 PY
   }
-  # in_force REVISION: the approved scope behind the finished task.
   in_force() { scopes="$scopes
 $id done $criteria $1"; }
-  # A companion records approval and implementation in different histories.
-  # Compare each revision only within its own repository.
+  # Compare revisions within their own histories.
   prior_scope() {
     scope_tip=$(resolve "$1") || return 1
     scope_holder=$2
@@ -1770,8 +1752,7 @@ $id done $criteria $1"; }
     if [ "$code" != . ]; then scope_at=$(host_scope) || return 1; fi
     in_force "$scope_at"
   }
-  # Check only the evidence that can cover a candidate commit. A squash replaces
-  # the commits that a record names.
+  # Squashed records no longer name candidate commits.
   delivered_task() {
     if [ "$code" = . ]; then
       printf '%s\n' "$delivered_tasks" | grep -Fxq "$id" || return 1
@@ -2059,40 +2040,71 @@ PY
 $revision $number $id"
     done
   }
-  # The evidence report can show only printable UTF-8 paths.
-  git_paths() {
-    python3 -I - "$code" "$@" <<'PY'
-import subprocess, sys
-try:
-    repo, *args = sys.argv[1:]
-    op, *options = args
+  # One private, synchronous helper. NUL separates arguments. Replies have
+  # a length and a matching trailer so EOF cannot certify an empty answer.
+  mkfifo "$inputs/query" "$inputs/reply" || history_failure "private pipes"
+  python3 -I - "$code" 6<"$inputs/query" >"$inputs/reply" <<'PY' &
+import json, os, subprocess, sys
+
+repo = sys.argv[1]
+
+def fields():
+    tail = b""
+    while True:
+        block = os.read(6, 65536)
+        if not block:
+            if tail:
+                raise ValueError
+            return
+        *items, tail = (tail + block).split(b"\0")
+        yield from map(os.fsdecode, items)
+
+def paths(op, *args):
     flags = ["--no-renames", "--name-only", "-z"]
-    if op == "log":
-        options = [*options[:-1], *flags, options[-1]]
-    else:
-        options = [*flags, *options]
+    options = [*args[:-1], *flags, args[-1]] if op == "log" else [*flags, *args]
     data = subprocess.check_output(["git", "-C", repo, op, *options, "--"])
-    if data:
-        if not data.endswith(b"\0"):
-            sys.exit(1)
-        names = data[:-1].decode("utf-8").split("\0")
-        if any(not name or not name.isprintable() for name in names):
-            sys.exit(1)
-        sys.stdout.buffer.write("\n".join(dict.fromkeys(names)).encode("utf-8"))
-except (OSError, UnicodeError, subprocess.CalledProcessError):
-    sys.exit(1)
+    if not data:
+        return []
+    if not data.endswith(b"\0"):
+        raise ValueError
+    names = data[:-1].decode().split("\0")
+    if any(not s or not s.isprintable() for s in names):
+        raise ValueError
+    return list(dict.fromkeys(names))
+
+def display(names, sep):
+    def quote(s):
+        if any(c.isspace() or c in ",\"\\" for c in s):
+            return json.dumps(s, ensure_ascii=False)
+        return s
+    return [sep.join(map(quote, names.split("\n")))]
+
+actions = {"paths": paths, "display": display}
+stream = fields()
+for size in stream:
+    key, *args = [next(stream) for _ in range(int(size))]
+    try:
+        lines = actions[key](*args)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        print("failed", flush=True)
+        continue
+    print(len(lines), *lines, key, sep="\n", flush=True)
 PY
+  helper=$!
+  exec 6>"$inputs/query" 7<"$inputs/reply"
+  request() {
+    printf '%s\000' "$#" "$@" >&6 || return 1
+    IFS= read -r remaining <&7 || return 1
+    case $remaining in ''|*[!0-9]*) return 1 ;; esac
+    while [ "$remaining" -gt 0 ]; do
+      IFS= read -r answer <&7 || return 1
+      printf '%s\n' "$answer"
+      remaining=$((remaining-1))
+    done
+    IFS= read -r answer <&7 && [ "$answer" = "$1" ]
   }
-  display_paths() {
-    printf '%s\n' "$1" | python3 -I -c '
-import json, sys
-def display(name):
-    if any(c.isspace() or c in ",\"\\" for c in name):
-        return json.dumps(name, ensure_ascii=False)
-    return name
-print(sys.argv[1].join(display(line.rstrip("\n")) for line in sys.stdin))
-' "$2"
-  }
+  git_paths() { request paths "$@"; }
+  display_paths() { request display "$@"; }
   commit_paths() {
     git_paths diff-tree --no-commit-id -r -m --root "$1"
   }
@@ -2104,8 +2116,7 @@ print(sys.argv[1].join(display(line.rstrip("\n")) for line in sys.stdin))
 $changes
 EOF
   }
-  # Inspect only files touched by the test and its corrections. Always
-  # look up their contents at the last verified test revision.
+  # Check touched files at the last test revision.
   missing_tests() {
     python3 -I - "$code" "$@" <<'PY'
 import re, subprocess, sys
@@ -2176,8 +2187,7 @@ PY
       previous=$full
     done
   }
-  # Keep one terminal record. A later quote of the same standalone record
-  # cannot transfer its ownership from the commit that first recorded it.
+  # Repeating a standalone record cannot transfer ownership.
   record() {
     printf '%s\n' "$mine" | awk -v want="$1" -v standalone="$code" '
       $2 ~ want {
@@ -2838,6 +2848,8 @@ EOF
   if [ "$failures" -eq 0 ] && [ -z "$progress" ]; then
     for short in $integrated; do echo "COVERED $short by integration"; done
   fi
+  exec 6>&- 7<&-
+  wait "$helper" || history_failure "path results"
   if [ -n "$progress" ]; then
     printf 'Commits of an open task:%s\n' "$progress"
     evidence=progress

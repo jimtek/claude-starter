@@ -680,6 +680,76 @@ class StatusTests(Fixture, unittest.TestCase):
         runner.chmod(0o755)
         self.assertEqual(setup_status.check_computer(full=True)[0], "green")
 
+    def legacy_rows(self, history, setup, *args):
+        runtime = dict(self.runtime(), setup=setup)
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "status_history", return_value=history), \
+                patch.object(setup_status, "saved", return_value=[runtime]), \
+                patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_proof", return_value=("green", "ok")):
+            def offline(*values):
+                with patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history)):
+                    self.run_stages(*values)
+            worker.return_value.run_container.side_effect = offline
+            code, parts, output = self.show(*args)
+            self.assertEqual(tuple(parts), PARTS)
+            if "--upgrade" in args:
+                self.assertTrue(output.rstrip().endswith("Next: unchanged"))
+            return code, [parts[key] for key in PARTS[:2]]
+
+    def test_adapted_runner_startup(self):
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        checker = runner.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        calls = self.state / "started"
+        runner.write_text(f'#!/bin/sh\necho started >> "{calls}"\n')
+        setup = [["sh", "-c", "echo ready"]] * 2
+        for history in ([{"paths": ["tests/**"]}], None):
+            for steps in (setup, []):
+                calls.unlink(missing_ok=True)
+                runner.chmod(0o644)
+                code, rows = self.legacy_rows(history, steps, "--full")
+                self.assertEqual(code, 1)
+                self.assertFalse(calls.exists())
+                for color, detail in rows:
+                    self.assertEqual(color, "red")
+                    self.assertIn("startup", detail.lower())
+                    self.assertNotIn("full checks", detail.lower())
+                runner.chmod(0o755)
+                code, rows = self.legacy_rows(history, steps, "--full")
+                self.assertEqual(code, 0, rows)
+                self.assertEqual(calls.read_text().splitlines(), ["started"] * 2)
+                for color, detail in rows:
+                    self.assertIn("full checks", detail.lower())
+        calls.unlink()
+        checker.write_text("#!/bin/sh\nexit 1\n")
+        code, rows = self.legacy_rows([{"paths": ["tests/**"]}], [], "--upgrade")
+        self.assertEqual(code, 1)
+        self.assertFalse(calls.exists())
+        self.assertTrue(all("validation" in message.lower() for _, message in rows))
+
+    def test_full_only_runner_ignores_child_levels(self):
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        checker = runner.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        noise = ["sh", "-c", "echo '== project level: readiness'"]
+        for history in (None, [{"paths": ["tests/**"]}]):
+            for args in ([], ["--upgrade"], ["--full"], ["--full", "--upgrade"]):
+                for status in (1, 0):
+                    runner.write_text(f"#!/bin/sh\nsh -c 'echo == project level: readiness'\nexit {status}\n")
+                    runner.chmod(0o755)
+                    code, rows = self.legacy_rows(history, [noise], *args)
+                    self.assertEqual(code, status, rows)
+                    for color, message in rows:
+                        self.assertEqual(color, "red" if status else "green")
+                        self.assertIn("full checks", message.lower())
+                        self.assertNotIn("readiness", message.lower())
+
     def test_runner_level_after_setup_output(self):
         runner = self.project / "scripts/run-checks.sh"
         runner.parent.mkdir()

@@ -504,6 +504,47 @@ exec "$REAL_GIT" "$@"
                     self.assertNotIn("loaded instructions: absent.md", result.stdout)
                     self.assertEqual("anchor-evidence-v2" in result.stdout, args == protected)
 
+    def test_document_batch_memory(self):
+        from test_pr_candidate import commit
+
+        project, _, history, _ = self.workflow_pair(False)
+        # Profile just the checker's document process, independent of Git and the test driver.
+        source = (project / "scripts/check-starter.sh").read_text()
+        reader = source.split("documents() {", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        program = ("import tracemalloc, subprocess, pathlib, re, sys\ntracemalloc.start()\n"
+                   + reader + "\nprint(tracemalloc.get_traced_memory()[1])")
+
+        def measure(*args):
+            result = subprocess.check_output(["python3", "-I", "-c", program, *args],
+                                             cwd=project, text=True)
+            return int(result.splitlines()[-1])
+
+        size = 16384
+        guide = project / "CLAUDE.md"
+        base = guide.read_text()
+        peaks = {"snapshot": [], "history": []}
+        for i in range(1, 65):
+            content = f"{i} " + "x" * size + "\n"
+            folder = project / f"specs/{i:03d}-sample"
+            folder.mkdir()
+            (folder / "spec.md").write_text("Status: draft\n" + content)
+            (folder / "plan.md").write_text("Status: draft\n" + "y" * size)
+            guide.write_text(base + content)
+            (project / "docs/handoff.md").write_text(content)
+            tip = commit(project)
+            if i in (8, 64):
+                dest = self.root / f"snapshot-{i}"
+                peaks["snapshot"].append(measure("snapshot", dest, tip, "yes"))
+                peaks["history"].append(measure(history["workflow"], tip))
+                files = list((dest / "specs").glob("*/*.md"))
+                self.assertEqual(len(files), 2 * i)
+                for copy in files:
+                    self.assertEqual(copy.read_bytes(), (project / copy.relative_to(dest)).read_bytes())
+        for mode, (small, large) in peaks.items():
+            with self.subTest(mode=mode):
+                # Allow metadata growth, but not a copy of all 56 additional distinct documents.
+                self.assertLess(large - small, 56 * size // 2, (small, large))
+
     def test_upgrade_includes_checker_driver(self):
         # Exercise the real upgrade fixture without changing the serial suite.
         checker = ROOT / "scripts/check-starter.sh"

@@ -304,6 +304,100 @@ run_case "new" pass ':'
         self.assertLess(counts[1][0] - counts[0][0], 9 * 10, counts)
         self.assertLess(counts[1][1] - counts[0][1], 9 * 8, counts)
 
+    def workflow_pair(self, companion):
+        from test_pr_candidate import commit, git, init, path_history_fixture
+
+        folder = self.root / ("pair" if companion else "single")
+        folder.mkdir()
+        project = folder / "workflow"
+        init(project)
+        git(project, "symbolic-ref", "HEAD", "refs/heads/work")
+        team = folder / "team" if companion else project
+        if companion:
+            init(team)
+            (team / "app").write_text("original\n")
+            commit(team)
+        history = path_history_fixture(project, team)["versions"][-1]
+        git(project, "config", "core.hooksPath", ".githooks")
+        git(team, "update-ref", "refs/remotes/origin/main", history["code"])
+        git(team, "update-ref", "refs/anchor/base", history["code"])
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ANCHOR_")}
+        env.update(ANCHOR_PATH_HISTORY=json.dumps([history]), ANCHOR_TEAM_TEST_PATHS="new-tests/**",
+                   ANCHOR_WORKFLOW_REVISION=history["workflow"])
+        return project, team, history, env
+
+    def test_recovery_requires_successful_path_check(self):
+        from test_pr_candidate import commit, git
+
+        tools = self.root / "fault"
+        tools.mkdir()
+        executable(tools / "git", """#!/bin/sh
+case " $* " in
+  *" diff-tree "*" $TESTED "*)
+    case $FAULT in
+      empty) exit 128 ;;
+      partial) printf 'new-tests/one.py\\000'; exit 128 ;;
+    esac ;;
+  *" merge-base --is-ancestor $BOUNDARY $TESTED "*)
+    if [ "$FAULT" = ancestry ]; then exit 128; fi ;;
+esac
+exec "$REAL_GIT" "$@"
+""")
+        for companion in (False, True):
+            project, team, history, env = self.workflow_pair(companion)
+            feature = project / "specs/999-example"
+            feature.mkdir()
+            header = "Status: approved\nApproval: user\n"
+            (feature / "plan.md").write_text(header)
+            (feature / "spec.md").write_text(header + "\n## Criteria\n- AC1: Count words.\n")
+            tasks = feature / "tasks.md"
+            tasks.write_text(header + "\n## T1: Count\n- Criteria: AC1\n- Test commit: none\n- Done: no\n")
+            git(project, "add", "specs")
+            git(project, "-c", "commit.gpgsign=false", "commit", "-qm", "Approve\n\nApproval: user")
+            approval = git(project, "rev-parse", "HEAD")
+            (team / "new-tests").mkdir()
+            (team / "new-tests/one.py").write_text("def test_words(): pass\n")
+            tested = commit(team)
+            (team / "words").write_text("count")
+            built = commit(team)
+            tasks.write_text(tasks.read_text().replace("none", tested).replace("Done: no", "Done: yes"))
+            test, command, reason = "test_words", "python3 new-tests/one.py", "published work"
+            key = "999 T1"
+            git(project, "add", "specs")
+            git(project, "-c", "commit.gpgsign=false", "commit", "-qm",
+                f"Recover\n\nRecovered {key}: Test: {test} | Command: {command} | Earlier: {tested} | "
+                f"Failure: 1 failure | Later: {built} | Result: pass | Decision: accepted, {reason}")
+            entry = dict(test=test, command=command)
+            recovery = dict(before=dict(entry, revision=tested, status=1, count=1, failure="count"),
+                            after=dict(entry, revision=built, status=0, count=1), expected="count",
+                            decision=dict(accepted=True, task=key, revision=built, reason=reason))
+            scope = dict(workflow=approval, code=history["code"], implementation=built)
+            env.update(ANCHOR_CHECK_PLAN=json.dumps({key: dict(entry, recovery=recovery, scope=scope)}),
+                       REAL_GIT=shutil.which("git"), PATH=str(tools) + os.pathsep + env["PATH"],
+                       TESTED=tested, BOUNDARY=history["code"])
+            covered = "COVERED " + git(team, "rev-parse", "--short", tested)
+            protected = ("--protected-evidence", history["code"], os.path.relpath(team, project))
+            cases = [((), "empty"), (("--portable",), "partial"), (protected, "ancestry")]
+            if companion:
+                cases.append((("--portable",), "late"))
+            for args, fault in cases:
+                with self.subTest(companion=companion, fault=fault):
+                    for problem in (fault, ""):
+                        settings = dict(env, FAULT=problem)
+                        if problem == "late":
+                            settings["ANCHOR_PATH_HISTORY"] = json.dumps([dict(history, code=tested)])
+                        result = subprocess.run(["scripts/check-starter.sh", *args], cwd=project,
+                                                env=settings, text=True, capture_output=True)
+                        output = result.stdout
+                        self.assertEqual(result.returncode, int(bool(problem)), output + result.stderr)
+                        self.assertEqual(covered in output, not problem, output)
+                        self.assertEqual("Workflow evidence verified" in output, not problem, output)
+                        self.assertEqual("anchor-evidence-v2" in output,
+                                         not problem and "--protected-evidence" in args, output)
+                        if problem:
+                            self.assertIn("  Correct: ", output)
+                            self.assertIn("  Next: ", output)
+
     def test_upgrade_includes_checker_driver(self):
         # Exercise the real upgrade fixture without changing the serial suite.
         checker = ROOT / "scripts/check-starter.sh"

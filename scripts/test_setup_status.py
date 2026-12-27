@@ -731,6 +731,135 @@ class StatusTests(Fixture, unittest.TestCase):
         self.assertFalse(calls.exists())
         self.assertTrue(all("validation" in message.lower() for _, message in rows))
 
+    def test_stage_follows_the_start_mark(self):
+        # A row names the stage that the table observed. Only the start mark shows that the runner
+        # started. The exit status says pass or fail and nothing else.
+        runner = self.project / "scripts/run-checks.sh"
+        runner.parent.mkdir()
+        checker = runner.with_name("check-starter.sh")
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        checker.chmod(0o755)
+        calls = self.state / "started"
+        begin = f'echo started >> "{calls}"\n'
+        level = 'level=full\n[ "${1-}" != --readiness ] || level=readiness\n'
+        kinds = {"older": begin + "sh -c 'echo == project level: readiness'\n",
+                 "readiness": "# anchor-readiness-v1\n" + begin + level + 'echo "== project level: $level"\n',
+                 "reporting": "# anchor-report-v1\n# anchor-readiness-v1\n" + begin + level
+                              + 'printf \'\\n%s %s\\n\' "$ANCHOR_STATUS_REPORT" "$level"\n'
+                              + "sh -c 'echo == project level: none'\n"}
+        history = [{"paths": ["tests/**"]}]
+        ready = ["sh", "-c", "echo ready"]
+        noise = ["sh", "-c", "echo '== project level: full'; echo '== project level: readiness'"]
+        levels = ("full checks", "readiness checks")
+
+        def write(kind, status=0):
+            runner.write_text("#!/bin/sh\n" + kinds[kind] + f"exit {status}\n")
+            runner.chmod(0o755)
+
+        def expected(kind, args):
+            return "full checks" if kind == "older" or "--full" in args else "readiness checks"
+
+        def starts():
+            found = calls.read_text().splitlines() if calls.exists() else []
+            calls.unlink(missing_ok=True)
+            return len(found)
+
+        # After a recorded start, each exit status belongs to the level that ran.
+        wrong = []
+        for kind in kinds:
+            for status in (1, 2, 125, 126, 127):
+                write(kind, status)
+                for versions in (None, history):
+                    for steps in ([], [noise], [noise, ready]):
+                        for args in ([], ["--full"]):
+                            code, rows = self.legacy_rows(versions, steps, *args)
+                            case = kind, status, bool(versions), len(steps), args
+                            self.assertEqual((code, starts()), (1, 2), case)
+                            for row, (color, detail) in zip(("computer", "container"), rows):
+                                text = detail.lower()
+                                if color != "red" or expected(kind, args) not in text or "startup" in text:
+                                    wrong.append((*case, row, detail[:60]))
+        self.assertEqual(wrong, [])
+
+        # Without a start no row names a level. A runner that cannot start is reported as such.
+        for kind in ("older", "reporting"):
+            for versions in (None, history):
+                for steps in ([], [ready]):
+                    for fault in ("missing", "not executable"):
+                        write(kind)
+                        runner.unlink() if fault == "missing" else runner.chmod(0o644)
+                        code, rows = self.legacy_rows(versions, steps, "--full")
+                        case = kind, bool(versions), len(steps), fault
+                        self.assertEqual((code, starts()), (1, 0), case)
+                        for color, detail in rows:
+                            self.assertEqual(color, "red", case)
+                            self.assertIn("runner startup", detail.lower(), case)
+                            self.assertFalse([name for name in levels if name in detail.lower()], (case, detail))
+                    # After the repair the same fixture gives two green rows.
+                    write(kind)
+                    code, rows = self.legacy_rows(versions, steps, "--full")
+                    self.assertEqual((code, starts()), (0, 2), (kind, bool(versions), len(steps), rows))
+        # A failed setup command stops the container row before the runner.
+        write("older")
+        fail = ["sh", "-c", "echo '== project level: full'; exit 7"]
+        code, rows = self.legacy_rows(None, [ready, fail], "--full")
+        self.assertEqual((code, starts(), rows[0][0], rows[1][0]), (1, 1, "green", "red"))
+        self.assertIn("worker setup", rows[1][1].lower())
+        self.assertFalse([name for name in levels if name in rows[1][1].lower()])
+        # A failed validation is its own stage.
+        checker.write_text("#!/bin/sh\necho '== project level: full'\nexit 1\n")
+        code, rows = self.legacy_rows(history, [], "--full")
+        self.assertEqual((code, starts()), (1, 0))
+        for color, detail in rows:
+            self.assertIn("portable validation", detail.lower())
+            self.assertFalse([name for name in levels if name in detail.lower()])
+        checker.write_text("#!/bin/sh\nexit 0\n")
+        # A worker that fails before the runner shows no start, whatever its exit status is.
+        for kind in ("older", "reporting"):
+            write(kind)
+            for problem in (OSError("no engine"), subprocess.CalledProcessError(125, "docker"),
+                            subprocess.CalledProcessError(1, "docker"), subprocess.CalledProcessError(2, "docker"),
+                            ValueError("verify worker cleanup before retrying")):
+                with patch.object(setup_status, "review_worker") as worker:
+                    worker.return_value.run_container.side_effect = problem
+                    color, detail = setup_status.check_container(self.project, self.runtime())
+                case = kind, repr(problem)
+                self.assertEqual((color, starts()), ("red", 0), case)
+                self.assertIn("worker", detail.lower(), case)
+                self.assertFalse([name for name in levels if name in detail.lower()], (case, detail))
+
+        # A successful run is green at the level that ran. Level text from setup and child commands changes no label.
+        for kind in kinds:
+            write(kind)
+            for versions in (None, history):
+                for steps in ([], [noise]):
+                    for args in ([], ["--upgrade"], ["--full"], ["--full", "--upgrade"]):
+                        code, rows = self.legacy_rows(versions, steps, *args)
+                        case = kind, bool(versions), len(steps), args
+                        self.assertEqual((code, starts()), (0, 2), (case, rows))
+                        for color, detail in rows:
+                            self.assertEqual(color, "green", case)
+                            self.assertIn(expected(kind, args), detail.lower(), case)
+
+        # Kept limit: after the start mark each failure is reported at the level that ran.
+        runner.write_text("#!/nonexistent/interpreter\n")
+        runner.chmod(0o755)
+        code, rows = self.legacy_rows(None, [], "--full")
+        self.assertEqual(code, 1)
+        self.assertIn("runner startup", rows[0][1].lower())
+        self.assertIn("full checks", rows[1][1].lower())
+        write("older")
+
+        def cleanup_fails(*values):
+            self.run_stages(*values)
+            raise ValueError("verify worker cleanup before retrying")
+
+        with patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = cleanup_fails
+            color, detail = setup_status.check_container(self.project, self.runtime())
+        self.assertEqual((color, starts()), ("red", 1))
+        self.assertIn("full checks", detail.lower())
+
     def test_full_only_runner_ignores_child_levels(self):
         runner = self.project / "scripts/run-checks.sh"
         runner.parent.mkdir()

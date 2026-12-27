@@ -1,9 +1,31 @@
 """Exercise the local controller with disposable project and companion roots."""
+import hashlib
+import io
+from itertools import product
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
-from pathlib import Path
+from unittest.mock import Mock, patch
 
+import anchor_git
+from anchor_git import hook_manifest
 import anchor_local as local
+import anchor_worker
+import anchor_worker as worker
+import pr_candidate
+import pr_candidate as verifier
+from pr_candidate import WORKFLOW_FILES
+from test_merge_check import CLAUDE
+from test_pr_candidate import commit, git, init
 
 
 # The published wording is independent of each project's editable template.
@@ -14,8 +36,6 @@ Find the resolution and proof in the commit that marks the task done."""
 
 class LocalTests(unittest.TestCase):
     def interrupted_focused_reviews(self):
-        from test_pr_candidate import commit
-        from unittest.mock import patch
         for args, path in self.review_projects():
             spec = path.with_name("spec.md")
             spec.write_text("Brief path: Accelerated\n" + spec.read_text())
@@ -47,7 +67,6 @@ class LocalTests(unittest.TestCase):
 
     def test_damaged_focused_capture_requires_full_review(self):
         # AC2, AC3. Resume an intact original. Never guess which legacy file to replace.
-        from test_pr_candidate import commit
         for args, path, store, key, run, focused, scopes in self.interrupted_focused_reviews():
             with self.subTest(layout=args[2].name):
                 base = path.read_bytes()
@@ -77,8 +96,6 @@ class LocalTests(unittest.TestCase):
 
     def test_focused_capture_restart_preserves_consent(self):
         # AC3. A full reply has a different key from the interrupted focused reply.
-        import hashlib
-        from unittest.mock import patch
         for args, path, store, key, run, focused, scopes in self.interrupted_focused_reviews():
             with self.subTest(layout=args[2].name):
                 base = path.read_bytes()
@@ -129,8 +146,6 @@ class LocalTests(unittest.TestCase):
 
     def test_history_backup_does_not_authorize_private_recovery(self):
         # AC3. A second interruption on the same heads needs its own consent.
-        import hashlib
-        from unittest.mock import patch
         for args, path, key in self.orphaned_reviews():
             with self.subTest(layout=args[2].name):
                 store = local.LocalEvidence(*args[:3])
@@ -173,8 +188,6 @@ class LocalTests(unittest.TestCase):
 
     def test_recovery_handles_damaged_capture_before_save(self):
         # AC3. The private response may be damaged before tasks.md changes.
-        from test_pr_candidate import git
-        from unittest.mock import patch
         for args, path in self.review_projects():
             store = local.LocalEvidence(*args[:3])
             heads = [git(root, "rev-parse", "HEAD") for root in args[1:3]]
@@ -233,7 +246,6 @@ class LocalTests(unittest.TestCase):
 
     def test_recovery_handles_incomplete_markers(self):
         # AC3. A cut marker is recoverable only at the committed insertion boundary.
-        from unittest.mock import patch
         for args, path, key in self.orphaned_reviews():
             store = local.LocalEvidence(*args[:3])
             complete = path.read_bytes()
@@ -275,8 +287,6 @@ class LocalTests(unittest.TestCase):
 
     def test_registration_refuses_substituted_home(self):
         # AC1, AC2. Switch the requested home immediately before its first open.
-        import os
-        from unittest.mock import patch
         original = os.open
         for team in (self.project, self.team):
             for populated in (False, True):
@@ -306,8 +316,6 @@ class LocalTests(unittest.TestCase):
 
     def test_push_requires_approved_remote_head(self):
         # AC2, AC4. Change the bare ref after the last check, at Git invocation.
-        import os, shlex, shutil, subprocess
-        from test_pr_candidate import commit, git
         worker = 'import json\nprint(json.dumps(dict(json.load(sys.stdin), isolated=True, status="passed")))'
         real = shlex.quote(shutil.which("git"))
         shim, marker = self.root / "git", self.root / "attempt"
@@ -352,7 +360,6 @@ exec {real} "$@"
 
     def test_push_preserves_fast_forward_only(self):
         # AC4, AC5. Even approval of a divergent head cannot authorize rewriting it.
-        from test_pr_candidate import git
         for args, path, remote in self.publications():
             repo = args[2]
             ref = "refs/heads/topic"
@@ -385,9 +392,6 @@ exec {real} "$@"
 
 
     def merge_projects(self):
-        import os, json, shutil, subprocess, sys
-        from test_merge_check import CLAUDE
-        from test_pr_candidate import commit, git
         # Route the policy's HTTPS base fetch to a local branch in this fixture.
         shim = self.root / "git"
         shim.write_text('#!/bin/sh\ncase " $* " in\n'
@@ -448,8 +452,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
 
     def test_installed_current_work_merge(self):
         # AC2, AC4, AC5. Stop the original attempt after a separately approved merge.
-        import json
-        from test_pr_candidate import git
         for args, command, head, base, marker in self.merge_projects():
             repo = args[2]
             if args[1] != repo:
@@ -471,7 +473,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
 
     def test_installed_merge_refusals(self):
         # AC2, AC4. Declines, changed inputs and failures never reach PR submission.
-        from test_pr_candidate import git
         for args, command, head, base, marker in self.merge_projects():
             repo = args[2]
             def rejected(consent):
@@ -508,8 +509,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
 
     def test_planning_routes_final_decisions(self):
         # AC1, AC3, AC5. Test the shipped instructions and the installed private pipe.
-        import json, subprocess, sys
-        from test_pr_candidate import git
         root = Path(__file__).resolve().parents[1]
         chart = (root / ".claude/skills/anchor/actions/chart.md").read_text()
         self.assertIn("`decide`", chart)
@@ -567,7 +566,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
 
 
     def orphaned_reviews(self):
-        from test_pr_candidate import git, commit
         for args, path in self.review_projects():
             spec = path.with_name("spec.md")
             spec.write_text("Brief path: Accelerated\n" + spec.read_text())
@@ -588,7 +586,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
 
     def test_review_recovers_without_original(self):
         # AC2–5. Recovery needs consent, preservation and a new full response.
-        from unittest.mock import patch
         for args, path, key in self.orphaned_reviews():
             saved = path.read_bytes()
             store = local.LocalEvidence(*args[:3])
@@ -635,8 +632,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
 
     def test_review_recovery_preserves_conflicts(self):
         # AC3. No backup failure or intervening edit may consume a review.
-        from unittest.mock import patch
-        from test_pr_candidate import git
         for args, path, key in self.orphaned_reviews():
             saved = path.read_bytes()
             def run(**options):
@@ -666,9 +661,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
 
     def test_registration_creates_private_parents(self):
         # AC1, AC2. A fresh installation has no Anchor directories yet.
-        import io, json, sys
-        from unittest.mock import patch
-        import anchor_worker
         source, pin = self.distribution()
         runtime = dict(docker="/bin/echo", socket=str(self.root/"socket"), image="sha256:"+"a"*64)
         before = self.root.stat().st_mode
@@ -704,8 +696,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
 
     def test_registration_refuses_redirected_parents(self):
         # AC1, AC2. Redirect immediately before the last mkdir.
-        import os
-        from unittest.mock import patch
         for team in (self.project, self.team):
             parent = self.root / ("base-" + team.name)
             home = parent / "private"
@@ -744,8 +734,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         self.team.mkdir()
 
     def distribution(self):
-        from test_pr_candidate import init, commit
-        from pr_candidate import WORKFLOW_FILES
         source = self.root / "distribution"
         init(source)
         for name in (*WORKFLOW_FILES, "scripts/anchor_local.py"):
@@ -761,7 +749,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         return source, commit(source)
 
     def git_fixture(self, worker):
-        from test_pr_candidate import git, commit
         source, _ = self.distribution()
         script = source / "scripts/anchor_git.py"
         script.write_bytes(Path(__file__).with_name("anchor_git.py").read_bytes())
@@ -783,7 +770,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
             local.register(*args)
             # Direct controller tests have no network remote. Stand in for
             # the host lookup only when the caller supplied no merge result.
-            from unittest.mock import patch
             with patch.object(local, "default_check_base", create=True,
                               side_effect=lambda *_: git(team, "rev-parse", "HEAD")):
                 yield args, local.install(*args, source, pin)
@@ -809,7 +795,6 @@ print(json.dumps(dict(q, isolated=True, status="passed", **({{}} if hook else {{
         return heads, "Reviewer output\n" + entry + "\nEnd", entry
 
     def review_projects(self):
-        from test_pr_candidate import commit
         feature = "specs/001-demo"
         worker = '''import json
 q = json.load(sys.stdin)
@@ -840,7 +825,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         return dict(run_id=request["run_id"], entry=entry, response="Local review\n" + entry)
 
     def save_fixture_review(self, args, path, blocker=False):
-        from test_pr_candidate import git, commit
         store = local.LocalEvidence(*args[:3])
         heads = [git(repo, "rev-parse", "HEAD") for repo in args[1:3]]
         req = dict(project=args[1], code=args[2], round=path.read_text().count("local full review") + 1,
@@ -854,7 +838,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         return key
 
     def publications(self):
-        from test_pr_candidate import git
         fixture = self.git_fixture
         def with_hooks(worker):
             return fixture(worker.replace("clean=True,", "**({} if '--anchor-hook' in sys.argv else {'clean': True}),"))
@@ -869,9 +852,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_discovery_before_probe(self):
         # AC1, AC2: do not execute discovered tools or contact sockets under either root.
-        import io, json, sys
-        from unittest.mock import patch
-        import anchor_worker
         source, pin = self.distribution()
         trusted = self.root / "docker"
         trusted.touch()
@@ -894,9 +874,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                     probe.assert_not_called()
 
     def test_runtime_cpu_budget(self):
-        import json, os, sys
-        import anchor_worker as worker
-        from unittest.mock import patch
         source, pin = self.distribution()
         args = self.root / "cpu-home", self.project, self.project
         pair = local.roots(*args)
@@ -942,9 +919,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_worker_before_activation(self):
         # AC1, AC5: only the normal command validates a usable host before calling the installer.
-        import io, json, sys
-        from unittest.mock import patch
-        import anchor_worker
         source, pin = self.distribution()
         for team in (self.project, self.team):
             home = self.root / ("profile-"+team.name)
@@ -971,8 +945,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_setup_registers_local_final_review(self):
         # AC1, AC5: installation and subsequent discovery are normal commands.
-        import json, subprocess, sys
-        from test_pr_candidate import commit, init
         source, _ = self.distribution()
         for script in ("anchor_git.py", "anchor_worker.py"):
             (source / "scripts" / script).write_bytes(Path(__file__).with_name(script).read_bytes())
@@ -1014,11 +986,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_companion_hook_selection(self):
         # AC4: an adopted companion keeps starter files but disables its hook path.
-        import anchor_worker
-        from unittest.mock import patch
-        import pr_candidate as verifier
-        from test_pr_candidate import git, init, commit
-        from anchor_git import hook_manifest
         repo = self.project / "private"
         init(repo)
         git(repo, "branch", "-M", "main")
@@ -1041,7 +1008,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     @staticmethod
     def hook_copy(repo, target):
-        from test_pr_candidate import git
         copy = target / "tree" / "repo"
         copy.parent.mkdir(parents=True)
         git(target, "clone", "-q", str(repo), str(copy))
@@ -1049,7 +1015,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_adoption_metadata(self):
         # AC2, AC4: preserve disabled starter pushes and editor metadata.
-        from test_pr_candidate import git
         for args, _ in self.git_fixture(""):
             git(args[1], "config", "remote.starter.pushurl", "DISABLED")
             git(args[2], "config", "branch.topic.vscode-merge-base", "origin/main")
@@ -1058,7 +1023,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_private_publication_fields(self):
         # AC5: validate both fields before contacting the PR host.
-        from test_pr_candidate import git
         for args, path, remote in self.publications():
             if args[1] == args[2]:
                 continue
@@ -1073,8 +1037,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_host_https_transport(self):
         # AC4: simulate a private remote with no real network or credential access.
-        import os, json, subprocess, shutil
-        from test_pr_candidate import git
         url = "https://github.com/example/project.git"
         shim = self.root / "git"
         shim.write_text("#!/bin/sh\n" + r'''
@@ -1105,8 +1067,6 @@ esac
 
     def state_writing_cli(self, home, team, remote):
         """Register a GitHub CLI that writes its state file like gh. Serve the HTTPS remote from a local one."""
-        import json, shutil, sys
-        from test_pr_candidate import git
         url = "https://github.com/example/project.git"
         log = self.root / "gh-log"
         log.write_text("")
@@ -1143,9 +1103,6 @@ os.execv(real, [real, *args])
         return url, log
 
     def check_cli_state(self, args, log):
-        import os
-        import pwd
-        from test_pr_candidate import git
         for repo in args[1:3]:
             self.assertEqual(git(repo, "status", "--porcelain", "--untracked-files=all", "--ignored"), "")
         lines = log.read_text().splitlines()
@@ -1165,8 +1122,6 @@ os.execv(real, [real, *args])
 
     def test_github_cli_state_stays_outside_checkout(self):
         # AC1, AC3: a read of the remote head leaves both repos clean.
-        import os, subprocess
-        from test_pr_candidate import git
         for args, _ in self.git_fixture(""):
             with self.subTest(layout=args[2].name):
                 remote = self.root / ("state-remote-" + args[2].name)
@@ -1183,9 +1138,6 @@ os.execv(real, [real, *args])
 
     def test_publication_continues_after_github_cli_writes_state(self):
         # AC1, AC2: the push leaves both repos clean and publication reaches the pull request step.
-        import os
-        from unittest.mock import patch
-        from test_pr_candidate import git
         for args, path, remote in self.publications():
             with self.subTest(layout=args[2].name):
                 url, log = self.state_writing_cli(*args[::2], remote)
@@ -1205,7 +1157,6 @@ os.execv(real, [real, *args])
 
     def test_private_main_bookkeeping(self):
         # AC4, AC5: private progress stays on companion main, never the team default branch.
-        from test_pr_candidate import git
         for args, path, remote in self.publications():
             if args[1] == args[2]:
                 continue
@@ -1227,7 +1178,6 @@ os.execv(real, [real, *args])
 
     def test_local_publication_requires_exact_approval(self):
         # AC4: a decision belongs only to the displayed operation.
-        from test_pr_candidate import git
         for args, path, remote in self.publications():
             options = dict(default_branch="main", title="Improve checks", body="Tested locally",
                            lookup=lambda route: None, submit=lambda *a: self.fail("unexpected PR"))
@@ -1249,7 +1199,6 @@ os.execv(real, [real, *args])
             self.assertFalse(git(remote, "branch", "--list"))
 
     def existing_requests(self, advance=False):
-        from test_pr_candidate import git
         for args, path, remote in self.publications():
             team = args[2]
             old = git(team, "rev-parse", "HEAD")
@@ -1265,7 +1214,6 @@ os.execv(real, [real, *args])
 
     def test_local_pr_approves_existing_text_update(self):
         # AC4, AC5. Reconcile a lost reply by checking the content and the same PR number.
-        from test_pr_candidate import git
         for args, request, lookup in self.existing_requests(advance=True):
             with self.subTest(layout=args[2].name):
                 revision = git(args[2], "rev-parse", "HEAD")
@@ -1295,7 +1243,6 @@ os.execv(real, [real, *args])
 
     def test_local_push_rechecks_pr_after_hook(self):
         # AC4. The hook worker signals a competing host edit without relying on timing.
-        from test_pr_candidate import commit, git
         marker = self.root / "hook-ran"
         fixture = self.git_fixture
         def signal(worker):
@@ -1343,7 +1290,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_private_ids_stop_local_publication(self):
         # AC5. Reject copied private references before contacting the service.
-        from test_pr_candidate import git
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1381,7 +1327,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_companion_drafts_protect_other_features_and_allow_public_numbers(self):
         # AC5. A draft may quote a different feature's test summary or commit subject.
-        from test_pr_candidate import commit
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1407,7 +1352,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_companion_numbered_headings_stop_before_pr_lookup(self):
         # AC5. Copied headings and commit subjects may name any companion feature.
-        from test_pr_candidate import commit
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1436,7 +1380,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_companion_drafts_check_committed_headings_and_subjects(self):
         # AC5. Use the actual private text, including older punctuation and word order.
-        from test_pr_candidate import git
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1490,7 +1433,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_copied_task_titles_and_public_issue_text(self):
         # AC5. A task can refer to a different feature. Public words can begin with an ID.
-        from test_pr_candidate import commit
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1519,7 +1461,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_formatted_references_and_older_companion_revisions(self):
         # AC5. The private commit predates review and is absent from the feature history.
-        from test_pr_candidate import git
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1547,7 +1488,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_private_sentences_and_public_issue_priorities(self):
         # AC5. The same line may contain several independent handoff sentences.
-        from test_pr_candidate import commit
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1577,7 +1517,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_draft_and_private_records_normalize_filenames_together(self):
         # AC5. File names are public, but handoff text containing them can be private.
-        from test_pr_candidate import commit
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1606,7 +1545,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_private_records_without_feature_numbers_and_shared_paths(self):
         # AC5. Match structured private records even when the feature number is absent.
-        from test_pr_candidate import commit
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1645,7 +1583,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_formatted_paths_and_pending_records_before_approval(self):
         # AC5. Compare the verified pending record before publishing its bookkeeping.
-        from test_pr_candidate import commit, git
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -1687,9 +1624,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_copied_marked_finding_stops_publication(self):
         # AC19. Compare the description even when the draft omits the review marker.
-        from itertools import product
-        from unittest.mock import Mock
-        from test_pr_candidate import commit, git
 
         findings = (
             ("I1 [AC1]: Unconfirmed.", "Export may lose rows. Compare row counts."),
@@ -1740,9 +1674,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_private_statements_and_reasons_stop_publication(self):
         # AC24. A finding and its check can each disclose private information.
-        from itertools import product
-        from unittest.mock import Mock
-        from test_pr_candidate import commit, git
 
         concern = "Export may lose rows."
         check = "Compare row counts."
@@ -1783,7 +1714,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                     current, contents = local.committed_inputs(project, team, feature)
                     proof = local.LocalEvidence(*args[:3])
                     if pending:
-                        import pr_candidate
                         _, _, added = pr_candidate.final_review(project, team, feature, saved.decode(), proof)
                     else:
                         self.assertEqual(local.local_coverage((project, team), feature, proof), current)
@@ -1816,8 +1746,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_quoted_review_statements_stop_publication(self):
         # AC24. Check both sides of each boundary, including nested closing marks.
-        from itertools import product
-        from test_pr_candidate import commit, git
 
         sentences = ('Export reports "All rows saved."', "Compare row counts.",
                      "Sync reports “Retry later!”", "Inspect the queue.",
@@ -1845,7 +1773,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                     current, contents = local.committed_inputs(project, team, feature)
                     proof = local.LocalEvidence(*args[:3])
                     if pending:
-                        import pr_candidate
                         _, _, added = pr_candidate.final_review(project, team, feature, saved.decode(), proof)
                     else:
                         self.assertEqual(local.local_coverage((project, team), feature, proof), current)
@@ -1870,8 +1797,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 self.assertEqual(git(request["route"]["destination"], "rev-parse", "topic"), request["revision"])
 
     def test_decision_label_format_does_not_change_private_fields(self):
-        from itertools import product
-
         prefixes = [f"- Accepted {'f' * size} round 4 I3: " for size in (40, 64)]
         prefixes.append("  - I3 accepted as a known limit (user): ")
         labels = ["Reason:", "**Reason:**", "REASON :", "_Reason_:", "__Reason:__", "[Reason](guide.md):"]
@@ -1886,8 +1811,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_decision_fields_stop_publication(self):
         # AC24. Vary the decision prefix independently of its content.
-        from itertools import product
-        from test_pr_candidate import commit, git
 
         decisions = [
             "Keep exports disabled.",
@@ -1939,8 +1862,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_review_fields_stop_publication(self):
         # AC24. Test each private field without its label or neighboring fields.
-        from itertools import product
-        from test_pr_candidate import commit, git
 
         observation = "The archive excludes pending invoices."
         reason = "The exporter is disabled."
@@ -1986,8 +1907,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                 self.assertEqual(git(request["route"]["destination"], "rev-parse", "topic"), request["revision"])
 
     def test_review_content_survives_presentation_changes(self):
-        from itertools import product
-        from test_pr_candidate import commit
         for args, path in self.review_projects():
             if args[1] == args[2]:
                 continue
@@ -2008,7 +1927,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_private_review_records_are_identified_by_section(self):
         # AC5. Protect earlier decisions and alternate wording without matching public prose elsewhere.
-        from test_pr_candidate import commit
         for args, request, lookup in self.existing_requests():
             if args[1] == args[2]:
                 continue
@@ -2039,7 +1957,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_public_review_instructions_in_companion_drafts(self):
         # AC5. Published instructions are public only at the start of Reviews.
-        from test_pr_candidate import commit
         current = CURRENT_REVIEW_INTRODUCTION
         introductions = (
             current,
@@ -2139,7 +2056,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_local_pr_retry_reuses_matching_request(self):
         # AC4, AC5: recover after a successful write with a lost reply.
-        from test_pr_candidate import git
         for args, path, remote in self.publications():
             writes = []
             def submit(route, previous, title, body, revision):
@@ -2164,7 +2080,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_publication_pending_entry(self):
         # AC4: keep an exact uncommitted review on decline, commit only on approval.
-        from test_pr_candidate import git
         for args, path, remote in self.publications():
             old = git(args[1], "rev-parse", "HEAD")
             heads = [git(root, "rev-parse", "HEAD") for root in args[1:3]]
@@ -2192,9 +2107,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_captured_delta_target(self):
         # AC4: always compare the revision returned to the caller.
-        from unittest.mock import patch
-        import pr_candidate as verifier
-        from test_pr_candidate import git, commit
         original = verifier.check_delta
         for args, path in self.review_projects():
             with self.subTest(layout=args[2].name):
@@ -2219,7 +2131,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_exact_local_entry(self):
         # AC3, AC4: compare evidence before blank-line normalization.
-        from test_pr_candidate import commit
         for args, path in self.review_projects():
             with self.subTest(layout=args[2].name):
                 self.save_fixture_review(args, path)
@@ -2230,7 +2141,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_local_history_checks_each_parent(self):
         # AC4: a clean endpoint cannot hide a reverted side branch.
-        from test_pr_candidate import git, commit
         for args, path in self.review_projects():
             repo = args[2]
             self.save_fixture_review(args, path)
@@ -2248,7 +2158,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
 
     def test_local_pr_requires_matching_original(self):
         # AC3, AC4: decisions and local text cannot waive blockers or replace originals.
-        from test_pr_candidate import commit
         for args, path in self.review_projects():
             self.save_fixture_review(args, path, blocker=True)
             with self.assertRaisesRegex(ValueError, "blocker"):
@@ -2291,10 +2200,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
             self.assertFalse(Path(calls[0]["project"]).exists())
 
     def mapped_reviews(self):
-        import hashlib
-        import json
-        from test_pr_candidate import commit, git
-
         for args, tasks in self.review_projects():
             home, project, team, feature = args
             runner = project / "scripts/run-checks.sh"
@@ -2326,9 +2231,6 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
             yield args, tasks, profile, heads
 
     def mapped_publications(self):
-        from test_pr_candidate import git
-        from unittest.mock import patch
-
         # Signal the post-hook lookup without races or a real network destination.
         marker = self.root / "push-hook"
         fixture = self.git_fixture
@@ -2368,8 +2270,6 @@ if q.get("argv", [None])[0] == "push":
             yield args, remote, review, publish, marker
 
     def test_publication_rechecks_changed_coverage_inputs(self):
-        from test_pr_candidate import git, commit
-        from unittest.mock import patch
         for args, remote, review, publish, marker in self.mapped_publications():
             home, project, team, feature = args
             earlier = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
@@ -2392,8 +2292,6 @@ if q.get("argv", [None])[0] == "push":
 
     def test_publication_reuses_verified_groups(self):
         # AC1, AC2. Full review with pending bookkeeping, then a committed targeted review.
-        from test_pr_candidate import commit, git
-        from unittest.mock import patch
         for args, remote, review, publish, _ in self.mapped_publications():
             home, project, team, feature = args
             for followup in (False, True):
@@ -2417,9 +2315,6 @@ if q.get("argv", [None])[0] == "push":
 
     def test_publication_falls_back_without_complete_check_proof(self):
         # AC1, AC3. Only complete proof can suppress the isolated verification worker.
-        import json
-        from test_pr_candidate import commit, git
-        from unittest.mock import patch
         args, remote, review, publish, _ = next(self.mapped_publications())
         home, project, team, feature = args
         stable = git(team, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
@@ -2461,7 +2356,6 @@ if q.get("argv", [None])[0] == "push":
 
     def test_publication_stops_on_changed_proof(self):
         # AC4. Withdraw the trusted map at the final lookup after the push hook.
-        from test_pr_candidate import commit, git
         for args, remote, review, publish, marker in self.mapped_publications():
             review()
             commit(args[1])
@@ -2478,9 +2372,6 @@ if q.get("argv", [None])[0] == "push":
 
     @staticmethod
     def ignored_links(args):
-        import json
-        from test_pr_candidate import git
-
         home, project, team, _ = args
         path = home / "review-checks.json"
         profile = json.loads(path.read_text())
@@ -2499,7 +2390,6 @@ if q.get("argv", [None])[0] == "push":
         path.write_text(json.dumps(profile))
 
     def test_path_changes_invalidate_reuse(self):
-        from test_pr_candidate import git, commit
         for args, _, _, heads in self.mapped_reviews():
             team = args[2]
             base = heads()[1]
@@ -2517,8 +2407,6 @@ if q.get("argv", [None])[0] == "push":
                 self.assertEqual(list(local.changed_inputs(team, base, tip)), [name])
 
     def test_followup_detects_ignored_gitlinks(self):
-        from test_pr_candidate import commit, git
-
         for args, _, review, _, _ in self.mapped_publications():
             self.ignored_links(args)
             home, project, team, feature = args
@@ -2552,9 +2440,6 @@ if q.get("argv", [None])[0] == "push":
                     self.assertEqual(planned(), ["scripts/run-checks.sh"])
 
     def test_publication_replays_ignored_gitlinks(self):
-        from test_pr_candidate import commit, git
-        from unittest.mock import patch
-
         for args, remote, review, _, marker in self.mapped_publications():
             self.ignored_links(args)
             home, project, team, feature = args
@@ -2582,9 +2467,6 @@ if q.get("argv", [None])[0] == "push":
                 self.assertFalse(git(remote, "branch", "--list"))
 
     def test_followup_requires_complete_check_proof(self):
-        from test_pr_candidate import commit
-        from unittest.mock import patch
-
         for args, tasks, _, heads in self.mapped_reviews():
             home, project, team, feature = args
             store = local.LocalEvidence(home, project, team)
@@ -2668,8 +2550,6 @@ if q.get("argv", [None])[0] == "push":
 
     def test_followup_selection_and_recovery(self):
         # A standard review stays full in scope even when its checks are targeted.
-        from test_pr_candidate import commit
-        from unittest.mock import patch
 
         for args, tasks, profile, heads in self.mapped_reviews():
             with self.subTest(companion=args[1] != args[2]):
@@ -2711,9 +2591,6 @@ if q.get("argv", [None])[0] == "push":
                     self.assertEqual(runs[-1], ("verify", None))
 
     def test_followup_requires_portable_validation_first(self):
-        import json
-        from test_pr_candidate import commit
-
         for args, tasks, profile, heads in self.mapped_reviews():
             home, project, team, feature = args
             store = local.LocalEvidence(*args[:3])
@@ -2757,10 +2634,6 @@ if q.get("argv", [None])[0] == "push":
                             local.review_map(home, project, heads()[0])
 
     def test_followup_falls_back_on_uncertain_coverage(self):
-        import json
-        from test_pr_candidate import commit
-        from unittest.mock import patch
-
         for args, tasks, profile, heads in self.mapped_reviews():
             home, project, team, feature = args
             store = local.LocalEvidence(*args[:3])
@@ -2803,8 +2676,6 @@ if q.get("argv", [None])[0] == "push":
             self.assertIsNone(plan())
 
     def test_followup_rechecks_intervening_changes(self):
-        from test_pr_candidate import commit
-        from unittest.mock import patch
         for args, tasks, profile, heads in self.mapped_reviews():
             def review(dispatch):
                 return local.local_review(*args, default_branch="main",
@@ -2833,9 +2704,6 @@ if q.get("argv", [None])[0] == "push":
                 self.assertEqual(result["verification"]["reused"], [])
 
     def test_followup_rechecks_the_private_map_before_dispatch(self):
-        from test_pr_candidate import commit
-        from unittest.mock import patch
-
         for args, tasks, profile, heads in self.mapped_reviews():
             def review(dispatch):
                 return local.local_review(*args, default_branch="main",
@@ -2858,7 +2726,6 @@ if q.get("argv", [None])[0] == "push":
             self.assertEqual(tasks.read_bytes(), before)
 
     def test_changed_review_inputs_block_save(self):
-        from test_pr_candidate import commit
         for args, path in self.review_projects():
             original = path.read_bytes()
             def run(dispatch):
@@ -2895,7 +2762,6 @@ if q.get("argv", [None])[0] == "push":
                 path.write_bytes(saved)
 
     def capture_optional_review(self, args, path):
-        from test_pr_candidate import git
         home, project, team, feature = args
         heads = [git(repo, "rev-parse", "HEAD") for repo in (project, team)]
         request = dict(project=project, code=team, round=1, heads=heads, run_id="demo")
@@ -2909,7 +2775,6 @@ if q.get("argv", [None])[0] == "push":
 
     def test_changed_optional_line_fails_local_verification(self):
         # AC19. Check each edit against the same reviewed commit.
-        from test_pr_candidate import commit, git
         for args, path in self.review_projects():
             store, key, heads, entry = self.capture_optional_review(args, path)
             store.save(key, heads)
@@ -2928,7 +2793,6 @@ if q.get("argv", [None])[0] == "push":
 
     def test_save_with_optional_lines_reports_failures_and_retries_once(self):
         # AC22. Fail only the tasks file operation. Recovery must reuse the captured reply.
-        from unittest.mock import patch
         read, replace = Path.read_bytes, local.os.replace
         for args, path in self.review_projects():
             def deny_read(target):
@@ -2967,7 +2831,6 @@ if q.get("argv", [None])[0] == "push":
 
     def test_local_save_recovery(self):
         # AC3: either write can fail without replacing a conflicting history.
-        from unittest.mock import patch
         for args, feature, path in self.private_reports():
             store = local.LocalEvidence(*args)
             heads, report, entry = self.response(args, 1, "Résumé")
@@ -3028,8 +2891,6 @@ if q.get("argv", [None])[0] == "push":
 
     def test_required_hook_matches_copy(self):
         # AC2: never authorize an absent, different or replaced required hook.
-        from test_pr_candidate import git
-        import subprocess
         scenario = self.root / "case"
         worker = f'''import json
 from pathlib import Path
@@ -3064,9 +2925,6 @@ print(json.dumps(dict(q, status="passed", isolated=True)))
                     self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], action != "ok")
 
     def test_protected_read_output_options(self):
-        import os, shutil, subprocess
-        from test_pr_candidate import git
-
         marker = self.root / "dispatch"
         shim = self.root / "git"
         shim.write_text(f"""#!/bin/sh
@@ -3108,9 +2966,6 @@ exec "{shutil.which("git")}" "$@"
                             self.assertEqual(target.read_text(), "sentinel")
 
     def test_protected_fetch_binds_the_configured_branch(self):
-        import os, shutil, subprocess
-        from test_pr_candidate import git
-        from unittest.mock import patch
         args, active = next(self.git_fixture("raise SystemExit(1)"))
         repo = args[2]
         git(repo, "remote", "add", "origin", "https://example.invalid/fixture")
@@ -3151,9 +3006,6 @@ exec "{real}" "$@"
             self.assertEqual(local.merge_status(args, "trunk", None, check_only=True)["base_sha"], expected)
 
     def test_upgrade_coverage_matches_the_approved_tree(self):
-        import json, os
-        from unittest.mock import patch
-        from test_pr_candidate import git, commit
         seen = self.root / "approved"
         worker = f"""import json
 q = json.load(sys.stdin)
@@ -3197,9 +3049,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             self.assertEqual(checked(approval), upgrade)
 
     def test_stub_approval_cannot_move_between_tasks(self):
-        import json, os
-        from unittest.mock import patch
-        from test_pr_candidate import commit
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, _ = args
             (team / "stub.py").write_text("raise NotImplementedError")
@@ -3216,9 +3065,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                     self.assertTrue(local.review_context(evidence, heads()[0], active.pin)[2])
 
     def test_late_approval_blocks_delivery(self):
-        import os, json
-        from unittest.mock import patch
-        from test_pr_candidate import commit
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, _ = args
             if project == team:
@@ -3240,8 +3086,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         self.fail("missing companion")
 
     def test_changed_cutoff_prevents_reuse(self):
-        import os, json
-        from unittest.mock import patch
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, _ = args
             if project == team:
@@ -3257,9 +3101,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         self.fail("missing companion")
 
     def test_declined_recovery_cannot_authorize_publication(self):
-        import json, os
-        from unittest.mock import patch
-        from test_pr_candidate import commit
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, _ = args
             workflow, base = heads()
@@ -3285,9 +3126,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 self.assertTrue(current)
 
     def test_stale_verification_cannot_be_reused(self):
-        import json, os
-        from test_pr_candidate import commit
-        from unittest.mock import patch
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, _ = args
             if team == project:
@@ -3310,9 +3148,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         self.fail("missing companion")
 
     def test_changed_setup_approval_invalidates_reuse(self):
-        import os, json
-        from test_pr_candidate import commit
-        from unittest.mock import patch
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, _ = args
             if project == team:
@@ -3341,9 +3176,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         self.fail("missing companion")
 
     def test_unproved_setup_blocks_delivery(self):
-        import os, json
-        from unittest.mock import patch
-        from test_pr_candidate import commit
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, _ = args
             approval, base = heads()
@@ -3365,8 +3197,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                     self.assertTrue(local.review_context(evidence, approval, active.pin)[2])
 
     def test_primary_proof_controls_reuse(self):
-        import json, os
-        from unittest.mock import patch
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, _ = args
             workflow, tip = heads()
@@ -3386,8 +3216,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 self.assertNotEqual(original, context())
 
     def test_changed_requirements_prevent_reuse(self):
-        import json, os
-        from unittest.mock import patch
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, _ = args
             evidence = local.LocalEvidence(home, project, team)
@@ -3406,9 +3234,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 self.assertNotEqual(context(), original)
 
     def test_incomplete_batch_cannot_reach_review(self):
-        import os, json
-        from unittest.mock import patch
-        from test_pr_candidate import git
         worker = """import json
 q = json.load(sys.stdin)
 if "caller" in q["evidence"].get("required_checks", {}).get("001 T1", {}).get("also", []):
@@ -3429,9 +3254,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             self.assertEqual(git(team, "rev-parse", "HEAD"), tip)
 
     def test_path_approval_survives_relocation_and_reuse(self):
-        import os, json
-        from unittest.mock import patch
-        from test_pr_candidate import commit, git
         for args, _, _, heads in self.mapped_reviews():
             home, project, team, feature = args
             if project == team:
@@ -3453,8 +3275,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                     local.run_checks(*args[:3], "verify", default_branch="main", base=heads()[1])
 
     def test_relocated_companion_preserves_test_paths(self):
-        from test_pr_candidate import git, commit
-        import json
         seen = self.root / "seen"
         worker = f"""import json
 q = json.load(sys.stdin)
@@ -3478,8 +3298,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 self.assertFalse(seen.exists())
                 rules.write_text(f"- Test paths: \x60/{team}/tests/**\x60, \x60/{team}/scripts/test_*.py\x60\n")
                 head = commit(project)
-                import os
-                from unittest.mock import patch
                 decision = dict(roots=[str(project), str(team)], versions=[
                     dict(workflow=head, code=base, paths=["tests/**", "scripts/test_*.py"])])
                 with patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(decision)):
@@ -3491,8 +3309,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 seen.unlink()
 
     def test_linked_scope_cannot_cover_another_feature(self):
-        import shutil
-        from test_pr_candidate import git, commit
         for args, path in self.review_projects():
             home, project, team, feature = args
             other = project / "specs/002-other"
@@ -3521,11 +3337,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             commit(project)
 
     def test_large_isolated_checker(self):
-        import hashlib, json, os, tarfile
-        import anchor_worker as worker
-        import pr_candidate as verifier
-        from unittest.mock import patch
-
         session = self.root / "session"
         parent = session / "copies"
         tree = parent / "candidate/tree"
@@ -3590,12 +3401,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             self.assertEqual(set(session.iterdir()), {parent, session / "request"})
 
     def test_installed_evidence_check_precedes_project_commands(self):
-        import anchor_worker as worker
-        import pr_candidate as verifier
-        import hashlib, json, os, subprocess
-        from test_pr_candidate import git, commit
-        from unittest.mock import patch
-
         source = Path(__file__).with_name("check-starter.sh").read_text()
         session = self.root / "session"
         project = session / "copies/run/candidate/tree"
@@ -3652,9 +3457,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_protected_checks_receive_the_merge_check_base(self):
         # The actual protected path: the controller session, the installed Git wrapper and the snapshot.
-        import json, subprocess
-        from test_pr_candidate import git, commit
-        from unittest.mock import patch
         seen = self.root / "seen"
         worker = f'''import json, subprocess
 q = json.load(sys.stdin)
@@ -3708,8 +3510,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_recovered_task_stays_unpublished_until_review_succeeds(self):
         # A recovered verification can be reviewed. Only a successful independent review opens publication.
-        import re, shutil, subprocess
-        from test_pr_candidate import git, commit
         starter = Path(__file__).resolve().parents[1]
         worker = '''import json
 q = json.load(sys.stdin)
@@ -3753,8 +3553,6 @@ print(json.dumps(dict(q, isolated=True, **({} if '--anchor-hook' in sys.argv els
                 rules.write_text(re.sub(r"(?m)^If this file still has.*\n", "", rules.read_text()).replace(
                     "@docs/handoff.md\n", "@docs/handoff.md\n@docs/adopted-repo.md\n"))
             approved_project = save(project, "Set up the project")
-            import os, json
-            from unittest.mock import patch
             decision = dict(roots=[str(project), str(team)], versions=[
                 dict(workflow=approved_project, code=git(team, "rev-parse", "HEAD"), paths=["tests/**"])])
             approval = patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(decision))
@@ -3804,7 +3602,6 @@ print(json.dumps(dict(q, isolated=True, **({} if '--anchor-hook' in sys.argv els
 
     def test_worker_refreshes_only_candidate_revisions(self):
         # AC1, AC2: a fresh request can follow either repository moving.
-        from test_pr_candidate import git, commit
         worker = '''import json
 q = json.load(sys.stdin)
 print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
@@ -3823,7 +3620,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 self.assertEqual(local.installation(*args), active)
 
     def test_local_worker_refuses_stale_results(self):
-        from test_pr_candidate import commit
         mode = self.root / "mode"
         worker = f'''import json
 from pathlib import Path
@@ -3851,8 +3647,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_runtime_lifecycle(self):
         # AC2: exercise supervisor cleanup without starting candidate commands.
-        import anchor_worker as worker
-        from unittest.mock import patch
         for failure in ("load", "setup", "suite", "none"):
             calls = []
 
@@ -3883,8 +3677,6 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
 
     def test_backing_directory_identity(self):
         # AC2, AC4: a .git file can point to separate or shared metadata.
-        import subprocess
-        from test_pr_candidate import git
         marker = self.root / "metadata"
         worker = f'''import json, shutil
 from pathlib import Path
@@ -3932,8 +3724,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_session_refuses_identity_drift(self):
         # AC2, AC4: even an identical clone is a different write destination.
-        from test_pr_candidate import git
-        import subprocess
         mode = self.root / "change"
         worker = f'''import json, subprocess, shutil
 from pathlib import Path
@@ -3982,11 +3772,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def session_merge(self, alias):
         # AC2, AC4: use one registration through discovery and merge.
-        import os
-        import subprocess
-        import sys
-        from unittest.mock import patch
-        from test_pr_candidate import git, commit
         config = self.root / "global"
         hooks = self.root / "callbacks"
         hooks.mkdir()
@@ -4042,9 +3827,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_prepare_merge_before_live_write(self):
         # AC2, AC4: the second check must still see the original checkout.
-        from test_pr_candidate import git, commit
-        import subprocess
-        import sys
         mode = self.root / "mode"
         worker = f'''import json, os
 from pathlib import Path
@@ -4099,9 +3881,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_owned_merge_rollback(self):
         # AC2, AC4: approval of the same base does not grant ownership.
-        from test_pr_candidate import git, commit
-        import subprocess
-        import sys
         mode = self.root / "mode"
         worker = f'''import json, subprocess
 from pathlib import Path
@@ -4158,8 +3937,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def check_commit_identity(self, change):
         # AC2, AC4: branch names and staged content alone do not identify a commit.
-        from test_pr_candidate import git
-        import subprocess
         marker = self.root / "during-check"
         worker = f'''import json
 from pathlib import Path
@@ -4202,8 +3979,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_local_policy_precedes_discovery(self):
         # AC2: no fallback to Git when the approved tool disappears.
-        from test_pr_candidate import git
-        import subprocess
         for args, controls in self.git_fixture("sys.exit(1)"):
             path = controls.git_policy
             backup = path.rename(path.with_suffix(".saved"))
@@ -4222,8 +3997,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_local_hook_refusal_blocks_write(self):
         # AC2, AC4: simulate a trusted supervisor, including a simultaneous index edit.
-        import subprocess
-        from test_pr_candidate import git
         mode = self.root / "mode"
         worker = f'''import json, subprocess
 from pathlib import Path
@@ -4256,7 +4029,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
                 self.assertEqual(git(repo, "rev-parse", "HEAD") == old, scenario != "ok")
 
     def test_incompatible_controls_preserve_activation(self):
-        from test_pr_candidate import commit
         source, good = self.distribution()
         args = self.root / "controls", self.project, self.team
         local.register(*args)
@@ -4276,8 +4048,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
             active = local.install(*args, source, retry)
 
     def test_old_receipts_require_fresh_checks(self):
-        from test_pr_candidate import commit, git
-        from unittest.mock import patch
         args, remote, review, publish, _ = next(self.mapped_publications())
         home, project, team, feature = args
         first = review()
@@ -4298,7 +4068,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
             run.assert_not_called()
 
     def test_incompatible_upgrade_keeps_the_previous_installation(self):
-        from test_pr_candidate import commit
         source, good = self.distribution()
         worker = source / "scripts/anchor_worker.py"
         original = worker.read_text()
@@ -4317,7 +4086,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_unlaunchable_controls_keep_pin(self):
         # AC1, AC2: failure before activation leaves the old pair usable.
-        from test_pr_candidate import commit
         source, pin = self.distribution()
         attempts = []
         for kind in ("git", "worker"):
@@ -4341,7 +4109,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
             self.assertEqual(local.installation(*args).pin, fixed)
 
     def test_install_uses_independent_pin(self):
-        from test_pr_candidate import git, commit
         source, pin = self.distribution()
         verifier = source / "scripts/pr_candidate.py"
         expected = verifier.read_bytes()
@@ -4371,8 +4138,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
                 self.assertEqual(local.installation(*args), active)
 
     def test_interrupted_upgrade_preserves_restrictions(self):
-        from test_pr_candidate import commit
-        from unittest.mock import patch
         source, pin = self.distribution()
         (source / "docs/workflow.md").write_text("new version")
         updated = commit(source)
@@ -4438,10 +4203,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_trusted_git_protects_the_default_branch_in_every_letter_case(self):
         # AC5, AC6, AC7: a variant of a protected name can share its ref on some file systems.
-        import os
-        from unittest.mock import patch
-        import anchor_git
-        from test_pr_candidate import git, init, commit
         for repo in (self.project, self.team):
             repo.rmdir()
             init(repo)
@@ -4479,7 +4240,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_publication_refuses_the_default_branch_in_every_letter_case(self):
         # AC5, AC6, AC7: stop before the approval request and before any push.
-        from test_pr_candidate import git
         for args, path, remote in self.publications():
             def publish(branch, default, reason):
                 git(args[2], "branch", "-M", branch)
@@ -4495,9 +4255,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_merge_grant_refuses_the_default_branch_in_another_letter_case(self):
         # AC5, AC6, AC7: ask for no merge grant on a variant of a protected name.
-        import os, shutil
-        from unittest.mock import patch
-        from test_pr_candidate import git
         for args, command, head, base, marker in self.merge_projects():
             repo = args[2]
             if args[1] != repo:
@@ -4531,8 +4288,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_commit_hook_blocks_main_in_every_letter_case(self):
         # AC5: the shipped hook runs in every project from the template.
-        import subprocess
-        from test_pr_candidate import git, init, commit
         repo = self.root / "hooked"
         init(repo)
         (repo / "app").write_text("old")
@@ -4551,8 +4306,6 @@ print(json.dumps(dict(request, isolated=True, status="passed")))
 
     def test_commit_hook_blocks_main_when_a_tag_has_the_same_name(self):
         # AC5: Git shortens a branch name against other refs. The full ref has one form.
-        import subprocess
-        from test_pr_candidate import git, init, commit
         repo = self.root / "hooked"
         init(repo)
         (repo / "app").write_text("old")

@@ -459,16 +459,49 @@ def project_command(root, full):
     return command
 
 
-def project_level(log, command):
-    if "--readiness" not in command:
-        return "Full checks"
-    with log.open("rb") as stream:
-        for line in stream:
-            if line.rstrip() == b"== project level: full":
-                return "Full checks"
-            if line.rstrip() == b"== project level: readiness":
-                return "Readiness checks"
-    return "Readiness requested"
+class ProjectRun:
+    """Only interpret level reports from this invocation, after worker setup."""
+
+    def __init__(self, root, full):
+        self.command = project_command(root, full)
+        self.token = os.urandom(16).hex()
+        self.setup = False
+        self.reporting = False
+        with contextlib.suppress(OSError):
+            self.reporting = b"# anchor-report-v1" in (root / self.command[0]).read_bytes().splitlines()
+
+    def launch(self, command, setup):
+        self.setup = bool(setup)
+        report = self.reporting or command != self.command
+        if not self.setup and not report:
+            return command
+        # Supply the marker to the final command only. Setup commands share
+        # the worker's scratch space and log, but cannot select a level.
+        start = r'printf "\n%s start\n" "$1"; '
+        if report:
+            start += 'export ANCHOR_STATUS_REPORT="$1"; '
+        return ["/bin/sh", "-c", start + 'shift; exec "$@"', "status", self.token, *command]
+
+    def result(self, log):
+        token = self.token.encode()
+        started = not self.setup
+        prefix = token + b" " if self.reporting else b"== project level: "
+        with log.open("rb") as stream:
+            for line in stream:
+                line = line.rstrip()
+                if line == token + b" start":
+                    started = True
+                if line == token + b" validation":
+                    return "Portable validation", False
+                if started and line.startswith(prefix):
+                    level = line[len(prefix):]
+                    if level in (b"readiness", b"full"):
+                        return level.decode().capitalize() + " checks", True
+        if not started:
+            return "Worker setup", False
+        if self.reporting or "--readiness" in self.command:
+            return "Portable validation or runner startup", False
+        return "Full checks", True
 
 
 class InputRefusal(LocalDetail):
@@ -506,7 +539,7 @@ def dispatch_inputs(team, home, opts):
 def check_container(team, runtime, home=None, *, full=True, pending=None):
     """Run the project checks in the review container, with only the files that Git has or would get."""
     log = log_file("container")
-    command = None
+    run = None
     try:
         with tempfile.TemporaryDirectory() as folder, log.open("w") as stream, contextlib.redirect_stderr(stream):
             folder = Path(folder).resolve()
@@ -532,24 +565,33 @@ def check_container(team, runtime, home=None, *, full=True, pending=None):
                 return "red", InputRefusal(repair, repair)
             (folder / "client").mkdir()
             tree = folder / "copy/tree"
-            command = project_command(copies[0], full)
             history = status_history(home, team)
             setup = runtime.get("setup", [])
             if history:
                 runtime = dict(runtime, path_history=history)
                 setup = [["/bin/sh", "-c", 'unset ANCHOR_PATH_HISTORY; exec "$@"', "setup", *step]
                          for step in setup]
-            launch = history_command(copies[0], command, history)
+            run = ProjectRun(copies[0], full)
+            launch = run.launch(history_command(copies[0], run.command, history), setup)
             review_worker(home, team).run_container(dict(runtime, client=str(folder / "client")), tree,
                                                     str(copies[0].relative_to(tree)), [*setup, launch])
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         with log.open("a") as stream:
             print(type(error).__name__, getattr(error, "returncode", error), file=stream)
-        level = project_level(log, command) if command else "Snapshot preparation"
+        level = run.result(log)[0] if run else "Snapshot preparation"
+        if isinstance(error, OSError) or getattr(error, "returncode", None) in (125, 126, 127):
+            if level == "Full checks" and run and not run.reporting:
+                level = "Worker or runner startup"
+        if level == "Worker setup":
+            return "red", LocalDetail(f"Worker setup failed. Read {log} and retry.",
+                                      "Worker setup failed. Check the image and setup commands, then retry.")
         return "red", LocalDetail(
             f"{level} failed in the container. Read {log}. Call tools by name and put them in the worker image.",
             f"{level} failed in the offline container. Call tools by name. Restore the worker image and retry.")
-    level = project_level(log, command)
+    level, reported = run.result(log)
+    if not reported:
+        return "red", LocalDetail(f"No project result. Read {log} and retry.",
+                                  "Check worker setup and the runner level report, then retry.")
     shutil.rmtree(log.parent)
     return "green", f"{level} succeeded on a clean copy in the container."
 
@@ -602,7 +644,13 @@ def status_history(home, team):
 # its environment. Scope the assignment to that call in a private execution
 # copy. Keep the original $0, arguments, directory and exit status.
 LEGACY_CHECK = r"""
-./scripts/check-starter.sh --portable || exit $?
+anchor_report=${ANCHOR_STATUS_REPORT-}
+unset ANCHOR_STATUS_REPORT
+./scripts/check-starter.sh --portable || {
+    status=$?
+    printf '\n%s validation\n' "$anchor_report"
+    exit "$status"
+}
 unset anchor_versions
 anchor_versions=$ANCHOR_PATH_HISTORY
 unset ANCHOR_PATH_HISTORY
@@ -638,28 +686,32 @@ def history_command(root, command, history):
     return command
 
 
-def run_local(command, home, stream):
+def run_local(command, home, stream, report=None):
     env = {key: value for key, value in os.environ.items()
            if key != "HOST_INPUTS" and (not key.startswith("ANCHOR_") or key == "ANCHOR_CHECK_JOBS")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     history = status_history(home, team_repo())
     if history:
         env["ANCHOR_PATH_HISTORY"] = json.dumps(history)
-    return subprocess.run(history_command(PROJECT, command, history), cwd=PROJECT, env=env,
+    launch = history_command(PROJECT, command, history)
+    if report and (report.reporting or launch != command):
+        env["ANCHOR_STATUS_REPORT"] = report.token
+    return subprocess.run(launch, cwd=PROJECT, env=env,
                           stdin=subprocess.DEVNULL, stdout=stream, stderr=stream).returncode == 0
 
 
 def check_computer(*, full=True, home=None):
-    command = project_command(PROJECT, full)
+    run = ProjectRun(PROJECT, full)
     log = log_file("computer")
     with log.open("w") as stream:
         try:
-            passed = run_local(command, home, stream)
+            passed = run_local(run.command, home, stream, run)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
             print(error, file=stream)
-            passed = False
-    level = project_level(log, command)
-    if not passed:
+            return "red", LocalDetail(f"Runner startup failed. Read {log} and retry.",
+                                      "Check approval and scripts/run-checks.sh permissions, then retry.")
+    level, reported = run.result(log)
+    if not passed or not reported:
         return "red", LocalDetail(f"{level} failed here. Read {log}, correct the cause and retry scripts/run-checks.sh.",
                                   f"{level} failed here. Correct the cause and retry scripts/run-checks.sh.")
     shutil.rmtree(log.parent)

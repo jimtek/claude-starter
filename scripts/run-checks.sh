@@ -8,6 +8,16 @@ unset HOST_INPUTS
 ANCHOR_SCRIPTS=$(cd "$(dirname "$0")" && pwd) || exit 2
 export ANCHOR_SCRIPTS
 
+# anchor-report-v1
+status_report=${ANCHOR_STATUS_REPORT-}
+unset ANCHOR_STATUS_REPORT
+report_level() {
+  if [ -n "$status_report" ]; then
+    printf '\n%s %s\n' "$status_report" "$1"
+  fi
+  echo "== project level: $1"
+}
+
 # anchor-readiness-v1
 level=full
 ran_smoke=no
@@ -20,7 +30,7 @@ check() {
   if [ "$level" = readiness ]; then
     [ "$1" = smoke ] || return 0
     if [ "$ran_smoke" = no ]; then
-      echo "== project level: readiness"
+      report_level readiness
       ran_smoke=yes
     fi
   fi
@@ -109,7 +119,7 @@ if [ "$level" = readiness ]; then
 fi
 if [ "$ran_smoke" = no ]; then
   level=full
-  echo "== project level: full"
+  report_level full
   project_commands
 fi
 

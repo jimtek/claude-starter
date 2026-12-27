@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks the starter's files, safeguards and approvals. Needs jq or python3.
+# Starter structure and workflow evidence.
 INDEPENDENT_EVIDENCE_PROTOCOL=2
 independent=no
 if [ "${1-}" = --protected-evidence ]; then
@@ -33,7 +33,7 @@ fail() {
 }
 
 again='scripts/check-starter.sh again.'
-# fact WHAT: names the clear fact behind a refusal. Only these can refuse work.
+# Only clear facts can block work.
 fact() {
   case $1 in
     scope\ * | stub\ * | project\ approval* | test\ path\ approval*) echo "No human approval" ;;
@@ -101,7 +101,6 @@ check_readable() {
   fi
 }
 
-# Prints each path on CLAUDE.md's "Test paths:" line; fails if there's no line.
 listed_test_paths() {
   awk '/^- Test paths:/ {
          sub(/^- Test paths:/, "")
@@ -117,7 +116,7 @@ listed_test_paths() {
        END { exit !found }' CLAUDE.md 2>/dev/null
 }
 if [ "$independent" = no ]; then
-# 1. Required files exist, and the check script and the Git hook can be run.
+# 1. Required files and hooks.
 for f in \
   README.md CLAUDE.md SPEC.md REVIEW.md .gitignore \
   specs/_template/spec.md specs/_template/plan.md specs/_template/tasks.md \
@@ -134,7 +133,7 @@ do
   check_readable "$f"
 done
 check_readable "$adopted"
-# An optional record in a folder that denies access must not look absent.
+# Inaccessible is not absent.
 for d in .anchor .agents .github .github/workflows; do
   check_readable "$d"
 done
@@ -142,7 +141,7 @@ for f in .anchor/risk-policy.json .agents/skills .github/workflows/starter-check
   check_link "$f"
 done
 
-# Each /anchor action has instructions, a line in the menu and detailed help.
+# Check menu, action and help together.
 for pair in setup/kickoff spec-feature/brief plan-feature/chart build-feature/build build-parallel/parallel \
   test-feature/test spec-review/review security-review/security \
   diagnose/investigate feedback/triage-feedback explain/explain-me lesson-learned/log retro/debrief handoff/relay \
@@ -164,15 +163,13 @@ done
 for f in scripts/run-checks.sh .githooks/pre-commit; do
   if [ -f "$f" ] && [ ! -x "$f" ]; then fail "not executable: $f"; fi
 done
-# Git doesn't copy this setting to a new clone. A companion keeps it off, so
-# that its commits don't run the hook, which belongs to the starter.
+# The hook belongs to the starter, not its companion.
 if [ "$portable" = no ] && [ ! -f "$adopted" ] && git rev-parse --git-dir >/dev/null 2>&1 &&
   [ "$(git config core.hooksPath)" != .githooks ]; then
   fail "git hook: off in this clone; run: git config core.hooksPath .githooks"
 fi
 
-# An approved project has no placeholders left from the template, and not the
-# workflow that tests the template itself.
+# Check setup placeholders and template CI.
 if grep -q '^Status:[[:space:]]*approved[[:space:]]*$' SPEC.md 2>/dev/null; then
   if [ -f .github/workflows/starter-checks.yml ]; then
     fail "starter workflow: delete .github/workflows/starter-checks.yml, which only tests the template"
@@ -184,7 +181,7 @@ if grep -q '^Status:[[:space:]]*approved[[:space:]]*$' SPEC.md 2>/dev/null; then
   done
 fi
 
-# 2. settings.json is a single JSON object.
+# 2. Settings.
 settings=.claude/settings.json
 if [ ! -f "$settings" ]; then
   fail "settings parse: $settings not found"
@@ -199,18 +196,14 @@ else
   fail "settings parse: install jq or python3"
 fi
 
-# 3. Skill headers are valid. Only the user starts /anchor, and only Anchor
-# starts the reviewer. Each pre-approves only what it needs.
+# 3. Skill headers and permissions.
 frontmatter() {
   awk 'NR == 1 { if ($0 != "---") exit; next }
        $0 == "---" { closed = 1; exit }
        { print }
        END { exit !closed }' "$1"
 }
-# Prints each frontmatter key whose value isn't valid YAML, such as an unquoted
-# one with a colon and a space in it.
-# shortcut: it doesn't look inside lists, nested keys or brackets; use a YAML
-# parser if a skill needs those checked.
+# Check simple frontmatter keys only.
 invalid_fields() {
   awk '
     function check() {
@@ -239,7 +232,6 @@ invalid_fields() {
     { print }
     END { check() }'
 }
-# The checks below read every folder in the skill trees.
 for dir in .claude/skills .agents/skills; do
   [ -d "$dir" ] || continue
   folders=$(find "$dir" -type d 2>/dev/null)
@@ -299,8 +291,7 @@ EOF
 done
 [ "$skills" -gt 0 ] || fail "skill frontmatter: no skills found"
 
-# 4. Key permission rules are present. Protected edits ask first or are denied.
-# Prints one "<list> <rule>" line per permission rule.
+# 4. Protected paths.
 rules() {
   if command -v jq >/dev/null 2>&1; then
     jq -r '.permissions // {} | to_entries[] | select(.value | type == "array")
@@ -375,7 +366,7 @@ if [ -f .anchor/risk-policy.json ]; then
     fail "risk policy: validation failed"
 fi
 
-# 5. CLAUDE.md stays short.
+# 5. CLAUDE.md
 if [ ! -f CLAUDE.md ]; then
   fail "line limit: CLAUDE.md not found"
 else
@@ -384,7 +375,7 @@ else
     fail "line limit: CLAUDE.md has $lines lines (max $MAX_CLAUDE_LINES)" diagnostic
 fi
 
-# 6. The handoff note stays short.
+# 6. Handoff.
 grep -qx '@docs/handoff.md' CLAUDE.md 2>/dev/null ||
   fail "handoff: CLAUDE.md doesn't load docs/handoff.md"
 if [ -f docs/handoff.md ]; then
@@ -393,7 +384,7 @@ if [ -f docs/handoff.md ]; then
     fail "line limit: docs/handoff.md has $lines lines (max $MAX_HANDOFF_LINES)" diagnostic
 fi
 
-# 7. The review guide stays short.
+# 7. Review guide.
 review_policy=.claude/skills/spec-review/SKILL.md
 grep -q 'REVIEW\.md' "$review_policy" 2>/dev/null ||
   fail "review guide: /anchor review doesn't read REVIEW.md"
@@ -403,8 +394,7 @@ if [ -f REVIEW.md ]; then
     fail "line limit: REVIEW.md has $lines lines (max $MAX_REVIEW_LINES)" diagnostic
 fi
 
-# A second scale defines all five levels in one file. Allow individual
-# examples and references. Leave the Codex links to the shared skills alone.
+# Allow examples, references and the shared skill links.
 for dir in .claude/skills .agents/skills; do
   [ -d "$dir" ] || continue
   scales=$(find "$dir" -type f -name '*.md' ! -path "$review_policy" -exec awk '
@@ -489,7 +479,6 @@ $scales
 EOF
 done
 
-# Review instructions are the entry point on each host.
 review_action=.claude/skills/anchor/actions/review.md
 grep -q '^- Claude Code:.*forked spec-review skill.*Skill tool' "$review_action" ||
   fail "review host: Claude Code must start the forked skill"
@@ -510,8 +499,7 @@ if [ "$portable" = no ]; then
     fail 'local review: missing controller tests'
 fi
 
-# The final review and open-pr check the merge with the base branch first,
-# as the workflow says, so that the review covers the commit that ships.
+# Check the merge first.
 for action in .claude/skills/anchor/actions/review.md .claude/skills/anchor/actions/pr.md; do
   grep -q 'scripts/merge_check\.py' "$action" 2>/dev/null ||
     fail "merge check: $action doesn't run scripts/merge_check.py"
@@ -519,7 +507,6 @@ done
 grep -qx '## Checking the merge before the final review' docs/workflow.md 2>/dev/null ||
   fail 'merge check: docs/workflow.md has no section "Checking the merge before the final review"'
 
-# The feature spec interview asks in the parts of its table, in this order.
 brief=.claude/skills/anchor/actions/brief.md
 parts=$(awk -F '[[:blank:]]*[|][[:blank:]]*' '
   !in_parts {
@@ -539,13 +526,32 @@ parts=$(awk -F '[[:blank:]]*[|][[:blank:]]*' '
 
 fi
 
-# 8. Approvals come in order: spec, plan, tasks. Approved tasks cover every
-# criterion, and name only criteria in the spec.
-status() {
-  [ -f "$1" ] || return 0
-  awk '/^Status:/ { sub(/^Status:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1"
+# 8. Approval order and criteria.
+blank=$(printf ' \t')
+whitespace=$(printf ' \t\r')
+contains_line() {
+  case "
+$1
+" in *"
+$2
+"*) return 0 ;; *) return 1 ;; esac
 }
-# Only a feature can select the Accelerated path. Ignore examples in the body.
+header() {
+  [ -f "$1" ] || return 0
+  while IFS= read -r row || [ -n "$row" ]; do
+    case $row in
+      "$2:"*) row=${row#*:}
+        row=${row#"${row%%[!"$blank"]*}"}
+        printf '%s\n' "${row%"${row##*[!"$whitespace"]}"}"
+        break ;;
+      '##'[[:space:]]*) [ "$2" = Status ] || break ;;
+    esac
+  done < "$1"
+  return 0
+}
+status() { header "$1" Status; }
+approval() { header "$1" Approval; }
+# Only feature headers can select Accelerated.
 check_brief_path() {
   [ -f "$1" ] || return 0
   awk '
@@ -560,12 +566,10 @@ check_brief_path() {
 }
 [ "$independent" = yes ] || check_brief_path specs/_template/spec.md
 
-# Prints the criteria IDs a spec.md defines, one per line.
 defined_criteria() {
   awk '/^- AC[0-9]+:/ { match($0, /AC[0-9]+/); print substr($0, RSTART, RLENGTH) }' \
     "$1" 2>/dev/null | sort -u
 }
-# Prints the criteria IDs on the "Criteria:" lines of a tasks.md.
 listed_criteria() {
   awk '/^- Criteria:/ {
          line = $0
@@ -575,55 +579,206 @@ listed_criteria() {
          }
        }' "$1" 2>/dev/null | sort -u
 }
-# Compare the actual working bytes even when Git index flags hide edits.
-# Read the evidence from committed copies, never from a link target.
-approved_text() { awk '/^## Task sequences/ { exit } !/^- (Test commit|Test fixes|Done):/'; }
+# Compare working bytes and index separately, even with hidden edits.
+documents() {
+  python3 -I - "$@" <<'PY'
+import os, posixpath, re, subprocess, sys
+from pathlib import Path
+
+def git(*args, data=None):
+    return subprocess.check_output(["git","--literal-pathspecs",*args], input=data)
+
+def blobs(ids):
+    keys = list(dict.fromkeys(ids))
+    if not keys:
+        return {}
+    data = git("cat-file","--batch",data=b"\n".join(keys)+b"\n")
+    result, i = {}, 0
+    for key in keys:
+        end = data.index(b"\n", i)
+        oid, kind, size = data[i:end].split()
+        i = end+1+int(size)
+        if oid != key or kind != b"blob" or not size.isdigit() or data[i:i+1] != b"\n":
+            raise ValueError
+        result[key] = data[end+1:i]
+        i += 1
+    if i != len(data):
+        raise ValueError
+    return result
+
+def snapshot(dest, head, independent):
+    def reject(path, event):
+        if not str(path).isprintable():
+            raise ValueError
+        print(event, path, sep="\t")
+        sys.exit()
+    def state(data):
+        m = re.search(rb"(?m)^Status:(.*)$",data)
+        return m[1].strip(b" \t\r") if m else None
+    def approved(data):
+        lines = []
+        for line in data.split(b"\n"):
+            if line.startswith(b"## Task sequences"):
+                break
+            if not line.startswith((b"- Test commit:",b"- Test fixes:",b"- Done:")):
+                lines.append(line)
+        return b"\n".join(lines).rstrip(b"\n")
+    files = {}
+    for row in git("ls-tree","-rz",head,"--","specs").split(b"\0"):
+        if not row:
+            continue
+        meta, name = row.split(b"\t",1)
+        path = os.fsdecode(name)
+        parts = path.split("/")
+        if len(parts)==2 and meta.startswith(b"120000 "):
+            reject(path, "link")
+        if len(parts)!=3 or parts[1]=="_template" or parts[2] not in ("spec.md","plan.md","tasks.md"):
+            continue
+        if parts[1] in ("",".","..") or not path.isprintable():
+            raise ValueError
+        if not meta.startswith(b"100644 blob "):
+            reject(path, "mode")
+        files[Path(path)] = meta.split()[2]
+    contents = blobs(files.values())
+    index = {}
+    for row in git("ls-files","--stage","-z","--","specs").split(b"\0"):
+        if row:
+            meta, name = row.split(b"\t",1)
+            index.setdefault(Path(os.fsdecode(name)),[]).append(meta)
+    for path, oid in files.items():
+        folder = path.parent
+        for part in (folder,path):
+            if part.is_symlink():
+                reject(part, "link")
+        copy = Path(dest)/path
+        copy.parent.mkdir(parents=True,exist_ok=True)
+        copy.write_bytes(contents[oid])
+        if state(contents[oid]) != b"approved":
+            continue
+        current = path.read_bytes() if path.is_file() else None
+        if independent=="no" and current is not None:
+            if state(current)==b"draft":
+                print("draft",folder,sep="\t")
+                continue
+            if current!=contents[oid] and approved(current)==approved(contents[oid]):
+                staged = git("show",":"+str(path))
+                if approved(staged)==approved(current):
+                    print("progress",folder,sep="\t")
+                    continue
+        if index.get(path)!=[b"100644 "+oid+b" 0"]:
+            reject(path, "index")
+        if current!=contents[oid]:
+            reject(path, "worktree")
+
+def versions(path, revs):
+    ids = {}
+    for rev in revs:
+        entry = git("ls-tree",rev,"--",path)
+        if entry.startswith(b"100644 blob "):
+            ids[rev] = entry.split()[2]
+    data = blobs(ids.values())
+    return {rev:data[oid] for rev,oid in ids.items()}
+
+def rules(rev, docs):
+    if rev not in docs:
+        return rev
+    fields, lines, headings = set(), [], 0
+    active = False
+    for line in docs[rev].rstrip(b"\n").split(b"\n"):
+        if line.startswith(b"## "):
+            active = line==b"## Current work"
+            headings += active
+        if active and re.match(rb"^- (Task|Spec|Next):",line):
+            name = line.split()[1]
+            if name in fields:
+                return rev
+            fields.add(name)
+            if re.fullmatch(rb"- (Task: (none|T[1-9][0-9]*)|Spec: (none|specs/[0-9]{3}-[a-z0-9-]+)|"
+                            rb"Next: /anchor (setup|build T[1-9][0-9]*|(review|pr|retro|chart|brief)( specs/[0-9]{3}-[a-z0-9-]+)?))",line):
+                lines.append(name)
+                continue
+        lines.append((line,))
+    return rev if headings>1 else lines
+
+def instructions(start,head):
+    scope = start+".."+head if start else head
+    root = "CLAUDE.md"
+    def history(path):
+        return set(git("log","--full-history","-m","--format=%H",scope,"--",path).decode().split())
+    changes = history(root) if start!="single" else {head}
+    families = {}
+    if changes:
+        data = git("rev-list","--no-walk=unsorted","--parents","--stdin",
+                   data=("\n".join(changes)+"\n").encode())
+        for row in data.decode().splitlines():
+            rev,*parents = row.split()
+            families[rev] = parents
+        if set(families)!=changes:
+            raise ValueError
+    ends = {head}
+    if start and start!="single":
+        ends.add(start)
+    docs = versions(root,changes | ends | {p for parents in families.values() for p in parents})
+    def notice(rev,path):
+        print("REVIEW "+git("rev-parse","--short",rev).decode().strip()+": loaded instructions: "+path)
+    masks = {rev:rules(rev,docs) for rev in docs}
+    for rev in sorted(changes):
+        parents = families[rev]
+        progress = parents and rev in masks and all(masks[rev]==masks.get(p) for p in parents)
+        if start=="single":
+            sys.exit(0 if progress else 1)
+        if not progress:
+            notice(rev,root)
+    todo, seen = [root,"docs/adopted-repo.md","docs/handoff.md"], set()
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        revs = changes if path==root else history(path)
+        if path!=root:
+            for rev in sorted(revs):
+                notice(rev,path)
+        inputs = docs if path==root else versions(path,revs|ends)
+        for rev in revs|ends:
+            for token in re.findall(r"(?:^|\s)@([^\s]+)",inputs.get(rev,b"").decode(errors="replace"),re.M):
+                for prefix in ("",posixpath.dirname(path)):
+                    name = posixpath.normpath(posixpath.join(prefix,token))
+                    if name.startswith(("/","../","~",".git/","ideas/")) or not name.isprintable():
+                        continue
+                    if name.endswith(".md") and name not in seen and git("ls-tree",rev,"--",name):
+                        todo.append(name)
+try:
+    if sys.argv[1]=="snapshot":
+        snapshot(*sys.argv[2:])
+    else:
+        instructions(*sys.argv[1:])
+except Exception:
+    sys.exit(2)
+PY
+}
 inputs=.
 if [ "$history" = yes ]; then
   inputs=$(mktemp -d) || history_failure "temporary feature inputs"
   trap 'rm -rf "$inputs"' EXIT
   revising=
   recording=
-  entries=$(git ls-tree -r "$workflow_head" -- specs) || history_failure "the committed feature files"
-  while read -r mode type oid path; do
-    case $path in
-      specs/_template/*) continue ;;
-      specs/*/spec.md | specs/*/plan.md | specs/*/tasks.md) ;;
-      specs/*/*) continue ;;
-      specs/*) [ "$mode" != 120000 ] || feature_failure "$path" "is a link"; continue ;;
-      *) continue ;;
+  documents snapshot "$inputs" "$workflow_head" "$independent" > "$inputs/events" ||
+    history_failure "the committed feature files"
+  # Keep refusal text here so the fact audit covers each reason.
+  while IFS="$(printf '\t')" read -r event path; do
+    case $event in
+      draft) revising="$revising
+$path" ;;
+      progress) recording="$recording
+  $path: progress is not committed, not verified" ;;
+      link) feature_failure "$path" "is a link" ;;
+      mode) feature_failure "$path" "is not a regular document" ;;
+      index) feature_failure "$path" "differs in the index" ;;
+      worktree) feature_failure "$path" "differs in the working copy" ;;
+      *) history_failure "feature inputs" ;;
     esac
-    folder=${path%/*}
-    case ${folder#specs/} in */*) continue ;; esac
-    [ "$mode" = 100644 ] && [ "$type" = blob ] || feature_failure "$path" "is not a regular document"
-    [ ! -L "$folder" ] || feature_failure "$folder" "is a link"
-    [ ! -L "$path" ] || feature_failure "$path" "is a link"
-    mkdir -p "$inputs/$folder" || history_failure "$folder"
-    git cat-file blob "$oid" > "$inputs/$path" || history_failure "$path"
-    [ "$(status "$inputs/$path")" = approved ] || continue
-    # A draft that nobody committed changes no evidence. Read the committed file.
-    if [ "$independent" = no ] && [ -f "$path" ] && [ "$(status "$path")" = draft ]; then
-      revising="$revising
-$folder"
-      continue
-    fi
-    # A build writes its progress before the last commit. That is not approved text.
-    want=$(approved_text < "$inputs/$path")
-    if [ "$independent" = no ] && [ -f "$path" ] && ! cmp -s "$inputs/$path" "$path" &&
-      [ "$(approved_text < "$path")" = "$want" ] && [ "$(git show ":$path" 2>/dev/null | approved_text)" = "$want" ]; then
-      recording="$recording
-  $folder: progress is not committed, not verified"
-      continue
-    fi
-    staged=$(git --literal-pathspecs ls-files --stage -- "$path") || history_failure "the index for $path"
-    [ "$staged" = "$(printf '100644 %s 0\t%s' "$oid" "$path")" ] ||
-      feature_failure "$path" "differs in the index"
-    if [ ! -f "$path" ] || ! cmp -s "$inputs/$path" "$path"; then
-      feature_failure "$path" "differs in the working copy"
-    fi
-  done <<EOF
-$entries
-EOF
+  done < "$inputs/events"
 fi
 check_readable specs
 for dir in specs/*; do
@@ -657,17 +812,16 @@ for dir in specs/*; do
   defined=$(defined_criteria "$dir/spec.md")
   listed=$(listed_criteria "$dir/tasks.md")
   for id in $defined; do
-    printf '%s\n' "$listed" | grep -qx "$id" ||
+    contains_line "$listed" "$id" ||
       fail "criteria coverage: $dir: $id is in no task"
   done
   for id in $listed; do
-    printf '%s\n' "$defined" | grep -qx "$id" ||
+    contains_line "$defined" "$id" ||
       fail "criteria coverage: $dir: $id is not in spec.md"
   done
 done
 
-# 9. A companion's docs/adopted-repo.md stays short. The repo must exist, and
-# nothing may push the companion's notes to the starter.
+# 9. Companion and push restrictions.
 if [ -f "$adopted" ]; then
   grep -qx '@docs/adopted-repo.md' CLAUDE.md 2>/dev/null ||
     fail "adopted repo: CLAUDE.md doesn't load $adopted"
@@ -708,8 +862,7 @@ EOF
   fi
 fi
 
-# 10. Workflow evidence in Git history, for an approved project or a companion.
-# An absent document at an earlier revision is normal. A failed read is not.
+# 10. Workflow evidence.
 document_at() {
   entry=$(git ls-tree "$1" -- "$2") || return 1
   case $2 in
@@ -717,89 +870,9 @@ document_at() {
   esac
   [ -z "$entry" ] || git show "$1:$2"
 }
-# Prints the Approval value in a file's header.
-approval() {
-  [ -f "$1" ] || return 0
-  awk '/^##[[:space:]]/ { exit }
-       /^Approval:/ { sub(/^Approval:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$1"
-}
 approved_status='^Status:[[:space:]]*approved[[:space:]]*$'
-# Mask only complete progress fields. Preserve the number, order and all
-# imports and surrounding text. An ambiguous section has no exemption.
-claude_rules() {
-  mode=$(git ls-tree "$1" -- CLAUDE.md) || return 2
-  case "$mode" in
-    "100644 blob "*) ;;
-    *) printf 'unavailable %s\n' "$1"; return ;;
-  esac
-  contents=$(document_at "$1" CLAUDE.md) || return 2
-  printf '%s\n' "$contents" | awk -v revision="$1" '
-    /^## / { active = ($0 == "## Current work"); if (active) headings++ }
-    active && /^- (Task|Spec|Next):/ {
-      if (seen[$2]++) invalid = 1
-      if ($0 ~ /^- Task: (none|T[1-9][0-9]*)$/ ||
-          $0 ~ /^- Spec: (none|specs\/[0-9][0-9][0-9]-[a-z0-9-]+)$/ ||
-          $0 ~ /^- Next: \/anchor (setup|build T[1-9][0-9]*|(review|pr|retro|chart|brief)( specs\/[0-9][0-9][0-9]-[a-z0-9-]+)?)$/) {
-        print "field", $2
-        next
-      }
-    }
-    { print "text", $0 }
-    END { if (invalid || headings > 1) print "ambiguous", revision }'
-}
-progress_only() {
-  family=$(git rev-list --parents -n 1 "$1" --) || return 2
-  [ "$family" != "$1" ] || return 1
-  current_rules=$(claude_rules "$1") || return 2
-  for ancestor in ${family#* }; do
-    prior_rules=$(claude_rules "$ancestor") || return 2
-    [ "$prior_rules" = "$current_rules" ] || return 1
-  done
-  return 0
-}
-
-# Inspect committed imports on both sides of a change. Never open host
-# paths. Review free-form notes even when a commit has no task claim.
-loaded_changes() {
-  # The companion has its own instruction history outside the code range.
-  # Inspect merges even when the result matches one of their parents.
-  roots=$(git log --full-history -m --format=%H "$2" ${1:+"^$1"} -- CLAUDE.md) || return 1
-  for root_rev in $(printf '%s\n' "$roots" | sort -u); do
-    if progress_only "$root_rev"; then continue; else result=$?; fi
-    [ "$result" -eq 1 ] || return 1
-    short_rev=$(git rev-parse --short "$root_rev") || return 1
-    echo "REVIEW $short_rev: loaded instructions: CLAUDE.md"
-  done
-  python3 -I - "$1" "$2" <<'PY'
-import posixpath, re, subprocess, sys
-start, head = sys.argv[1:]
-def git(*args):
-    return subprocess.check_output(["git", "--literal-pathspecs", *args])
-scope = start+".."+head if start else head
-todo = ["CLAUDE.md", "docs/adopted-repo.md", "docs/handoff.md"]
-seen = set()
-while todo:
-    path = todo.pop()
-    if path in seen:
-        continue
-    seen.add(path)
-    revisions = git("log", "--full-history", "-m", "--format=%H", scope, "--", path).decode().split()
-    if path != "CLAUDE.md":
-        for rev in sorted(set(revisions)):
-            print("REVIEW "+git("rev-parse","--short",rev).decode().strip()+": loaded instructions: "+path)
-    for rev in set(revisions+[head]+([start] if start else [])):
-        if not path.endswith(".md") or not git("ls-tree",rev,"--",path).startswith(b"100644 blob "):
-            continue
-        data = git("cat-file","blob",rev+":"+path).decode(errors="replace")
-        for token in re.findall(r"(?:^|\s)@([^\s]+)", data, re.M):
-            for prefix in ("", posixpath.dirname(path)):
-                name = posixpath.normpath(posixpath.join(prefix,token))
-                if name.startswith(("/", "../", "~", ".git/", "ideas/")) or not name.isprintable():
-                    continue
-                if name.endswith(".md") and name not in seen and git("ls-tree", rev, "--", name):
-                    todo.append(name)
-PY
-}
+progress_only() { documents single "$1"; }
+loaded_changes() { documents "$1" "$2"; }
 
 # Distributed starter paths.
 starter_path() {
@@ -856,8 +929,7 @@ except Exception:
     sys.exit(1)
 PY
 }
-# Prints "<id> <open or done> <criteria or none> <test commit or none> <test fixes>"
-# for each task.
+# Task ID, state, criteria, test and fixes.
 # shellcheck disable=SC2016
 task_states='
   function flush() {
@@ -1159,8 +1231,6 @@ instruction_path() {
   esac
   return 1
 }
-blank=$(printf ' \t')
-whitespace=$(printf ' \t\r')
 field() {
   body=${1#*:}
   body=" | ${body#"${body%%[!"$blank"]*}"}"
@@ -1502,15 +1572,16 @@ def git(*args, root="."):
 def require(ok):
     if not ok:
         raise ValueError
-def read(rev, name):
-    require(git("ls-tree", rev, "--", name).startswith("100644 blob "))
-    return git("show", rev + ":" + name)
 def declared(rev):
-    lines = re.findall(r"(?m)^- Test paths:(.*)$", read(rev,"CLAUDE.md"))
+    names = ("CLAUDE.md", ".claude/settings.json")
+    rows = git("ls-tree", rev, "--", *names).splitlines()
+    require(len(rows)==2 and all(row.startswith("100644 blob ") for row in rows)
+            and {row.split("\t")[1] for row in rows} == set(names))
+    lines = re.findall(r"(?m)^- Test paths:(.*)$", git("show",rev+":CLAUDE.md"))
     require(len(lines) == 1)
     paths = [p.strip() for p in lines[0].replace("\x60","").split(",")]
     require(all(paths) and len(set(paths)) == len(paths))
-    rules = json.loads(read(rev,".claude/settings.json"))["permissions"]
+    rules = json.loads(git("show",rev+":.claude/settings.json"))["permissions"]
     for p in paths:
         require(any(isinstance(rules.get(key), list) and "Edit("+p+")" in rules[key]
                     for key in ("ask","deny")))
@@ -1719,7 +1790,7 @@ $id done $criteria $1"; }
   # Squashed records no longer name candidate commits.
   delivered_task() {
     if [ "$code" = . ]; then
-      contains_task "$delivered_tasks" "$id" || return 1
+      contains_line "$delivered_tasks" "$id" || return 1
       # The branch from before a squash still holds the original records.
       for h in $(printf '%s\n' "$mine" | awk '$2 ~ /^(Green|Proof|Recovered)$/ { print $1 }'); do
         git merge-base --is-ancestor "$h" "$merged_at" || git merge-base --is-ancestor "$merged_at" "$h" || return 1
@@ -2184,13 +2255,6 @@ PY
       }
       END { if (selected) print result }'
   }
-  contains_task() {
-    case "
-$1
-" in *"
-$2
-"*) return 0 ;; *) return 1 ;; esac
-  }
   # Read both record streams once. Keep feature and task selection separate.
   if [ -n "$eligible$revising" ]; then
     records_ok=yes
@@ -2245,7 +2309,7 @@ $(printf '%s\n' "$records" | awk -v n="$number" '$2 == "Integration" {print n, s
 $id open $criteria -"
       fi
       # Historical tasks need no proof and confer no rights on new work.
-      if contains_task "$old_tasks" "$id"; then
+      if contains_line "$old_tasks" "$id"; then
         older_tasks=$((older_tasks + 1))
         [ "$state" != "done" ] || scopes="$scopes
 $id done $criteria $before"

@@ -184,6 +184,58 @@ run_case "new" pass ':'
         self.assertEqual(list(scratch.iterdir()), [])
         self.assertEqual(self.invoke("--jobs", "2", HOLD="", **env).returncode, 0)
 
+    def evidence_project(self):
+        from test_pr_candidate import init, git, path_history_fixture
+        repo = self.root / "project"
+        init(repo)
+        path_history_fixture(repo, repo)
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        tools = self.root / "tools"
+        tools.mkdir()
+        for program in ("python3", "git", "awk"):
+            executable(tools / program,
+                       f'#!/bin/sh\necho {program} >> "$PROBE"\nexec "{shutil.which(program)}" "$@"\n')
+        return repo, tools
+
+    def evidence_calls(self, repo, tools):
+        probe = self.root / "calls"
+        probe.write_text("")
+        env = dict(os.environ, PROBE=str(probe), PATH=str(tools) + os.pathsep + os.environ["PATH"])
+        for key in ("ANCHOR_TEAM_TEST_PATHS", "ANCHOR_PATH_HISTORY", "ANCHOR_UPGRADE_COMMIT",
+                    "ANCHOR_TEST_APPROVAL", "ANCHOR_CHECK_PLAN"):
+            env.pop(key, None)
+        result = subprocess.run(["scripts/check-starter.sh", "--portable"], cwd=repo,
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Workflow evidence verified", result.stdout)
+        return probe.read_text().splitlines(), result.stdout.splitlines()
+
+    def test_batched_commit_paths(self):
+        from test_pr_candidate import git
+        repo, tools = self.evidence_project()
+        expected = []
+        counts = []
+        name = 'é "two words".txt'
+        for index in range(1, 56):
+            if index == 2:
+                git(repo, "mv", name, "renamed")
+                paths = "renamed " + json.dumps(name, ensure_ascii=False)
+            elif index == 3:
+                git(repo, "rm", "-q", "renamed")
+                paths = "renamed"
+            else:
+                (repo / name).write_text(str(index))
+                git(repo, "add", name)
+                paths = json.dumps(name, ensure_ascii=False)
+            git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Hotfix: path fixture")
+            short = git(repo, "rev-parse", "--short", "HEAD")
+            expected.insert(0, f"HOTFIX {short}, not verified, review it: {paths}")
+            if index in (1, 10, 55):
+                calls, lines = self.evidence_calls(repo, tools)
+                self.assertEqual([line for line in lines if line.startswith("HOTFIX ")], expected)
+                counts.append(calls.count("python3"))
+        self.assertLess(counts[-1] - counts[0], 54, counts)
+
     def test_upgrade_includes_checker_driver(self):
         # Exercise the real upgrade fixture without changing the serial suite.
         checker = ROOT / "scripts/check-starter.sh"

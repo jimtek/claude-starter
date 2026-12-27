@@ -1122,6 +1122,7 @@ class TableTests(Fixture, unittest.TestCase):
     def test_project_without_a_controller(self):
         # AC4: before the installation, the approved image and context come from the command.
         (self.project / "docs/adopted-repo.md").unlink()
+        commit(self.project)
         red, _, _ = self.table("--image", IMAGE)
         self.assertEqual(red, set(PARTS[6:]))
         (self.state / "engine-default").rename(self.state / "engine-other")
@@ -2520,8 +2521,11 @@ esac
             return {word for line in checks for word in line.split() if word.startswith("--cpus")}
 
         (self.project / "docs/adopted-repo.md").unlink()
+        commit(self.project)
         self.table("--image", IMAGE)
         self.assertEqual(limits(), {"--cpus=2"})
+        (self.project / "docs/adopted-repo.md").write_text(self.adopted)
+        commit(self.project)
         for companion in (False, True):
             with self.subTest(companion=companion):
                 self.layout(companion)

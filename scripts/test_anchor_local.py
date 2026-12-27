@@ -3016,6 +3016,50 @@ print(json.dumps(dict(q, status="passed", isolated=True)))
                     self.assertEqual(run.returncode == 0, action == "ok", run.stderr)
                     self.assertEqual(git(repo, "rev-parse", "HEAD") == grant["heads"][1], action != "ok")
 
+    def test_protected_read_output_options(self):
+        import os, shutil, subprocess
+        from test_pr_candidate import git
+
+        marker = self.root / "dispatch"
+        shim = self.root / "git"
+        shim.write_text(f"""#!/bin/sh
+case " $* " in
+    *" diff "*) echo dispatched >> "{marker}"; exit 9 ;;
+esac
+exec "{shutil.which("git")}" "$@"
+""")
+        shim.chmod(0o755)
+        for args, _ in self.git_fixture("raise SystemExit(1)"):
+            with local.git_session(*args, default_branch="main") as (active, env):
+                copied = Path(env["ANCHOR_SESSION"]) / "copies/repo"
+                git(args[2], "clone", "--quiet", "--no-local", str(args[2]), str(copied))
+                git(copied, "remote", "remove", "origin")
+                for repo in (args[2], copied):
+                    (repo / "app").write_text("changed\n")
+                    before = git(repo, "show-ref"), (repo / ".git/index").read_bytes()
+                    command = [active.git_policy, "-C", repo, "diff"]
+                    guarded = dict(env, PATH=str(self.root) + os.pathsep + env["PATH"])
+                    target = self.root / "output"
+                    target.unlink(missing_ok=True)
+                    for options in (["--output", str(target)], [f"--output={target}"]):
+                        with self.subTest(repo=repo.name, option=options[0]):
+                            marker.unlink(missing_ok=True)
+                            rejected = subprocess.run([*command, *options], env=guarded, capture_output=True)
+                            self.assertFalse(marker.exists())
+                            self.assertEqual(rejected.returncode, 125)
+                            self.assertEqual(before, (git(repo, "show-ref"), (repo / ".git/index").read_bytes()))
+                            plain = subprocess.check_output(command, env=env)
+                            self.assertIn(b"+changed", plain)
+                            self.assertEqual(plain, subprocess.check_output(
+                                [*command, "--output-indicator-new=+"], env=env))
+                    self.assertFalse(target.exists())
+                    target.write_text("sentinel")
+                    for options in (["--output", str(target)], [f"--output={target}"]):
+                        result = subprocess.run([*command, *options], env=guarded, capture_output=True)
+                        with self.subTest(existing=repo.name, option=options[0]):
+                            self.assertEqual(result.returncode, 125)
+                            self.assertEqual(target.read_text(), "sentinel")
+
     def test_protected_fetch_binds_the_configured_branch(self):
         import os, shutil, subprocess
         from test_pr_candidate import git

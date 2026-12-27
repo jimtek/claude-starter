@@ -2406,9 +2406,11 @@ $id done $criteria ${terminal%% *}"
             continue
           fi
           # A separate test commit and an approved stub belong to the recovered task too.
-          if [ -n "$test_commit" ] && tested=$(resolve "$test_commit") && reaches "$tested" "$later" &&
-            [ -z "$(outside_tests "$tested")" ] && listed=$(test_fixes "$tested" "$later"); then
-            later="$later $tested $listed"
+          if [ -n "$test_commit" ] && tested=$(resolve "$test_commit") && reaches "$tested" "$later"; then
+            outside=$(outside_tests "$tested") || history_failure "the test changes at $tested"
+            if [ -z "$outside" ] && listed=$(test_fixes "$tested" "$later"); then
+              later="$later $tested $listed"
+            fi
           fi
           if [ -n "$stub" ] && reaches "$stub" "${later%% *}"; then later="$later $stub"; fi
           credit "$later"

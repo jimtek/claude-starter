@@ -889,11 +889,7 @@ task_states='
   END { flush() }'
 # Feature records, newest first, tagged with the holding commit.
 feature_records() {
-  # A message cannot supply the separator used for the next commit ID.
-  separator=$(printf '\001')
-  collision=$(git log -1 -F --grep="$separator" --format=%H HEAD ${before:+"^$before"} --) || return 1
-  [ -z "$collision" ] || return 1
-  direct=$(git log -E --topo-order --grep="^(Red|Green|Proof|Recovered) $2 T[0-9]+:" --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || return 1
+  [ "$records_ok" = yes ] || return 1
   printf '%s\n' "$direct" |
     awk -v n="$2" -v code="$code" '
       BEGIN {
@@ -937,7 +933,6 @@ feature_records() {
   done || return 1
   grep -v '^[0-9a-f]* Repeated$' "$inputs/records"
   # Batch records are JSON.
-  batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || return 1
   [ -n "$batches" ] || return 0
   printf '%s\n' "$batches" |
     python3 -I -c '
@@ -1164,17 +1159,15 @@ instruction_path() {
   esac
   return 1
 }
+blank=$(printf ' \t')
+whitespace=$(printf ' \t\r')
 field() {
-  printf '%s\n' "$1" | awk -v key="$2: " '
-    {
-      sub(/^[^:]+:[ \t]*/, "")
-      n = split($0, parts, / [|] /)
-      for (i = 1; i <= n; i++) if (index(parts[i], key) == 1) {
-        sub(/[ \t]+$/, "", parts[i])
-        print substr(parts[i], length(key) + 1)
-        exit
-      }
-    }'
+  body=${1#*:}
+  body=" | ${body#"${body%%[!"$blank"]*}"}"
+  value=${body#*" | $2: "}
+  [ "$value" != "$body" ] || return 0
+  value=${value%%" | "*}
+  printf '%s\n' "${value%"${value##*[!"$whitespace"]}"}"
 }
 code=.
 if [ -f "$adopted" ]; then code=${path:-.}; fi
@@ -1483,15 +1476,7 @@ else
   older_tasks=0
   brief() { git -C "$code" rev-parse --short "$1"; }
   reaches() { git -C "$code" merge-base --is-ancestor "$1" "$2"; }
-  resolve() {
-    [ "${#1}" -ge 7 ] || return 1
-    case $1 in *[!0-9a-f]*) return 1 ;; esac
-    # Disambiguate object IDs without Git interpreting tags or revision syntax.
-    oid=$(git -C "$code" rev-parse --disambiguate="$1") || return 1
-    case $oid in *[!0-9a-f]* | '') return 1 ;; esac
-    [ "$(git -C "$code" cat-file -t "$oid")" = commit ] || return 1
-    printf '%s\n' "$oid"
-  }
+  resolve() { request resolve "$1"; }
   paths=$(listed_test_paths) || paths=
   if [ "$protected" = yes ] && [ "$code" != . ] && [ -n "${ANCHOR_TEAM_TEST_PATHS-}" ]; then
     paths=$ANCHOR_TEAM_TEST_PATHS
@@ -1708,28 +1693,7 @@ EOF
     echo "REVIEW stub $stub: inspect the code repository with git show --no-ext-diff --no-textconv $stub"
   }
   # Compare criteria and examples at each approved scope, ignoring spacing.
-  changed_criteria() {
-    python3 -I - "$workflow_head" "$1" "$2" <<'PY'
-import re, subprocess, sys
-head, path, scopes = sys.argv[1:]
-def criteria(rev):
-    if not subprocess.check_output(["git", "ls-tree", rev, "--", path]):
-        return {}
-    text = subprocess.check_output(["git", "show", rev + ":" + path]).decode()
-    return {block.split(":")[0][2:]: block.split()
-            for block in re.findall(r"(?ms)^- AC\d+:.*?(?=^- AC\d+:|^#|^[ \t]*\n(?=\S)|\Z)", text)}
-now, seen, states = criteria(head), {}, {}
-for task, state, listed, rev in map(str.split, scopes.strip().splitlines()):
-    if state != "open" and rev not in seen:
-        seen[rev] = criteria(rev)
-    for item in set(listed.split(",")) & set(now):
-        result = "open" if state == "open" else "met" if seen[rev].get(item) == now[item] else "old"
-        states.setdefault(item, set()).add(result)
-for item, found in sorted(states.items(), key=lambda pair: int(pair[0][2:])):
-    if "old" in found and "met" not in found:
-        print(item + (":open" if "open" in found else ":none"))
-PY
-  }
+  changed_criteria() { request changed "$workflow_head" "$1" "$2"; }
   in_force() { scopes="$scopes
 $id done $criteria $1"; }
   # Compare revisions within their own histories.
@@ -1755,7 +1719,7 @@ $id done $criteria $1"; }
   # Squashed records no longer name candidate commits.
   delivered_task() {
     if [ "$code" = . ]; then
-      printf '%s\n' "$delivered_tasks" | grep -Fxq "$id" || return 1
+      contains_task "$delivered_tasks" "$id" || return 1
       # The branch from before a squash still holds the original records.
       for h in $(printf '%s\n' "$mine" | awk '$2 ~ /^(Green|Proof|Recovered)$/ { print $1 }'); do
         git merge-base --is-ancestor "$h" "$merged_at" || git merge-base --is-ancestor "$merged_at" "$h" || return 1
@@ -1788,35 +1752,7 @@ $id done $criteria $1"; }
     in_force "$at"
   }
   # The host can name the approval at launch. A later one leaves it in force.
-  host_scope() {
-    python3 -I - "$number $id" "$scope_at" "$scope_tip" "$code" "$base" "$independent" "$scope_prior" "$scope_spec" <<'PY'
-import json, os, re, subprocess, sys
-key, approval, tip, repo, base, protected, prior, spec = sys.argv[1:]
-def ancestor(first, last, root=repo):
-    result = subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", first, last])
-    if result.returncode not in (0, 1):
-        sys.exit(1)
-    return result.returncode == 0
-try:
-    scope = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key, {}).get("scope")
-    if scope is None:
-        if protected == "yes" and not ancestor(tip, base):
-            sys.exit(1)
-    else:
-        code, named = scope["code"], scope["workflow"]
-        if (scope["implementation"] != tip or code == tip
-                or not all(re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", h) for h in (code, named))
-                or not ancestor(code, tip)):
-            sys.exit(1)
-        if named != approval and (not ancestor(named, prior, ".") or subprocess.check_output(
-                ["git", "log", "-1", "--format=%H", "--grep=^Approval: user$", named, "--", spec], text=True).strip() != named):
-            sys.exit(1)
-        approval = named
-    print(approval)
-except Exception:
-    sys.exit(1)
-PY
-  }
+  host_scope() { request scope "$number $id" "$scope_at" "$scope_tip" "$base" "$independent" "$scope_prior" "$scope_spec"; }
   scope_refusal() {
     refuse "scope order: $number $id lacks approval before implementation" \
       "A later decision cannot authorize earlier behavior." \
@@ -1867,29 +1803,8 @@ PY
     case "$red_test" in "walkthrough "?*) return 0 ;; esac
     red_commit=$test_commit
     if [ "$code" = . ]; then red_commit=${red%% *}; fi
-    python3 -I - "$number $id" "$red_test" "$(field "$red_line" Command)" \
-      "$(field "$red_line" Expected)" "$(field "$red_line" Observed)" "$red_commit" "$independent" "$code" "$base" <<'PY'
-import json, os, re, subprocess, sys
-key, test, command, expected, observed, commit, protected, repo, base = sys.argv[1:]
-if not expected.strip() or not re.fullmatch(r"1 failure|(?:[2-9]|[1-9][0-9]+) failures", observed):
-    sys.exit(1)
-try:
-    data = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key, {}).get("red")
-    if data is None and protected != "yes":
-        sys.exit(0)
-    if not re.fullmatch("[0-9a-f]{7,64}", commit):
-        sys.exit(1)
-    oid = subprocess.check_output(["git", "-C", repo, "rev-parse", "--disambiguate="+commit], text=True).strip()
-    if data is None:
-        sys.exit(subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", oid, base]).returncode != 0)
-    if (data["revision"] != oid or data["test"] != test or data["command"] != command
-            or data["expected"] != expected or data["failure"] != expected
-            or type(data["status"]) is not int or data["status"] != 1
-            or type(data["count"]) is not int or data["count"] != int(observed.split()[0])):
-        sys.exit(1)
-except Exception:
-    sys.exit(1)
-PY
+    request failure "$number $id" "$red_test" "$(field "$red_line" Command)" \
+      "$(field "$red_line" Expected)" "$(field "$red_line" Observed)" "$red_commit" "$independent" "$base"
   }
   red_refusal() {
     refuse "test-first evidence: $number $id has no expected failure" \
@@ -1938,26 +1853,8 @@ PY
   companion_completion() {
     completion=$(field "$line" Completion)
     if [ -n "$completion" ] && [ "$completion" != "$checked" ]; then return 1; fi
-    # A local record describes the original checkout. Only the private host
-    # can establish the observed pair for protected delivery.
-    python3 -I - "$number $id" "${terminal%% *}" "$checked" "$(field "$line" Command)" \
-      "$independent" "$completion" "$code" <<'PY'
-import json, os, subprocess, sys
-key, holder, checked, command, protected, recorded, repo = sys.argv[1:]
-try:
-    selection = json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}")).get(key)
-    if selection is None and protected != "yes":
-        current = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"]).decode().strip()
-        sys.exit((recorded or current) != checked)
-    proof = selection["verification"]
-    if (proof["workflow"] != holder or proof["task"] != key or proof["command"] != command
-            or proof["code"] != checked or proof["revision"] != checked
-            or type(proof["status"]) is not int or proof["status"] != 0
-            or type(proof["count"]) is not int or proof["count"] < 1):
-        sys.exit(1)
-except Exception:
-    sys.exit(1)
-PY
+    request completion "$number $id" "${terminal%% *}" "$checked" "$(field "$line" Command)" \
+      "$independent" "$completion"
   }
   setup_proof_valid() {
     setup_holder=${terminal%% *}
@@ -2044,7 +1941,8 @@ $revision $number $id"
   # a length and a matching trailer so EOF cannot certify an empty answer.
   mkfifo "$inputs/query" "$inputs/reply" || history_failure "private pipes"
   python3 -I - "$code" 6<"$inputs/query" >"$inputs/reply" <<'PY' &
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
+from functools import lru_cache
 
 repo = sys.argv[1]
 
@@ -2059,6 +1957,7 @@ def fields():
         *items, tail = (tail + block).split(b"\0")
         yield from map(os.fsdecode, items)
 
+@lru_cache(128)
 def paths(op, *args):
     flags = ["--no-renames", "--name-only", "-z"]
     options = [*args[:-1], *flags, args[-1]] if op == "log" else [*flags, *args]
@@ -2079,13 +1978,132 @@ def display(names, sep):
         return s
     return [sep.join(map(quote, names.split("\n")))]
 
-actions = {"paths": paths, "display": display}
+def git(*args):
+    return subprocess.check_output(["git", "-C", repo, "--literal-pathspecs", *args])
+
+def resolve(name):
+    if len(name) in (40, 64):
+        return commit_id(name)
+    return lookup(name)
+
+def lookup(name):
+    if not re.fullmatch("[0-9a-f]{7,64}", name):
+        raise ValueError
+    oid = git("rev-parse", "--disambiguate="+name).decode().strip()
+    if not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) or git("cat-file", "-t", oid) != b"commit\n":
+        raise ValueError
+    return [oid]
+
+commit_id = lru_cache(256)(lookup)
+
+def ancestor(first, last, root=repo):
+    result = subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", first, last])
+    if result.returncode not in (0, 1):
+        raise ValueError
+    return result.returncode == 0
+
+@lru_cache(1)
+def plan():
+    return json.loads(os.environ.get("ANCHOR_CHECK_PLAN", "{}"))
+
+def scope(key, approval, tip, base, protected, prior, spec):
+    claim = plan().get(key, {}).get("scope")
+    if claim is None:
+        if protected == "yes" and not ancestor(tip, base):
+            raise ValueError
+        return [approval]
+    code, named = claim["code"], claim["workflow"]
+    if (claim["implementation"] != tip or code == tip
+            or not all(re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", h) for h in (code, named))
+            or not ancestor(code, tip)):
+        raise ValueError
+    if named != approval and (not ancestor(named, prior, ".") or subprocess.check_output(
+            ["git", "log", "-1", "--format=%H", "--grep=^Approval: user$", named, "--", spec], text=True).strip() != named):
+        raise ValueError
+    return [named]
+
+def failure(key, test, command, expected, observed, commit, protected, base):
+    if not expected.strip() or not re.fullmatch(r"1 failure|(?:[2-9]|[1-9][0-9]+) failures", observed):
+        raise ValueError
+    data = plan().get(key, {}).get("red")
+    if data is None and protected != "yes":
+        return []
+    oid, = resolve(commit)
+    if data is None:
+        if not ancestor(oid, base):
+            raise ValueError
+    elif (data["revision"] != oid or data["test"] != test or data["command"] != command
+            or data["expected"] != expected or data["failure"] != expected
+            or type(data["status"]) is not int or data["status"] != 1
+            or type(data["count"]) is not int or data["count"] != int(observed.split()[0])):
+        raise ValueError
+    return []
+
+def completion(key, holder, checked, command, protected, recorded):
+    selection = plan().get(key)
+    if selection is None and protected != "yes":
+        if (recorded or git("rev-parse", "HEAD").decode().strip()) != checked:
+            raise ValueError
+        return []
+    proof = selection["verification"]
+    if (proof["workflow"] != holder or proof["task"] != key or proof["command"] != command
+            or proof["code"] != checked or proof["revision"] != checked
+            or type(proof["status"]) is not int or proof["status"] != 0
+            or type(proof["count"]) is not int or proof["count"] < 1):
+        raise ValueError
+    return []
+
+@lru_cache(8)
+def blob(oid):
+    return git("cat-file", "blob", oid).decode(errors="replace")
+
+def missing(names, *commits):
+    selectors = [name.strip() for name in names.split(";")]
+    if any(not name or any(not part.strip() for part in re.split(r"::|\.", name))
+           or name.endswith(":") for name in selectors):
+        return ["<invalid selector>"]
+    files = set()
+    for commit in commits:
+        files.update(paths("diff-tree", "--no-commit-id", "-r", "-m", "--root", commit))
+    remaining = dict.fromkeys(selectors)
+    for path in sorted(files):
+        entry = git("ls-tree", "-z", commits[-1], "--", path)
+        if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+            continue
+        content = blob(entry.split()[2])
+        for name in list(remaining):
+            leaf = re.split(r"::|\.", name)[-1]
+            if re.search(r"(?<!\w)" + re.escape(leaf) + r"(?!\w)", content):
+                del remaining[name]
+    return [" ".join(remaining)] if remaining else []
+
+def changed(head, path, scopes):
+    def criteria(rev):
+        if not subprocess.check_output(["git", "ls-tree", rev, "--", path]):
+            return {}
+        text = subprocess.check_output(["git", "show", rev + ":" + path]).decode()
+        return {block.split(":")[0][2:]: block.split()
+                for block in re.findall(r"(?ms)^- AC\d+:.*?(?=^- AC\d+:|^#|^[ \t]*\n(?=\S)|\Z)", text)}
+    now = criteria(head)
+    seen, states = {head: now}, {}
+    for task, state, listed, rev in map(str.split, scopes.strip().splitlines()):
+        if state != "open" and rev not in seen:
+            seen[rev] = criteria(rev)
+        for item in set(listed.split(",")) & set(now):
+            result = "open" if state == "open" else "met" if seen[rev].get(item) == now[item] else "old"
+            states.setdefault(item, set()).add(result)
+    return [item + (":open" if "open" in found else ":none")
+            for item, found in sorted(states.items(), key=lambda pair: int(pair[0][2:]))
+            if "old" in found and "met" not in found]
+
+actions = dict(paths=paths, display=display, resolve=resolve, failure=failure,
+               scope=scope, completion=completion, missing=missing, changed=changed)
 stream = fields()
 for size in stream:
     key, *args = [next(stream) for _ in range(int(size))]
     try:
         lines = actions[key](*args)
-    except (OSError, ValueError, subprocess.CalledProcessError):
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, subprocess.CalledProcessError):
         print("failed", flush=True)
         continue
     print(len(lines), *lines, key, sep="\n", flush=True)
@@ -2117,38 +2135,7 @@ $changes
 EOF
   }
   # Check touched files at the last test revision.
-  missing_tests() {
-    python3 -I - "$code" "$@" <<'PY'
-import re, subprocess, sys
-repo, names, *commits = sys.argv[1:]
-def git(*args):
-    return subprocess.check_output(["git", "-C", repo, "--literal-pathspecs", *args])
-try:
-    selectors = [name.strip() for name in names.split(";")]
-    if any(not name or any(not part.strip() for part in re.split(r"::|\.", name))
-           or name.endswith(":") for name in selectors):
-        print("<invalid selector>")
-        sys.exit(0)
-    paths = set()
-    for commit in commits:
-        data = git("diff-tree", "--no-commit-id", "--name-only", "-z", "--no-renames", "-r", "-m", "--root", commit, "--")
-        paths.update(data.split(b"\0")[:-1])
-    remaining = dict.fromkeys(selectors)
-    for path in sorted(paths):
-        entry = git("ls-tree", "-z", commits[-1], "--", path)
-        if not entry.startswith((b"100644 blob ", b"100755 blob ")):
-            continue
-        content = git("cat-file", "blob", entry.split()[2]).decode(errors="replace")
-        for name in list(remaining):
-            leaf = re.split(r"::|\.", name)[-1]
-            if re.search(r"(?<!\w)" + re.escape(leaf) + r"(?!\w)", content):
-                del remaining[name]
-    if remaining:
-        print(*remaining)
-except Exception:
-    sys.exit(1)
-PY
-  }
+  missing_tests() { request missing "$@"; }
   tests_only_result() {
     python3 -I - "$number $id" "$checked" "$(field "$line" Test)" "$(field "$line" Command)" \
       "$(field "$line" Failure)" "$independent" "$code" "$base" <<'PY'
@@ -2197,6 +2184,22 @@ PY
       }
       END { if (selected) print result }'
   }
+  contains_task() {
+    case "
+$1
+" in *"
+$2
+"*) return 0 ;; *) return 1 ;; esac
+  }
+  # Read both record streams once. Keep feature and task selection separate.
+  if [ -n "$eligible$revising" ]; then
+    records_ok=yes
+    separator=$(printf '\001')
+    collision=$(git log -1 -F --grep="$separator" --format=%H HEAD ${before:+"^$before"} --) || records_ok=no
+    [ -z "$collision" ] || records_ok=no
+    direct=$(git log -E --topo-order --grep="^(Red|Green|Proof|Recovered) [0-9]+ T[0-9]+:" --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || records_ok=no
+    batches=$(git log --topo-order --grep='^Record integrated task progress$' --format='%x01%H%n%B' HEAD ${before:+"^$before"} --) || records_ok=no
+  fi
   while IFS= read -r dir; do
     [ -n "$dir" ] || continue
     number=${dir#specs/}
@@ -2242,7 +2245,7 @@ $(printf '%s\n' "$records" | awk -v n="$number" '$2 == "Integration" {print n, s
 $id open $criteria -"
       fi
       # Historical tasks need no proof and confer no rights on new work.
-      if printf '%s\n' "$old_tasks" | grep -Fxq "$id"; then
+      if contains_task "$old_tasks" "$id"; then
         older_tasks=$((older_tasks + 1))
         [ "$state" != "done" ] || scopes="$scopes
 $id done $criteria $before"

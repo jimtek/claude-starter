@@ -398,6 +398,56 @@ exec "$REAL_GIT" "$@"
                             self.assertIn("  Correct: ", output)
                             self.assertIn("  Next: ", output)
 
+    def test_permission_entries_keep_json_boundaries(self):
+        project, _, _, env = self.workflow_pair(False)
+        plain = self.root / "plain"
+        shutil.copytree(project, plain, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        settings = plain / ".claude/settings.json"
+        original = settings.read_text()
+        tools = self.root / "tools"
+        tools.mkdir()
+        for program in "sh python3 git dirname awk grep wc find sed sort tr cut head tail cat".split():
+            (tools / program).symlink_to(shutil.which(program))
+
+        def run(rules, *args):
+            data = json.loads(original)
+            data["permissions"] = rules
+            settings.write_text(json.dumps(data))
+            result = subprocess.run(["scripts/run-checks.sh", *args], cwd=plain, env=env,
+                                    text=True, capture_output=True)
+            self.assertNotIn("private-marker", result.stdout + result.stderr)
+            return result.returncode, result.stdout.splitlines().count("project-ran")
+
+        for parser in ("python", "jq"):
+            if parser == "jq" and not shutil.which("jq"):
+                continue
+            env["PATH"] = str(tools) if parser == "python" else os.environ["PATH"]
+            for group, rule in (("deny", "Read(.env)"), ("deny", "Bash(gh pr merge *)"),
+                                ("ask", "Bash(git push *)"), ("ask", "Edit(/scripts/check-starter.sh)")):
+                with self.subTest(parser=parser, rule=rule):
+                    rules = json.loads(original)["permissions"]
+                    rules[group].remove(rule)
+                    rules[group].append("private-marker\n" + group + " " + rule)
+                    self.assertEqual(run(rules, "--readiness"), (1, 0))
+                    rules[group].pop()
+                    self.assertEqual(run(rules), (1, 0))
+                    rules[group].append(rule)
+                    self.assertEqual(run(rules, "--readiness"), (0, 1))
+            for invalid in ("private-marker", [None], ["Bash(ls *)"]):
+                with self.subTest(parser=parser, invalid=invalid):
+                    rules = json.loads(original)["permissions"]
+                    rules["allow"] = invalid
+                    self.assertEqual(run(rules), (1, 0))
+            rules = json.loads(original)["permissions"]
+            rules["deny"].remove("Read(.env)")
+            rules["ask"].append("Read(.env)")
+            self.assertEqual(run(rules), (1, 0))
+            rules["deny"].append("Read(.env)")
+            edit = "Edit(/scripts/check-starter.sh)"
+            rules["ask"].remove(edit)
+            rules["deny"].extend([edit, "Read(private notes/**)"])
+            self.assertEqual(run(rules), (0, 2))
+
     def test_upgrade_includes_checker_driver(self):
         # Exercise the real upgrade fixture without changing the serial suite.
         checker = ROOT / "scripts/check-starter.sh"

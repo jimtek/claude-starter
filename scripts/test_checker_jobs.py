@@ -547,8 +547,6 @@ exec "$REAL_GIT" "$@"
 
     def test_upgrade_includes_checker_driver(self):
         # Exercise the real upgrade fixture without changing the serial suite.
-        checker = ROOT / "scripts/check-starter.sh"
-        self.assertLessEqual(checker.stat().st_size, 130497)
         source = (ROOT / RUNNER).read_text()
         boundary = 'section "Upgrade coverage boundary"'
         case = """
@@ -557,10 +555,12 @@ run_case "validate both checker files and reject a lookalike" pass '
     project && base=$(git rev-parse HEAD) &&
     upgrade scripts/checker_jobs.py scripts/test_checker_jobs.py && verified &&
     git update-ref refs/anchor/base "$base" &&
-    validator=$(git show "$base:scripts/check-starter.sh") &&
-    ! sh -c "$validator" checker --protected-evidence "$base" . > "$tmp/refusal" &&
+    git show "$base:scripts/check-starter.sh" > "$tmp/validator" &&
+    printf "#%140000s" " " >> "$tmp/validator" &&
+    test "$(wc -c < "$tmp/validator")" -gt 131071 &&
+    ! sh "$tmp/validator" --protected-evidence "$base" . > "$tmp/refusal" &&
     grep -Fq "is uncovered" "$tmp/refusal" &&
-    ANCHOR_UPGRADE_COMMIT=$(git rev-parse HEAD) sh -c "$validator" checker --protected-evidence "$base" . &&
+    ANCHOR_UPGRADE_COMMIT=$(git rev-parse HEAD) sh "$tmp/validator" --protected-evidence "$base" . &&
     git update-ref -d refs/anchor/base &&
     git reset -q --hard "$base" &&
     upgrade scripts/checker_jobs.py scripts/test_checker_jobs.py scripts/checker_jobs_local.py &&

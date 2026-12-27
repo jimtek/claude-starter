@@ -436,6 +436,7 @@ def main(args):
         else:
             require(repo in roots or disposable)
             check_config(repo)
+        require("--output" not in args)
         require(not any(a.startswith(("--exec", "--ext-diff", "--textconv", "--filters",
                                       "--output=", "--upload-pack", "--receive-pack")) for a in args))
         if op in READ or args in (["config", "--local", "core.hooksPath"], ["symbolic-ref", "HEAD"]):

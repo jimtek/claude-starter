@@ -42,6 +42,7 @@ GROUPS = [
         "test_followup_rechecks_the_private_map_before_dispatch",
         "test_local_history_checks_each_parent",
         "test_worker_refreshes_only_candidate_revisions",
+        "test_protected_read_output_options",
         "test_protected_fetch_binds_the_configured_branch",
         "test_upgrade_coverage_matches_the_approved_tree",
         "test_stub_approval_cannot_move_between_tasks",

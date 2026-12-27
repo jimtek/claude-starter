@@ -475,13 +475,15 @@ class ProjectRun:
         self.command = project_command(root, full)
         self.token = os.urandom(16).hex()
         self.setup = False
+        self.adapted = False
         self.reporting = False
         with contextlib.suppress(OSError):
             self.reporting = b"# anchor-report-v1" in (root / self.command[0]).read_bytes().splitlines()
 
     def launch(self, command, setup):
         self.setup = bool(setup)
-        report = self.reporting or command != self.command
+        self.adapted = command != self.command
+        report = self.reporting or self.adapted
         if not self.setup and not report:
             return command
         # Supply the marker to the final command only. Setup commands share
@@ -494,6 +496,8 @@ class ProjectRun:
     def result(self, log):
         token = self.token.encode()
         started = not self.setup
+        launched = not self.adapted
+        accepts_level = self.reporting or "--readiness" in self.command
         prefix = token + b" " if self.reporting else b"== project level: "
         with log.open("rb") as stream:
             for line in stream:
@@ -502,13 +506,17 @@ class ProjectRun:
                     started = True
                 if line == token + b" validation":
                     return "Portable validation", False
-                if started and line.startswith(prefix):
+                if started and line == token + b" launched":
+                    launched = True
+                if started and launched and accepts_level and line.startswith(prefix):
                     level = line[len(prefix):]
                     if level in (b"readiness", b"full"):
                         return level.decode().capitalize() + " checks", True
         if not started:
             return "Worker setup", False
-        if self.reporting or "--readiness" in self.command:
+        if not launched:
+            return "Runner startup", False
+        if accepts_level:
             return "Portable validation or runner startup", False
         return "Full checks", True
 
@@ -728,11 +736,14 @@ awk '
 ' "$0" > "$file"
 case $? in
     0) echo "Using legacy portable validation with scoped path history." >&2 ;;
-    3) rm -f "$file" && exec "$0" "$@" || exit 1 ;;
+    3) rm -f "$file" || exit 1
+       printf '\n%s launched\n' "$anchor_report"
+       exec "$0" "$@" ;;
     *) echo "Unsupported portable check. Use the standard runner form and retry." >&2
        printf '\n%s validation\n' "$anchor_report"
        exit 1 ;;
 esac
+printf '\n%s launched\n' "$anchor_report"
 ( . "$file" )
 """
 
@@ -751,10 +762,15 @@ def run_local(command, home, stream, report=None):
     if history:
         env["ANCHOR_PATH_HISTORY"] = json.dumps(history)
     launch = history_command(PROJECT, command, history)
-    if report and (report.reporting or launch != command):
-        env["ANCHOR_STATUS_REPORT"] = report.token
-    return subprocess.run(launch, cwd=PROJECT, env=env,
-                          stdin=subprocess.DEVNULL, stdout=stream, stderr=stream).returncode == 0
+    if report:
+        report.adapted = launch != command
+        if report.reporting or report.adapted:
+            env["ANCHOR_STATUS_REPORT"] = report.token
+    result = subprocess.run(launch, cwd=PROJECT, env=env, stdin=subprocess.DEVNULL,
+                            stdout=stream, stderr=stream)
+    if report and report.adapted and result.returncode in (126, 127):
+        raise OSError("could not start the adapted runner")
+    return result.returncode == 0
 
 
 def check_computer(*, full=True, home=None):
@@ -766,7 +782,7 @@ def check_computer(*, full=True, home=None):
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
             print(error, file=stream)
             return "red", LocalDetail(f"Runner startup failed. Read {log} and retry.",
-                                      "Check approval and scripts/run-checks.sh permissions, then retry.")
+                                      "Runner startup failed. Check approval and scripts/run-checks.sh permissions, then retry.")
     level, reported = run.result(log)
     if not passed or not reported:
         return "red", LocalDetail(f"{level} failed here. Read {log}, correct the cause and retry scripts/run-checks.sh.",

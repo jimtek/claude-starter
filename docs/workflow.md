@@ -350,6 +350,18 @@ first for adoption. Keep this order on every invocation.
    `runtimes` with absolute docker and socket paths and those same image
    and check fields per runtime. Run the isolation exercise in
    docs/permissions.md before relying on any new worker.
+   For a local worker, set optional `cpus` alongside `image` or in each
+   runtime entry. Omission gives two CPUs. Use a positive JSON integer,
+   for example `"cpus": 8`. An invalid value stops activation or launch.
+   This quota is independent of the number of Python workers. The memory,
+   process, network and timeout limits stay the same.
+
+   Preview any profile change separately and keep the previous release
+   and profile together. Rehearse on disposable roots first. A changed
+   profile requires fresh verification. Confirm the installed proof and
+   measure the running worker's quota by dividing the quota in `cpu.max`
+   by its period. If either check fails, restore the previous pair and
+   verify it before retrying.
 3. Send that line to the following command on private stdin. Substitute
    `adopt` for a new companion. An explicit authenticated requirement uses
    `--mode authenticated` with an empty JSON object and retains the
@@ -505,6 +517,12 @@ default branch at the workflow revision in the latest host approval.
 The committed declaration, working files and clean copy must agree.
 After a branch change, confirm the new binding with the host before
 retrying. A declaration in the candidate alone cannot change the base.
+
+For a registered companion, keep a single `- Code repo: ../team` entry
+in `docs/adopted-repo.md`, replacing the example with the relative path
+to the separate registered Git root. Status and verification use the same
+parser. Correct absolute paths, duplicates or mismatched roots before
+retrying. Follow the relocation procedure when the repository moves.
 
 #### Pending companion status
 

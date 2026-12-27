@@ -275,6 +275,14 @@ On failure stop before candidate setup. Discard this isolation boundary
 before starting the required project commands. Keep readiness and hooks
 separate. Neither can authorize delivery.
 
+The local worker verifies the pinned checker bytes and loads them as
+`/work/checker` outside both candidate roots. It runs the file from a
+read-only volume reserved for validation. Setup and project commands
+receive separate volumes. Parallel integration writes the trusted bytes
+to a private temporary file outside both roots and checks them again
+before use. Remove temporary resources even on interruption. If the file
+is missing or changed, stop and restore the trusted input before retrying.
+
 Only after both runs pass, echo the exact evidence binding as `receipt`
 and return the validator output lines as `notices` with the run result.
 Keep that output separate from candidate logs. Treat all values as data.
@@ -319,6 +327,10 @@ push. Use independently trusted tools, configuration and hooks. Never
 execute checkout callbacks on the publishing host. Protect the default
 branch and preserve required checks. Refuse before acting if the policy
 cannot guarantee these properties. A path check alone cannot guarantee them.
+
+Protected Git reads refuse both `--output=file` and `--output file`.
+Allowing either would let a read overwrite a host file. Remove the option
+and read the command's standard output instead.
 
 For each required candidate hook, the policy runs an isolated copy under
 the same restrictions as the worker above. Bind the result to a fresh

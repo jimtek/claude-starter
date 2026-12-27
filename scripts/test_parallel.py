@@ -4735,6 +4735,76 @@ class MergeProgressTests(WorkflowFixture):
         self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
         self.assertEqual(a.choose(record, automatic=True, approved=set(ids))["selected"], ids)
 
+    def test_large_integration_checker(self):
+        import anchor_parallel as a
+        from unittest.mock import patch
+
+        source = Path(a.__file__).with_name("check-starter.sh").read_bytes()
+        for paired in (False, True):
+            fixture = MergeProgressTests()
+            fixture.setUp()
+            self.addCleanup(fixture.doCleanups)
+            record, ids = fixture.prepare(paired, "auto", 2)
+
+            def check(project, code, revision, tasks):
+                return dict(project_commit=git(project, "rev-parse", "HEAD"),
+                            checks=[dict(command=f"test_item_{i}", revision=revision, count=1, status=0)
+                                    for i in range(len(tasks))])
+
+            candidate = a.combine(record, fixture.repo, fixture.team, fixture.root / "combined", ids,
+                                  check, approved=set(ids), requires={}, integrated=())
+            installed = fixture.root / "installed"
+            installed.mkdir()
+            checker = installed / "check-starter.sh"
+            payload = source + b"\n#" + b"x" * 140000
+            real = subprocess.run
+            invoked = []
+
+            def observe(argv, *args, **kwargs):
+                if "--protected-evidence" in argv:
+                    self.assertLess(max(len(str(x)) for x in argv), 131072)
+                    script = Path(argv[1])
+                    self.assertEqual(script.read_bytes(), payload)
+                    self.assertEqual(argv[-2], git(fixture.team, "rev-parse", "refs/remotes/origin/main"))
+                    self.assertEqual(argv[-1], "../team" if paired else ".")
+                    invoked.append(script)
+                    if interrupt:
+                        raise KeyboardInterrupt
+                return real(argv, *args, **kwargs)
+
+            def advance():
+                return a.advance(fixture.store, record, fixture.team, candidate, default="main", approved=True)
+
+            before = CheckoutStateFixture.snapshot_roots(fixture)
+            with patch.object(a, "__file__", str(installed / "anchor_parallel.py")), \
+                    patch.object(subprocess, "run", observe):
+                interrupt = True
+                checker.write_bytes(payload)
+                with self.assertRaises(KeyboardInterrupt):
+                    advance()
+                self.assertFalse(invoked[-1].exists())
+                self.assertEqual(CheckoutStateFixture.snapshot_roots(fixture), before)
+                checker.unlink()
+                for mode in ("missing", "damaged", "linked"):
+                    if mode == "damaged":
+                        checker.write_bytes(b"incomplete")
+                    if mode == "linked":
+                        other = installed / "other"
+                        other.write_bytes(payload)
+                        checker.symlink_to(other)
+                    with self.assertRaises((OSError, ValueError)):
+                        advance()
+                    self.assertEqual(CheckoutStateFixture.snapshot_roots(fixture), before)
+                    checker.unlink(missing_ok=True)
+                checker.write_bytes(payload)
+                interrupt = False
+                pending = advance()
+                self.assertTrue(pending["state"]["pending"])
+                self.assertEqual(len(invoked), 2)
+                self.assertFalse(invoked[-1].exists())
+                self.assertNotEqual(*invoked)
+                self.assertEqual(git(fixture.team, "rev-parse", "HEAD"), candidate["revision"])
+
     def test_parallel_refuses_incompatible_evidence(self):
         import anchor_parallel as a
         from unittest.mock import patch

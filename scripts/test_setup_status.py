@@ -1451,6 +1451,71 @@ esac
         adopted.write_text(self.adopted)
         check(approved, main)
 
+    def test_host_input_location_stays_private(self):
+        runner = self.project / "scripts/run-checks.sh"
+        observed = self.state / "host-input-observed"
+        marker = str(self.root / "private-input-marker")
+        probe = self.tools / "observe-project"
+        probe.write_text("""#!/usr/bin/env python3
+import os, sys
+with open(%r, "a") as stream:
+    print("HOST_INPUTS" in os.environ, os.getenv("PROJECT_SETTING"), os.getenv("ANCHOR_CHECK_JOBS"), file=stream)
+if "HOST_INPUTS" in os.environ:
+    print("unexpected private-input-marker", file=sys.stderr)
+sys.exit(int(os.getenv("FAIL_PROJECT", "0")))
+""" % str(observed))
+        probe.chmod(0o755)
+        template = (ROOT / "scripts/run-checks.sh").read_text()
+
+        def configure(smoke):
+            text = template.replace("{{TEST_COMMAND}}", "observe-project")
+            if smoke is not None:
+                text = text.replace("{{SMOKE_COMMAND}}", smoke)
+            runner.write_text("".join(line for line in text.splitlines(True) if "{{" not in line))
+
+        def verify(*args, failed=False):
+            observed.write_text("")
+            with patch.dict(os.environ, FAIL_PROJECT=str(int(failed))), \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                status, parts, output = self.show(*args)
+            self.assertNotIn("private-input-marker", output + stderr.getvalue())
+            self.assertEqual(os.environ["HOST_INPUTS"], marker)
+            self.assertEqual(set(observed.read_text().splitlines()), {"False chosen 2"})
+            self.assertEqual(status, int(failed), output)
+            self.assertEqual(parts[PARTS[0]][0], "red" if failed else "green")
+
+        with patch.dict(os.environ, HOST_INPUTS=marker, PROJECT_SETTING="chosen", ANCHOR_CHECK_JOBS="2"):
+            self.layout(False, mode="authenticated")
+            configure("observe-project")
+            verify()
+            verify("--full")
+            verify("--upgrade", failed=True)
+            verify("--upgrade")
+            for smoke in ("", None):
+                configure(smoke)
+                verify()
+            runner.write_text("#!/bin/sh\nobserve-project\n")
+            verify("--upgrade")
+            configure("observe-project")
+            (runner.parent / "test_anchor_local.py").write_text(probe.read_text())
+            for args in ([], ["--controller"]):
+                observed.write_text("")
+                direct = subprocess.run([runner, *args], capture_output=True, text=True)
+                self.assertEqual(direct.returncode, 0, direct.stderr)
+                self.assertNotIn("private-input-marker", direct.stdout + direct.stderr)
+                self.assertEqual(set(observed.read_text().splitlines()), {"False chosen 2"})
+
+            pending = self.pending_table("adopt")
+            with patch.object(setup_status, "check_container", return_value=("green", "ok")):
+                verify("--full")
+                team = self.root / "team"
+                record = dict(roots=[str(self.project), str(team)], versions=[
+                    dict(workflow=commit(self.project), code=git(team, "rev-parse", "HEAD"), paths=["tests/**"])])
+                pending.unlink()
+                (pending.parent / "approved.json").write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=record)))
+                os.environ.pop("ANCHOR_PENDING_STATUS")
+                verify()
+
     def pending_layout(self, operation):
         import hashlib
 

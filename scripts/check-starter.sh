@@ -743,13 +743,13 @@ def instructions(start,head):
             for rev in sorted(revs):
                 notice(rev,path)
         inputs = docs if path==root else versions(path,revs|ends)
-        for rev in revs|ends:
+        for rev in sorted(revs|ends):
             for token in re.findall(r"(?:^|\s)@([^\s]+)",inputs.get(rev,b"").decode(errors="replace"),re.M):
                 for prefix in ("",posixpath.dirname(path)):
                     name = posixpath.normpath(posixpath.join(prefix,token))
                     if name.startswith(("/","../","~",".git/","ideas/")) or not name.isprintable():
                         continue
-                    if name.endswith(".md") and name not in seen and git("ls-tree",rev,"--",name):
+                    if name.endswith(".md") and name not in seen:
                         todo.append(name)
 try:
     if sys.argv[1]=="snapshot":

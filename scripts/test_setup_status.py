@@ -1205,6 +1205,95 @@ assert json.loads(os.environ["ANCHOR_PATH_HISTORY"]) == %r
                 verify(dict(record, versions=versions[:1]), False)
                 verify(record, True)
 
+    def pending_status_cases(self, mode):
+        home, team = self.layout(True, mode=mode)
+        guide = self.project / "CLAUDE.md"
+        adopted = self.project / "docs/adopted-repo.md"
+        settings = self.project / ".claude/settings.json"
+        settings.parent.mkdir()
+        path = f"/{team}/tests/**"
+        calls = self.state / "local-calls"
+        runner = self.project / "scripts/run-checks.sh"
+        runner.write_text(f'#!/bin/sh\necho started >> "{calls}"\n')
+        pending = home / "host-inputs/pending-status.json"
+        pending.parent.mkdir(mode=0o700)
+        for operation, options in (("adopt", ["--full"]), ("relocate", [])):
+            if operation == "adopt":
+                adopted.unlink()
+            else:
+                adopted.write_text(self.adopted.replace("../team", "../old-team"))
+            commit(self.project)
+            adopted.write_text(self.adopted)
+            guide.write_text(f"- Next: /anchor setup\n- Test paths: {path}\n")
+            settings.write_text(json.dumps(dict(permissions=dict(ask=[f"Edit({path})"]))))
+            decision = json.dumps(setup_status.pending_inputs(self.project, team, operation))
+            yield operation, options, pending, decision, calls, team
+
+    def test_pending_status_without_selector(self):
+        with patch.object(setup_status, "review_worker") as worker, \
+                patch.object(setup_status, "status_base") as base, patch.dict(os.environ):
+            for operation, args, pending, decision, calls, team in self.pending_status_cases("local"):
+                base.return_value = git(team, "rev-parse", "HEAD")
+                for online in (True, False):
+                    if not online:
+                        (self.state / "engine-default").unlink()
+                    for selector in (None, "", "unknown", operation):
+                        if selector is None:
+                            os.environ.pop("ANCHOR_PENDING_STATUS", None)
+                        else:
+                            os.environ["ANCHOR_PENDING_STATUS"] = selector
+                        for content in (None, "{}", decision):
+                            if selector == operation and content == decision:
+                                continue
+                            pending.unlink(missing_ok=True)
+                            if content is not None:
+                                pending.write_text(content)
+                            red, parts, _ = self.table(*args)
+                            self.assertFalse(calls.exists(), (operation, online, selector))
+                            self.assertTrue(set(PARTS[:2]) <= red)
+                            self.assertIn("approv", parts[PARTS[0]][1].lower())
+                            worker.assert_not_called()
+                    pending.write_text(decision)
+                    red, _, _ = self.table(*args)
+                    self.assertEqual(PARTS[1] in red, not online)
+                    self.assertEqual(calls.read_text().splitlines(), ["started"])
+                    calls.unlink()
+                    self.assertEqual(worker.return_value.run_container.call_count, int(online))
+                    worker.reset_mock()
+                    (self.state / "engine-default").touch()
+                pending.unlink()
+                os.environ.pop("ANCHOR_PENDING_STATUS")
+                adopted = self.project / "docs/adopted-repo.md"
+                adopted.unlink()
+                self.assertIn(PARTS[0], self.table(*args)[0])
+                self.assertFalse(calls.exists())
+                adopted.write_text(self.adopted)
+
+    def test_authenticated_pending_status(self):
+        with patch.object(setup_status, "check_container") as worker, patch.dict(os.environ):
+            for operation, args, pending, decision, calls, team in self.pending_status_cases("authenticated"):
+                os.environ["ANCHOR_PENDING_STATUS"] = operation
+                for valid in (False, True):
+                    pending.write_text(decision if valid else "{}")
+                    red, parts, last = self.table(*args)
+                    self.assertEqual({k for k, v in parts.items() if v[0] == "not used"},
+                                     {PARTS[1], PARTS[4], PARTS[5]})
+                    self.assertEqual(red, set() if valid else {PARTS[0]})
+                    self.assertEqual(calls.exists(), valid)
+                    self.assertEqual(last, "Next: /anchor brief" if valid else "Next: /anchor setup")
+                self.assertEqual(calls.read_text().splitlines(), ["started"])
+                calls.unlink()
+                pending.unlink()
+                os.environ.pop("ANCHOR_PENDING_STATUS")
+                revision = commit(self.project)
+                record = dict(roots=[str(self.project), str(team)], versions=[
+                    dict(workflow=revision, code=git(team, "rev-parse", "HEAD"), paths=["tests/**"])])
+                (pending.parent / "approved.json").write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=record)))
+                self.assertEqual(self.table()[0], set())
+                self.assertEqual(calls.read_text().splitlines(), ["started"])
+                calls.unlink()
+                worker.assert_not_called()
+
     def pending_layout(self, operation):
         import hashlib
 

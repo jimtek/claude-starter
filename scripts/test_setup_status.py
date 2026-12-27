@@ -1676,6 +1676,75 @@ sys.exit(int(os.getenv("FAIL_PROJECT", "0")))
                 os.environ.pop("ANCHOR_PENDING_STATUS")
                 verify()
 
+    def test_relocation_keeps_prior_boundaries(self):
+        from test_pr_candidate import path_history_fixture
+
+        project = self.project
+        old = self.root / "team"
+        approval = path_history_fixture(project, old)
+        team = old.rename(self.root / "moved")
+        approval["roots"][1] = str(team)
+        for name in ("CLAUDE.md", ".claude/settings.json", "docs/adopted-repo.md"):
+            file = project / name
+            file.write_text(file.read_text().replace(str(old), str(team)).replace("../team", "../moved"))
+        home = self.root / "user/.local/share/anchor/projects/moved"
+        local.configure(home, project, team, self.source, self.pin, operation="adopt",
+                        runtimes=[self.runtime()], mode="local",
+                        github=dict(gh=str(self.tools / "gh"), destination="https://github.com/acme/app.git"))
+        private = home / "host-inputs"
+        private.mkdir(mode=0o700)
+        pending = private / "pending-status.json"
+        pending.write_text(json.dumps(setup_status.pending_inputs(project, team, "relocate")))
+        saved = private / "approved.json"
+        versions = approval["versions"]
+        calls = []
+
+        def offline(runtime, tree, directory, checks):
+            self.assertEqual(runtime.get("path_history"), versions)
+            env = dict(PATH=os.environ["PATH"], HOME=str(self.root),
+                       ANCHOR_PATH_HISTORY=json.dumps(runtime["path_history"]),
+                       ANCHOR_TEAM_TEST_PATHS="\n".join(runtime["test_paths"]))
+            for cmd in checks:
+                out = subprocess.check_output(cmd, cwd=tree / directory, text=True, env=env)
+                self.assertIn("Portable workflow validation passed", out)
+                self.assertIn("project-ran", out)
+                print(out, file=sys.stderr)
+                calls.append("worker")
+
+        original = setup_status.run_local
+        def observe(command, registered, stream, report):
+            self.assertEqual(setup_status.status_history(registered, team), versions)
+            result = original(command, registered, stream, report)
+            calls.append("local")
+            return result
+
+        with patch.dict(os.environ, ANCHOR_PENDING_STATUS="relocate", ANCHOR_TEST_APPROVAL=""), \
+                patch.object(setup_status, "check_proof", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_controller", return_value=("green", "ok")), \
+                patch.object(setup_status, "check_repo", return_value=("green", "ok")), \
+                patch.object(setup_status, "status_base", return_value=versions[0]["code"]), \
+                patch.object(setup_status, "run_local", side_effect=observe), \
+                patch.object(setup_status, "review_worker") as worker:
+            worker.return_value.run_container.side_effect = offline
+            for source in ("file", "environment"):
+                for record in (approval, dict(approval, roots=["wrong", "roots"]),
+                               dict(approval, versions=[dict(versions[0], paths=["**"]), versions[1]]),
+                               None, approval):
+                    saved.unlink(missing_ok=True)
+                    os.environ["ANCHOR_TEST_APPROVAL"] = ""
+                    if source == "file" and record:
+                        saved.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=record)))
+                    elif record:
+                        os.environ["ANCHOR_TEST_APPROVAL"] = json.dumps(record)
+                    calls.clear()
+                    red = self.table()[0]
+                    if record == approval:
+                        self.assertFalse(red)
+                        self.assertEqual(calls, ["worker", "local"])
+                    else:
+                        self.assertTrue(set(PARTS[:2]) <= red)
+                        self.assertFalse(calls)
+
     def test_status_checks_real_path_history(self):
         from test_pr_candidate import path_history_fixture, legacy_history_runner
         for companion in (False, True):

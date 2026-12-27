@@ -799,6 +799,30 @@ class CandidateTests(unittest.TestCase):
         checker.chmod(0o755)
         return checker
 
+    def test_legacy_portable_continuations(self):
+        import os
+        from unittest.mock import patch
+        import setup_status
+
+        project = self.root.resolve() / "continued"
+        init(project)
+        history = path_history_fixture(project, project)["versions"]
+        runner = project / "scripts/run-checks.sh"
+        with patch.object(setup_status, "PROJECT", project), \
+                patch.dict(os.environ, ANCHOR_PATH_HISTORY=json.dumps(history), ANCHOR_TEST_APPROVAL=""):
+            for call in ("scripts/check-starter.sh \\\n  --portable", "./scripts/check-starter.sh \\\n \\\n --portable"):
+                source = ("#!/bin/sh\nset -e\n" + (call + "\n") * 2 +
+                          'test -z "$ANCHOR_PATH_HISTORY$ANCHOR_TEST_APPROVAL" && echo project-ran\n')
+                runner.write_text(source)
+                with tempfile.TemporaryFile(mode="w+") as stream:
+                    passed = setup_status.run_local(["./scripts/run-checks.sh"], None, stream)
+                    stream.seek(0)
+                    output = stream.read()
+                self.assertTrue(passed, output)
+                self.assertEqual(output.count("Portable workflow validation passed"), 3)
+                self.assertIn("project-ran", output)
+                self.assertEqual(runner.read_text(), source)
+
     def test_legacy_runner_revalidates_history(self):
         import os
         from unittest.mock import patch

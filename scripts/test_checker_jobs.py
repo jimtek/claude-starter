@@ -274,6 +274,36 @@ run_case "new" pass ':'
                 counts.append(calls.count("python3"))
         self.assertLess(counts[1] - counts[0], 5, counts)
 
+    def test_batched_workflow_inputs(self):
+        from test_pr_candidate import git
+        repo, tools = self.evidence_project()
+        guide = repo / "CLAUDE.md"
+        original = guide.read_text()
+        counts, notices = [], []
+        for n in range(1, 11):
+            folder = repo / "specs" / f"{n:03d}-example"
+            folder.mkdir()
+            for name in ("spec", "plan", "tasks"):
+                (folder / (name + ".md")).write_text(f"# Example {n}\n\nStatus: draft\n")
+            # Only two revisions change instructions. The rest change progress.
+            text = original.replace("- Task: none", f"- Task: T{n}")
+            if n == 4:
+                text += "\nRead the guide.\n"
+            guide.write_text(text)
+            git(repo, "add", "specs", "CLAUDE.md")
+            git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "Hotfix: update project")
+            if n in (4, 5):
+                short = git(repo, "rev-parse", "--short", "HEAD")
+                notices.append(f"REVIEW {short}: loaded instructions: CLAUDE.md")
+            if n in (1, 10):
+                calls, lines = self.evidence_calls(repo, tools)
+                observed = [line for line in lines if line.endswith("loaded instructions: CLAUDE.md")]
+                self.assertEqual(observed, sorted(notices))
+                counts.append((calls.count("git"), calls.count("awk")))
+        # No separate Git process per document and another per parent and import.
+        self.assertLess(counts[1][0] - counts[0][0], 9 * 10, counts)
+        self.assertLess(counts[1][1] - counts[0][1], 9 * 8, counts)
+
     def test_upgrade_includes_checker_driver(self):
         # Exercise the real upgrade fixture without changing the serial suite.
         checker = ROOT / "scripts/check-starter.sh"

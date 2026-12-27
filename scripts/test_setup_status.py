@@ -1294,6 +1294,80 @@ assert json.loads(os.environ["ANCHOR_PATH_HISTORY"]) == %r
                 calls.unlink()
                 worker.assert_not_called()
 
+    def test_companion_rules_bind_registered_root(self):
+        home, team = self.layout(True)
+        approval = home / "host-inputs/approved.json"
+        approval.parent.mkdir(mode=0o700)
+        base = git(team, "rev-parse", "HEAD")
+        patterns = ["tests/**", "unit tests/*.py"]
+
+        def declare(root, paths, kind, rules=None):
+            (root / "CLAUDE.md").write_text("- Test paths: " + ", ".join(paths) + "\n")
+            settings = root / ".claude/settings.json"
+            settings.parent.mkdir(exist_ok=True)
+            settings.write_text(json.dumps(dict(permissions={kind: [f"Edit({p})" for p in rules or paths]})))
+
+        for kind in ("ask", "deny"):
+            full = [f"/{team}/{p}" for p in patterns]
+            for invalid in (patterns, [p[1:] for p in full], [f"/{team}-other/{p}" for p in patterns],
+                            [full[0], patterns[1]]):
+                declare(self.project, invalid, kind)
+                for op in ("adopt", "relocate"):
+                    with self.assertRaises(ValueError):
+                        setup_status.pending_inputs(self.project, team, op)
+            declare(self.project, full, kind, patterns)
+            with self.assertRaises(ValueError):
+                setup_status.tested_paths(self.project, team)
+            moved = self.root / "moved team"
+            declare(self.project, [f"/{moved}/{p}" for p in patterns], kind)
+            self.assertEqual(setup_status.tested_paths(self.project, moved), patterns)
+            with self.assertRaises(ValueError):
+                setup_status.tested_paths(self.project, team)
+
+        def revision(paths):
+            declare(self.project, paths, "ask")
+            return commit(self.project)
+
+        def dispatch(approved, valid, change_copy=False):
+            data = dict(roots=[str(self.project), str(team)],
+                        versions=[dict(workflow=approved, code=base, paths=patterns)])
+            clean = setup_status.clean_copy
+
+            def copy(repo, target):
+                clean(repo, target)
+                if change_copy and repo == self.project:
+                    declare(target, patterns, "deny")
+
+            for file in (True, False):
+                if file:
+                    approval.write_text(json.dumps(dict(ANCHOR_TEST_APPROVAL=data)))
+                else:
+                    approval.unlink()
+                with patch.dict(os.environ, ANCHOR_TEST_APPROVAL="" if file else json.dumps(data)), \
+                        patch.object(setup_status, "clean_copy", side_effect=copy), \
+                        patch.object(setup_status, "status_base", return_value=base), \
+                        patch.object(setup_status, "review_worker") as worker:
+                    result, _ = setup_status.check_container(team, self.runtime(), home)
+                    self.assertEqual(result, "green" if valid else "red")
+                    if valid:
+                        call = worker.return_value.run_container.call_args
+                        self.assertEqual(call.args[0]["test_paths"], patterns)
+                    else:
+                        worker.assert_not_called()
+
+        relative = revision(patterns)
+        approved = revision(full)
+        dispatch(relative, False)
+        dispatch(approved, True)
+        declare(self.project, patterns, "deny")
+        dispatch(approved, False)
+        commit(self.project)
+        declare(self.project, full, "deny")
+        dispatch(approved, False)
+        commit(self.project)
+        dispatch(approved, False, change_copy=True)
+        dispatch(approved, True)
+
     def pending_layout(self, operation):
         import hashlib
 

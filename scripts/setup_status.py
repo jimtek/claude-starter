@@ -484,45 +484,42 @@ def project_command(root, full):
 
 
 class ProjectRun:
-    """Only interpret level reports from this invocation, after worker setup."""
+    """Report only what this invocation observed: its start mark and the runner's own level report."""
 
     def __init__(self, root, full):
         self.command = project_command(root, full)
         self.token = os.urandom(16).hex()
-        self.setup = False
         self.reporting = self.scopes_history = False
         with contextlib.suppress(OSError):
             lines = (root / self.command[0]).read_bytes().splitlines()
             self.reporting = b"# anchor-report-v1" in lines
             self.scopes_history = b"# anchor-private-history-v1" in lines
 
-    def launch(self, setup, history):
-        self.setup = bool(setup)
-        unscoped = bool(history) and not self.scopes_history
-        if not self.setup and not self.reporting and not unscoped:
-            return self.command
-        # Supply the marker to the final command only. Setup commands share
-        # the worker's scratch space and log, but cannot select a level.
-        start = r'printf "\n%s start\n" "$1"; '
+    def launch(self):
+        """Mark the start in the worker and report a runner that cannot start. The exit status shows neither."""
+        steps = ['if [ ! -f "$2" ] || [ ! -x "$2" ]; then echo; echo "$1 unstartable"; exit 126; fi',
+                 'echo; echo "$1 start"']
         if self.reporting:
-            start += 'export ANCHOR_STATUS_REPORT="$1"; '
-        if unscoped:
-            start += "unset ANCHOR_PATH_HISTORY; "  # An older runner would pass it to project commands.
-        return ["/bin/sh", "-c", start + 'shift; exec "$@"', "status", self.token, *self.command]
+            steps.append('export ANCHOR_STATUS_REPORT="$1"')
+        if not self.scopes_history:
+            steps.append("unset ANCHOR_PATH_HISTORY")  # An older runner would pass it to project commands.
+        return ["/bin/sh", "-c", "; ".join(steps) + '; shift; exec "$@"', "status", self.token, *self.command]
 
-    def result(self, log):
+    def result(self, log, *, started):
+        """started: the caller saw the start. Otherwise only the start mark shows it."""
         token = self.token.encode()
-        started = not self.setup
         accepts_level = self.reporting or "--readiness" in self.command
         prefix = token + b" " if self.reporting else b"== project level: "
         with log.open("rb") as stream:
             for line in stream:
                 line = line.rstrip()
-                if line == token + b" start":
-                    started = True
                 if line == token + b" validation":
                     return "Portable validation", False
-                if started and accepts_level and line.startswith(prefix):
+                if line == token + b" unstartable":
+                    return "Runner startup", False
+                if line == token + b" start":
+                    started = True
+                elif started and accepts_level and line.startswith(prefix):
                     level = line[len(prefix):]
                     if level in (b"readiness", b"full"):
                         return level.decode().capitalize() + " checks", True
@@ -609,25 +606,23 @@ def check_container(team, runtime, home=None, *, full=True, pending=None):
                 setup = [["/bin/sh", "-c", 'unset ANCHOR_PATH_HISTORY; exec "$@"', "setup", *step]
                          for step in setup]
             run = ProjectRun(copies[0], full)
-            launch = run.launch(setup, history)
             if history and not run.scopes_history:
                 setup = [*setup, ["/bin/sh", "-c", PRECHECK, "status", run.token]]
             review_worker(home, team).run_container(dict(runtime, client=str(folder / "client")), tree,
-                                                    str(copies[0].relative_to(tree)), [*setup, launch])
+                                                    str(copies[0].relative_to(tree)), [*setup, run.launch()])
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         with log.open("a") as stream:
             print(type(error).__name__, getattr(error, "returncode", error), file=stream)
-        level = run.result(log)[0] if run else "Snapshot preparation"
-        if isinstance(error, OSError) or getattr(error, "returncode", None) in (125, 126, 127):
-            if level == "Full checks" and run and not run.reporting:
-                level = "Worker or runner startup"
+        # After a worker failure only the start mark shows that the runner started.
+        level = run.result(log, started=False)[0] if run else "Snapshot preparation"
         if level == "Worker setup":
             return "red", LocalDetail(f"Worker setup failed. Read {log} and retry.",
                                       "Worker setup failed. Check the image and setup commands, then retry.")
         return "red", LocalDetail(
             f"{level} failed in the container. Read {log}. Call tools by name and put them in the worker image.",
             f"{level} failed in the offline container. Call tools by name. Restore the worker image and retry.")
-    level, reported = run.result(log)
+    # Output of a command before the runner cannot select a level.
+    level, reported = run.result(log, started=not setup)
     if not reported:
         return "red", LocalDetail(f"No project result. Read {log} and retry.",
                                   "Check worker setup and the runner level report, then retry.")
@@ -753,7 +748,7 @@ def check_computer(*, full=True, home=None):
             print(error, file=stream)
             return "red", LocalDetail(f"Runner startup failed. Read {log} and retry.",
                                       "Runner startup failed. Check approval and scripts/run-checks.sh permissions, then retry.")
-    level, reported = run.result(log)
+    level, reported = run.result(log, started=True)
     if not passed or not reported:
         return "red", LocalDetail(f"{level} failed here. Read {log}, correct the cause and retry scripts/run-checks.sh.",
                                   f"{level} failed here. Correct the cause and retry scripts/run-checks.sh.")

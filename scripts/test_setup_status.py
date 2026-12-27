@@ -1317,6 +1317,78 @@ assert json.loads(os.environ["ANCHOR_PATH_HISTORY"]) == %r
             decision = json.dumps(setup_status.pending_inputs(self.project, team, operation))
             yield operation, options, pending, decision, calls, team
 
+    def test_missing_legacy_companion_record(self):
+        record = self.project / "docs/adopted-repo.md"
+        saved = self.root / "original"
+        saved.write_text(self.adopted)
+        guide = self.project / "CLAUDE.md"
+        original = guide.read_text()
+        failures = []
+        with patch.dict(os.environ), patch.object(setup_status, "check_container",
+                return_value=("green", "ok")) as worker, patch.object(setup_status, "check_computer",
+                return_value=("green", "ok")) as computer, patch.object(setup_status, "check_repo",
+                return_value=("green", "ok")), patch.object(setup_status, "check_controller",
+                return_value=("green", "ok")), patch.object(setup_status, "check_proof", return_value=("green", "ok")):
+            for mode in ("local", "authenticated"):
+                home, team = self.layout(True, mode=mode)
+                options = ["--home", str(home)] if mode == "authenticated" else []
+                for declared in (False, True):
+                    guide.write_text(original + (f"- Test paths: /{team}/tests/**\n" if declared else ""))
+                    if declared:
+                        commit(self.project)
+                    for fault in ("missing", "changed", "link", "unreadable"):
+                        record.unlink(missing_ok=True)
+                        if fault == "link":
+                            record.symlink_to(saved)
+                        elif fault == "changed":
+                            record.write_text(self.adopted.replace("../team", "../other"))
+                        elif fault == "unreadable":
+                            record.write_bytes(b"\xff")
+                        for args, selector, online in (([], "", True), (["--full"], "relocate", True),
+                                                       (["--upgrade"], "", False)):
+                            engine = self.state / "engine-default"
+                            if online:
+                                engine.touch()
+                            else:
+                                engine.unlink(missing_ok=True)
+                            os.environ["ANCHOR_PENDING_STATUS"] = selector
+                            worker.reset_mock()
+                            computer.reset_mock()
+                            try:
+                                red, parts, last = self.table(*options, *args)
+                            except UnicodeError:
+                                failures.append((mode, declared, fault, "no table"))
+                                continue
+                            if worker.called or computer.called or PARTS[0] not in red:
+                                failures.append((mode, declared, fault, args))
+                            if "--upgrade" in args:
+                                self.assertEqual(last, "Next: unchanged")
+                            self.assertNotIn(str(self.root), parts[PARTS[0]][1])
+                    record.unlink(missing_ok=True)
+                    record.write_text(self.adopted)
+                    (self.state / "engine-default").touch()
+                guide.write_text(original)
+                commit(self.project)
+                os.environ.pop("ANCHOR_PENDING_STATUS", None)
+                worker.reset_mock()
+                computer.reset_mock()
+                before = self.state_of(self.project, team)
+                self.assertFalse(self.table(*options)[0])
+                self.assertEqual(worker.call_count, int(mode == "local"))
+                computer.assert_called_once()
+                self.assertEqual(self.state_of(self.project, team), before)
+                if mode == "local":
+                    def remove(*args, **kwargs):
+                        record.unlink()
+                        return "green", "ok"
+                    worker.side_effect = remove
+                    computer.reset_mock()
+                    self.assertIn(PARTS[0], self.table()[0])
+                    computer.assert_not_called()
+                    worker.side_effect = None
+                    record.write_text(self.adopted)
+        self.assertEqual(failures, [])
+
     def test_pending_status_without_selector(self):
         with patch.object(setup_status, "review_worker") as worker, \
                 patch.object(setup_status, "status_base") as base, patch.dict(os.environ):

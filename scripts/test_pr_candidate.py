@@ -1,10 +1,23 @@
 """Verify publication against disposable project and companion commits."""
+import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
+
+import anchor_local
+import anchor_worker as worker
+import pr_candidate
+import pr_candidate as v
+import pr_candidate as verifier
+from pr_candidate import red_result
+import setup_status
 
 SCRIPT = Path(__file__).with_name("pr_candidate.py").resolve()
 FEATURE = "specs/001-demo"
@@ -29,8 +42,6 @@ def commit(repo):
 
 def path_history_fixture(project, team):
     """Install a real portable checker and record two test boundaries in a disposable pair."""
-    import re
-    import shutil
 
     root = SCRIPT.parents[1]
     for name in ("README.md", "CLAUDE.md", "SPEC.md", "REVIEW.md", ".gitignore", "docs",
@@ -124,7 +135,6 @@ class CandidateTests(unittest.TestCase):
 
     def test_local_final_counts_once(self):
         # AC3, AC5: legacy, local and interim entries share one history.
-        import pr_candidate as verifier
         for code, _ in self.finding_histories([None]):
             self.finding_entry(code, 1, None)
             self.record(scope="T1", marker="", summary="1 nit")
@@ -144,8 +154,6 @@ class CandidateTests(unittest.TestCase):
                 self.assertEqual(findings["I1"].description, "Missing title")
 
     def test_local_record_cannot_supply_authenticated_coverage(self):
-        import pr_candidate as verifier
-        from unittest.mock import Mock
         for code, _ in self.finding_histories([None]):
             team = self.root / "team" if code else self.repo
             base = self.finding_entry(code, 1, "AC1, AC2, AC3, AC5")
@@ -166,8 +174,6 @@ class CandidateTests(unittest.TestCase):
 
     def test_mixed_registration_workflow(self):
         # AC1, AC2: preserve distinct spellings of a shared parent.
-        import anchor_local
-        from unittest.mock import patch
 
         original = self.root
         alias = original.with_name(original.name.upper())
@@ -188,8 +194,6 @@ class CandidateTests(unittest.TestCase):
             self.snapshot_workflow(True)
 
     def test_single_relative_team_declaration(self):
-        import pr_candidate
-
         project = self.repo.resolve()
         team = project.parent / "team with spaces"
         init(team)
@@ -410,7 +414,6 @@ class CandidateTests(unittest.TestCase):
         self.verify(True)
 
     def report_event(self, position=1, identity="project"):
-        import hashlib
         lines = self.tasks.read_text().split("## Reviews\n")[1].split("## Later")[0]
         reports = []
         for line in lines.splitlines():
@@ -470,7 +473,6 @@ class CandidateTests(unittest.TestCase):
 
     def check_suspicion_follow_up(self, first, case):
         # Publication can stop at the latest entry before checking the focused link.
-        import pr_candidate as verifier
         defined = {"AC1", "AC2", "AC3", "AC5"}
         _, lines, _ = verifier.split_reviews(self.tasks.read_text())
         (start, stop, base), (next_start, next_stop, follow) = verifier.review_entries(lines)
@@ -822,10 +824,6 @@ class CandidateTests(unittest.TestCase):
         return checker
 
     def test_older_runner_starts_unchanged(self):
-        import os
-        from unittest.mock import patch
-        import setup_status
-
         project = self.root.resolve() / "standalone"
         init(project)
         history = path_history_fixture(project, project)["versions"]
@@ -895,8 +893,6 @@ class CandidateTests(unittest.TestCase):
                 self.assertNotIn(str(root.resolve()), missing.stdout.splitlines())
 
     def test_readiness_runs_only_project_smoke(self):
-        import os
-
         def invoke(*args, workflow=0):
             return subprocess.run([self.check, *args], cwd=self.root, capture_output=True, text=True,
                                   env=dict(os.environ, VALIDATION_STATUS=str(workflow)))
@@ -939,7 +935,6 @@ class CandidateTests(unittest.TestCase):
             self.assertIn("Verification incomplete", invoke("--readiness").stderr)
 
     def test_workflow_failure_limits_project_execution(self):
-        import os
         self.project_runner()
         for status in (1, 2, 3, 42):
             with self.subTest(status=status):
@@ -1027,8 +1022,6 @@ class CandidateTests(unittest.TestCase):
         self.verify(True)
 
     def test_companion_instruction_edit_is_not_progress(self):
-        import os
-        import pr_candidate as verifier
         team = self.root / "team"
         init(team)
         (team / "app").write_text("ok")
@@ -1915,7 +1908,6 @@ class CandidateTests(unittest.TestCase):
         self.assertIn("review evidence changed", self.verify(False).stderr)
 
     def test_protected_walkthrough_requires_approved_steps(self):
-        import os
         (self.repo / "SPEC.md").write_text("Status: approved\n")
         (self.repo / ".claude").mkdir()
         (self.repo / ".claude/settings.json").write_text(json.dumps({"permissions":{"ask":["Edit(tests/**)"]}}))
@@ -1945,11 +1937,6 @@ class CandidateTests(unittest.TestCase):
             self.assertIn("incomplete walkthrough" if expected else "Workflow evidence verified", result.stdout)
 
     def test_structural_result_cannot_authorize_delivery(self):
-        import hashlib, os
-        import anchor_worker as worker
-        import pr_candidate as verifier
-        from unittest.mock import patch
-
         session = self.root / "session"
         project = session / "copies/run/candidate/tree"
         project.parent.mkdir(parents=True)
@@ -1995,9 +1982,6 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
 
     def test_stub_requires_the_approved_change(self):
-        import pr_candidate as verifier
-        import os
-        from unittest.mock import patch
         (self.repo / "stub.py").write_text("raise NotImplementedError")
         revision = commit(self.repo)
         stub = dict(task="001 T1", revision=revision, paths=["stub.py"])
@@ -2014,9 +1998,6 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(verifier.required_checks(self.repo, self.repo), data["tasks"])
 
     def test_recovery_requires_matching_observations(self):
-        import os
-        from unittest.mock import patch
-        import pr_candidate as v
         (self.repo / "feature").write_text("implemented")
         tip = commit(self.repo)
         before = dict(test="count", command="check", revision=self.base, status=1, count=1, failure="missing")
@@ -2038,7 +2019,6 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
 
     def test_companion_batch_verifies_the_completed_pair(self):
-        import os
         team = self.root / "team"
         init(team)
         (team / "app").write_text("unchanged")
@@ -2072,9 +2052,6 @@ class CandidateTests(unittest.TestCase):
             self.assertIn("Workflow evidence verified" if not expected else "at completion", result.stdout)
 
     def test_verify_completion_uses_registered_heads(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         team, base, workflow = self.companion_base()
         (team / "app").write_text("later")
         tip = commit(team)
@@ -2093,9 +2070,6 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(v.required_checks(self.repo, team), data["tasks"])
 
     def test_setup_approval_precedes_both_runs(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         team, base, approval = self.companion_base()
         (team / "input").write_text("sample")
         prior = commit(team)
@@ -2124,9 +2098,6 @@ class CandidateTests(unittest.TestCase):
                 v.required_checks(self.repo, team)
 
     def test_setup_check_matches_approval(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         (self.repo / "formatter").write_text("check")
         tip = commit(self.repo)
         before = dict(revision=self.base, command="format", count=1, status=0, observation="accepts bad code")
@@ -2145,9 +2116,6 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
 
     def test_stale_tests_only_proof_cannot_pass(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         (self.repo / "test").write_text("test_count")
         tip = commit(self.repo)
         primary = dict(test="test_count", command="check", revision=tip, count=1, status=0)
@@ -2164,9 +2132,6 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
 
     def test_invalid_red_cannot_authorize_delivery(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         red = dict(test="count", command="check", expected="count missing", failure="count missing",
                    revision=self.base, status=1, count=1)
         entry = dict(test="count", command="check", also=[])
@@ -2182,9 +2147,6 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(v.required_checks(self.repo, self.repo), data["tasks"])
 
     def test_primary_result_matches_the_named_test(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         result = dict(test="count", command="test", revision=self.base, status=0, count=1)
         entry = dict(test="count", command="test", also=[])
         plan = dict(roots=[str(self.repo)]*2, tasks={"001 T1":entry})
@@ -2199,9 +2161,6 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(v.required_checks(self.repo, self.repo), plan["tasks"])
 
     def test_required_results_match_the_implementation(self):
-        import os
-        import pr_candidate as verifier
-        from unittest.mock import patch
         revision = git(self.repo, "rev-parse", "HEAD")
         result = dict(command="lint", revision=revision, count=1, status=0)
         entry = dict(test="count", command="test", also=["lint"], results=[result])
@@ -2307,7 +2266,6 @@ class CandidateTests(unittest.TestCase):
         self.assertIn("finding details", self.verify(False).stderr)
 
     def test_post_review_evidence_requires_fresh_review(self):
-        import pr_candidate as verifier
         for team in (self.repo, self.root / "team"):
             if team != self.repo:
                 init(team)
@@ -2327,8 +2285,6 @@ class CandidateTests(unittest.TestCase):
                 verifier.check_delta(self.repo, reviewed, FEATURE, [])
 
     def test_candidate_cannot_reclassify_its_changes(self):
-        import os, pr_candidate as verifier
-        from unittest.mock import patch
         team = self.root / "team"
         init(team)
         (team / "app").write_text("old")
@@ -2350,7 +2306,6 @@ class CandidateTests(unittest.TestCase):
                 verifier.mapped_test_paths(self.repo, team, approved)
 
     def test_contributing_records_require_regular_blobs(self):
-        import shutil
         other = self.repo / "specs/002-other"
         shutil.copytree(self.feature, other)
         for folder in (other, self.feature):
@@ -2580,9 +2535,6 @@ if mode == "nonzero":
         return proc, request
 
     def test_evidence_version_matrix(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         worker = self.simulated_worker("pass")
         text = worker.read_text()
         for response in ("anchor-evidence-v1", "ok", "anchor-evidence-v2 extra", "anchor-evidence-v2"):
@@ -2748,15 +2700,11 @@ if mode == "nonzero":
 
     def session_base(self, base):
         """The trusted controller records the merge check's base in its session."""
-        import os
-        from unittest.mock import patch
         session = Path(tempfile.mkdtemp(dir=self.root, prefix="session-"))
         (session / "base").write_text(base)
         return patch.dict(os.environ, ANCHOR_SESSION=str(session))
 
     def test_relocated_paths_survive_git_quoting(self):
-        import os
-        import pr_candidate as verifier
         team = self.root / "team"
         init(team)
         (team / "app").write_text("ready")
@@ -2790,8 +2738,6 @@ if mode == "nonzero":
             self.assertIn("changes a test path" if expected else "Workflow evidence verified", result.stdout)
 
     def test_snapshot_preserves_historical_path_boundaries(self):
-        import os
-        import pr_candidate as verifier
         team = self.root / "team"
         init(team)
         (team / "app").write_text("ready")
@@ -2825,9 +2771,6 @@ if mode == "nonzero":
                 self.assertNotIn("COVERED ", result.stdout)
 
     def test_scope_at_implementation(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         team, base, workflow = self.companion_base()
         (team / "app").write_text("implementation")
         tip = commit(team)
@@ -2843,7 +2786,6 @@ if mode == "nonzero":
             self.assertEqual(v.required_checks(self.repo, team), plan["tasks"])
 
     def test_red_result_accepts_any_description(self):
-        from pr_candidate import red_result
         selection = dict(test="count", command="check")
         for text in ("AssertionError: SyntaxError not raised", "missing dependency is not reported",
                      "0 failures and skipped rows"):
@@ -2854,9 +2796,6 @@ if mode == "nonzero":
                     red_result(selection, dict(result, **bad), self.base)
 
     def test_delivered_task_needs_no_private_selection(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         team, base, workflow = self.companion_base()
         (team / "app").write_text("shipped")
         kept = commit(team)
@@ -2892,9 +2831,6 @@ if mode == "nonzero":
         self.assertEqual(read(solo, {"001 T1": entry}), {})
 
     def test_cutoff_matches_the_approved_upgrade(self):
-        import os
-        import pr_candidate as v
-        from unittest.mock import patch
         marker = self.repo / ".anchor/starter.json"
         marker.parent.mkdir()
         marker.write_text(json.dumps(dict(source="starter", commit=self.base)))

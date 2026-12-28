@@ -1,15 +1,36 @@
 """Exercise task coordination with disposable project and companion roots."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import itertools
 import json
+import os
+from pathlib import Path
+import random
 import re
 import shutil
-from pathlib import Path
 import subprocess
+import sys
 import tempfile
+from threading import Barrier, Event
+from types import SimpleNamespace
+import unicodedata
 import unittest
+from unittest.mock import Mock, patch
 
-from anchor_parallel import discover
+import anchor_parallel
+import anchor_parallel as a
+import anchor_parallel as helper
+from anchor_parallel import (
+    Recovery, _exception_outcome, _progress_files, _retire_checkout, _worker_rule, advance, answer, ask,
+    atomic_save, check_worker_mode, choose, claim_integration, collect, combine, complete, confirm_launch,
+    confirmed_mode, discover, focus, next_window_owner, open_window, parse_request, prepare_checkout,
+    reassess, reconcile, recover_launch, release, release_integration, remove_window_files, reserve, resume,
+    save_again, save_progress, save_red, stage_launch, start_batch, status, stop, task_mark, transfer,
+    typed_approvals, typed_replies, unclear_rules, uses_windows, verify_checkout, window_mode, window_session,
+    window_status, window_step, worker_batch, worker_inactive, write_window_files,
+)
+from pr_candidate import snapshot_roots, team_repo
 
 
 def git(root, *args):
@@ -217,7 +238,6 @@ class SelectionTests(unittest.TestCase):
 
 class RecoveryRecordTests(unittest.TestCase):
     def setUp(self):
-        from anchor_parallel import Recovery
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
@@ -233,8 +253,6 @@ class RecoveryRecordTests(unittest.TestCase):
         self.store = Recovery(self.home, self.repo, self.repo)
 
     def test_one_writer_wins_and_stale_retry_preserves_the_winner(self):
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Barrier
         barrier = Barrier(2)
 
         def compete(task):
@@ -256,7 +274,6 @@ class RecoveryRecordTests(unittest.TestCase):
         self.assertEqual(self.store.read(), newer)
 
     def test_reads_are_inert_and_linked_worktrees_share_identity(self):
-        from anchor_parallel import Recovery
         self.assertIsNone(self.store.read())
         self.assertFalse(self.home.exists())
         linked = self.root / "linked"
@@ -276,7 +293,6 @@ class RecoveryRecordTests(unittest.TestCase):
             Recovery(team / "records", self.repo, team)
 
     def test_interrupted_replace_keeps_previous_record(self):
-        from unittest.mock import patch
         old = self.store.save(None, self.binding, {"owner": "A"})
         with patch("os.replace", side_effect=OSError("interrupted")):
             with self.assertRaises(OSError):
@@ -286,7 +302,6 @@ class RecoveryRecordTests(unittest.TestCase):
         self.assertEqual(self.store.read()["state"]["owner"], "B")
 
     def test_refuse_damaged_unsupported_and_redirected_records(self):
-        import json
         saved = self.store.save(None, self.binding, {})
         path = self.store.path
         for text in ("{", json.dumps(dict(saved, version=99)), json.dumps(dict(saved, state={"x": 2}))):
@@ -309,7 +324,6 @@ class RecoveryRecordTests(unittest.TestCase):
 
 class BatchFixture(unittest.TestCase):
     def setUp(self):
-        from unittest.mock import patch
         # Supply only the host observation. Exercise production validation.
         def observed(project, team, record, task, revision):
             entry = record["binding"]["required_checks"][task]
@@ -327,11 +341,9 @@ class BatchFixture(unittest.TestCase):
         self.addCleanup(self.host_results.stop)
         if not getattr(self, "real_progress", False):
             # These unit repositories omit the project history and checker.
-            from unittest.mock import patch
             guard = patch("anchor_parallel._verify_progress", create=True, return_value=None)
             guard.start()
             self.addCleanup(guard.stop)
-        from anchor_parallel import Recovery
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
@@ -365,7 +377,6 @@ class BatchFixture(unittest.TestCase):
                                     itertools.combinations(("T2", "T3", "T8"), 2)})
 
     def reserve(self, ids=("T8", "T3"), request="first", **options):
-        from anchor_parallel import reserve
         return reserve(self.store, self.repo, self.binding, request, ids,
                        **{**self.analysis, **options})
 
@@ -397,9 +408,6 @@ class ReservationTests(BatchFixture):
         self.assertEqual(set(record["state"]["owners"]), {"T3","T8"})
 
     def test_direct_build_and_parallel_starts_race_across_linked_checkouts(self):
-        from anchor_parallel import Recovery, reserve, release
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Barrier
         linked = self.root / "linked"
         git(self.repo, "worktree", "add", "-q", "--detach", str(linked))
         barrier = Barrier(3)
@@ -427,7 +435,6 @@ class ReservationTests(BatchFixture):
 
 class CheckoutTests(BatchFixture):
     def test_task_branches_are_separate_and_check_actual_root_revision_and_protections(self):
-        from anchor_parallel import prepare_checkout, verify_checkout
         saved = self.reserve()
         head = self.binding["code_commit"]
         a, b = [prepare_checkout(self.store, saved, task, self.repo, self.repo,
@@ -451,7 +458,6 @@ class CheckoutTests(BatchFixture):
         self.assertFalse((self.root / "bad").exists())
 
     def test_companion_runner_resolves_only_the_worker_team_copy(self):
-        from anchor_parallel import Recovery, prepare_checkout, verify_checkout
         team = self.root / "team"
         team.mkdir()
         git(team, "init", "-q", "-b", "feat/sample")
@@ -481,13 +487,11 @@ class CheckoutTests(BatchFixture):
 
 class DispatchTests(BatchFixture):
     def start(self, **capabilities):
-        from anchor_parallel import start_batch
         required = dict(isolated=True, communication=True, ownership=True, protected=True)
         return start_batch(self.store, self.repo, self.binding, "start", (),
                            dict(required, **capabilities), **self.analysis)
 
     def stage(self, record, task):
-        from anchor_parallel import prepare_checkout, stage_launch
         info = prepare_checkout(self.store, record, task, self.repo, self.repo, self.root / task)
         return stage_launch(self.store, record, task, info, True)
 
@@ -498,9 +502,6 @@ class DispatchTests(BatchFixture):
             self.assertIsNone(self.store.read())
 
     def test_three_workers_overlap_and_replayed_start_never_adds_a_worker(self):
-        from anchor_parallel import confirm_launch
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Barrier
         gate = Barrier(3, timeout=15)
         record = self.start()
         futures = []
@@ -515,7 +516,6 @@ class DispatchTests(BatchFixture):
         self.assertEqual(set(record["state"]["workers"]), {"T2", "T3", "T8"})
 
     def test_failed_second_launch_holds_dispatch_and_preserves_first_edits(self):
-        from anchor_parallel import confirm_launch, stage_launch
         one = confirm_launch(self.store, self.stage(self.start(), "T2"), "T2", "worker")
         path = Path(one["state"]["workers"]["T2"]["checkout"]["code"]) / "edit"
         path.write_text("keep")
@@ -531,7 +531,6 @@ class DispatchTests(BatchFixture):
 
 class RunningFixture(BatchFixture):
     def launch(self, tasks=("T3", "T8")):
-        from anchor_parallel import prepare_checkout, stage_launch, confirm_launch
         record = self.reserve(tasks)
         for task in tasks:
             info = prepare_checkout(self.store, record, task, self.repo, self.repo, self.root / task)
@@ -549,7 +548,6 @@ class RunningFixture(BatchFixture):
             self._save_red(record, task)
 
     def _save_red(self, record, task):
-        from anchor_parallel import save_red
         state = record["state"]
         worker = state["workers"][task]
         info = worker["checkout"]
@@ -589,9 +587,6 @@ class RunningFixture(BatchFixture):
 
 class LaunchRecoveryTests(RunningFixture):
     def failed_second_launch(self, companion):
-        from anchor_parallel import (Recovery, confirm_launch, prepare_checkout, stage_launch,
-                                     start_batch)
-
         self.team = self.repo
         if companion:
             self.team = self.root / "team"
@@ -629,12 +624,10 @@ class LaunchRecoveryTests(RunningFixture):
         return "host-" + pending["task"]
 
     def recover(self, outcome, **options):
-        from anchor_parallel import recover_launch
         return recover_launch(self.store, self.store.read(), "batch", self.pending,
                               outcome=outcome, **options)
 
     def check_finished(self, record):
-        from anchor_parallel import collect, start_batch
         self.assertEqual(self.assignments, ["T2", "T3"])
         self.assertEqual(self.branches, git(self.team, "branch", "--list"))
         self.assertEqual(record["state"]["owners"], {"T2": "host-T2", "T3": "host-T3", "T8": "batch"})
@@ -676,7 +669,6 @@ class LaunchRecoveryTests(RunningFixture):
         self.retry_only_the_confirmed_missing_worker(True)
 
     def retry_only_the_confirmed_missing_worker(self, companion):
-        from anchor_parallel import recover_launch
         self.failed_second_launch(companion)
         for request, pending in (("old", self.pending), ("batch", dict(self.pending, task="T8")),
                                  ("batch", dict(self.pending, checkout={}))):
@@ -719,11 +711,6 @@ class LaunchStopTests(RunningFixture):
     recover = LaunchRecoveryTests.recover
 
     def check_order(self, companion, task, stop_first):
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Event
-        from anchor_parallel import (Recovery, choose, confirm_launch, resume, status,
-                                     stop, transfer)
-
         self.failed_second_launch(companion)
         worker = self.assign(self.pending)
         edit = self.second / "unfinished"
@@ -810,8 +797,6 @@ class LaunchStopTests(RunningFixture):
         self.check_order(True, None, False)
 
     def check_absence(self, companion, task):
-        from anchor_parallel import Recovery, confirm_launch, resume, stage_launch, status, stop
-
         self.failed_second_launch(companion)
         stop(self.store, self.held, task, inactive=set())
         self.recover("absent", protected=True)
@@ -846,7 +831,6 @@ class LaunchStopTests(RunningFixture):
         self.check_absence(True, None)
 
     def test_ac6_preserve_an_independent_hold_through_stop_and_resume(self):
-        from anchor_parallel import choose, resume, stop
         record = ReadyFixture.ready(self)
         held = self.store.save(record, self.binding, dict(record["state"], hold="Recheck scope"))
         stopped = stop(self.store, held, "T3", inactive={"T3"})
@@ -858,7 +842,6 @@ class LaunchStopTests(RunningFixture):
 
 class WorkerResultTests(RunningFixture):
     def test_ready_does_not_integrate_or_change_shared_progress(self):
-        from anchor_parallel import collect
         record = self.launch()
         before = git(self.repo, "rev-parse", "HEAD")
         for task, change in [("T3", "change"), ("T8", None)]:
@@ -874,7 +857,6 @@ class WorkerResultTests(RunningFixture):
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
     def test_wrong_or_incomplete_proof_never_marks_ready(self):
-        from anchor_parallel import collect
         record = self.launch()
         proof = self.proof(record, "T8", "module")
         check = proof["checks"][0]
@@ -892,7 +874,6 @@ class WorkerResultTests(RunningFixture):
 
 class WorkflowFixture(RunningFixture):
     def layout(self, companion):
-        from anchor_parallel import Recovery
         self.team = self.repo
         if companion:
             self.team = self.root / "team"
@@ -913,17 +894,14 @@ class WorkflowFixture(RunningFixture):
             self.store = Recovery(self.home, self.repo, self.team)
 
     def restart(self):
-        from anchor_parallel import Recovery
         self.store = Recovery(self.home, self.repo, self.team)
         return self.store.read()
 
     def stage(self, record, task):
-        from anchor_parallel import prepare_checkout, stage_launch
         checkout = prepare_checkout(self.store, record, task, self.repo, self.team, self.root / task)
         return stage_launch(self.store, record, task, checkout, True)
 
     def ready_tasks(self, companion, tasks):
-        from anchor_parallel import confirm_launch, collect
         self.layout(companion)
         record = self.reserve(tasks)
         for task in tasks:
@@ -936,7 +914,6 @@ class WorkflowFixture(RunningFixture):
 
 class CheckoutOwnershipTests(WorkflowFixture):
     def pair(self, companion):
-        from anchor_parallel import prepare_checkout
         self.layout(companion)
         record = self.reserve(["T3", "T8"])
         def prepare(task):
@@ -950,7 +927,6 @@ class CheckoutOwnershipTests(WorkflowFixture):
         self.assertEqual((self.store.path.read_bytes(), git(self.team, "show-ref")), before)
 
     def test_only_the_reserved_checkout_can_start_and_confirm(self):
-        from anchor_parallel import stage_launch, confirm_launch, recover_launch
         record, first, second = self.pair(False)
         alias = self.root / "alias"
         alias.symlink_to(first["code"], target_is_directory=True)
@@ -971,7 +947,6 @@ class CheckoutOwnershipTests(WorkflowFixture):
         self.assertEqual(active["state"]["workers"]["T3"]["checkout"], first)
 
     def test_paused_and_deferred_checkouts_stay_exclusive(self):
-        from anchor_parallel import stage_launch, confirm_launch, recover_launch, stop, resume, transfer
         record, first, second = self.pair(True)
         pending = stage_launch(self.store, record, "T3", first, True)
         stopped = stop(self.store, pending, "T3", inactive=set())
@@ -998,7 +973,6 @@ class CheckoutOwnershipTests(WorkflowFixture):
             git(self.repo, "worktree", "move", source, destination)
 
     def test_confirmation_and_recovery_recheck_the_actual_companion_copy(self):
-        from anchor_parallel import confirm_launch, recover_launch, stage_launch
         record, first, second = self.pair(True)
         staged = stage_launch(self.store, record, "T3", first, True)
         self.swap_projects(first, second)
@@ -1013,7 +987,6 @@ class CheckoutOwnershipTests(WorkflowFixture):
         self.assertEqual(active["state"]["owners"]["T3"], "one")
 
     def test_transfer_and_resume_refuse_swapped_companions_without_losing_edits(self):
-        from anchor_parallel import confirm_launch, stage_launch, transfer, stop, resume
         record, first, second = self.pair(True)
         for task, checkout in (("T3", first), ("T8", second)):
             staged = stage_launch(self.store, record, task, checkout, True)
@@ -1030,7 +1003,6 @@ class CheckoutOwnershipTests(WorkflowFixture):
         self.assertEqual(edit.read_text(), "keep")
 
     def test_replacement_worktree_on_the_same_branch_is_not_the_original(self):
-        from anchor_parallel import stage_launch
         record, first, _ = self.pair(False)
         git(first["code"], "switch", "-q", "--detach")
         git(self.team, "worktree", "move", first["code"], self.root / "parked")
@@ -1038,9 +1010,6 @@ class CheckoutOwnershipTests(WorkflowFixture):
         self.refused(stage_launch, self.store, record, "T3", first, True)
 
     def race(self, companion):
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Barrier
-        from anchor_parallel import confirm_launch, reserve, stage_launch
         record, first, second = self.pair(companion)
         active = confirm_launch(self.store, stage_launch(self.store, record, "T3", first, True), "T3", "one")
         def compete(direct):
@@ -1069,7 +1038,6 @@ class CheckoutOwnershipTests(WorkflowFixture):
 
 class ReassessmentTests(WorkflowFixture):
     def exercise(self, companion):
-        from anchor_parallel import answer, ask, choose, collect, reassess, resume, stop, transfer
         record = self.ready_tasks(companion, ["T2", "T3", "T8"])
         independent = record["state"]["workers"]["T3"]
         affected = ["T2", "T8"]
@@ -1142,7 +1110,6 @@ class ReassessmentTests(WorkflowFixture):
         self.exercise(True)
 
     def test_ac3_replace_a_declined_question_without_changing_the_revision(self):
-        from anchor_parallel import ask, answer, reassess
         record = ask(self.store, self.launch(), ["T3"], "Proceed?", "first")
         record = answer(self.store, record, {"T3": ("first", "decline")})
         record = reassess(self.store, record, ["T3"], "first", "Proceed now?", "second",
@@ -1154,7 +1121,6 @@ class ReassessmentTests(WorkflowFixture):
 
 class WorkerIndexFlagTests(WorkflowFixture):
     def exercise(self, companion, project, collecting):
-        from anchor_parallel import choose, collect, confirm_launch, focus, resume, status, stop
         self.layout(companion)
         record = self.reserve(["T3", "T8"])
         for task in ("T3", "T8"):
@@ -1233,8 +1199,6 @@ class WorkerIndexFlagTests(WorkflowFixture):
         self.exercise(True, True, False)
 
     def test_unreadable_or_incomplete_index_listing_blocks_reuse(self):
-        from unittest.mock import patch
-        from anchor_parallel import status
         self.ready_tasks(False, ["T3", "T8"])
         read = subprocess.check_output
         for result in (b"H truncated", b"H " + bytes(1), None):
@@ -1250,7 +1214,6 @@ class WorkerIndexFlagTests(WorkflowFixture):
 
 class EvidenceStatusTests(WorkflowFixture):
     def exercise(self, companion):
-        from anchor_parallel import choose, focus, status
         record = self.ready_tasks(companion, ["T3", "T8"])
         checkout = record["state"]["workers"]["T8"]["checkout"]
         code, project = Path(checkout["code"]), Path(checkout["project"])
@@ -1312,9 +1275,6 @@ class EvidenceStatusTests(WorkflowFixture):
 
 class IntegrationFixture(WorkflowFixture):
     def candidate(self, record, ids, folder, wrong_project=False):
-        from anchor_parallel import combine
-        from pr_candidate import team_repo
-
         def check(project, code, revision, selected):
             self.assertEqual(team_repo(project), code)
             self.assertNotEqual(project, self.repo)
@@ -1332,7 +1292,6 @@ class IntegrationFixture(WorkflowFixture):
                        approved=set(ids), requires={}, integrated=())
 
     def save_landed(self, candidate):
-        from anchor_parallel import reconcile, save_progress
         latest = self.store.read()
         actual = reconcile(self.store, latest, self.team)
         self.assertEqual(actual["revision"], candidate["revision"])
@@ -1378,7 +1337,6 @@ class CheckoutValidationTests(IntegrationFixture):
     flags = (("assume-unchanged",), ("skip-worktree",), ("assume-unchanged", "skip-worktree"))
 
     def launch_checks(self, paired):
-        from anchor_parallel import prepare_checkout, stage_launch, recover_launch, resume, stop
         self.layout(paired)
         record = self.reserve()
         info = prepare_checkout(self.store, record, "T3", self.repo, self.team, self.root / "task")
@@ -1411,8 +1369,6 @@ class CheckoutValidationTests(IntegrationFixture):
         self.launch_checks(True)
 
     def test_before_callback_rejects_even_an_unchanged_flagged_file(self):
-        import anchor_parallel as helper
-        from unittest.mock import patch, Mock
         record = self.ready_tasks(False, ["T3", "T8"])
         original = helper._git
         def flag(root, *args):
@@ -1429,7 +1385,6 @@ class CheckoutValidationTests(IntegrationFixture):
         self.candidate(record, ["T3"], "clean")
 
     def test_callback_cannot_hide_edits_in_either_combined_root(self):
-        from anchor_parallel import combine
         self.binding["mode"] = "manual"
         record = self.ready_tasks(True, ["T3", "T8"])
         for role, flags in itertools.product(("project", "code"), self.flags):
@@ -1450,9 +1405,6 @@ class CheckoutValidationTests(IntegrationFixture):
         self.candidate(record, ["T3"], "clean")
 
     def guarded(self, paired):
-        import anchor_parallel as helper
-        from contextlib import contextmanager
-        from unittest.mock import patch
         record = self.ready_tasks(paired, ["T3", "T8"])
         candidate = self.candidate(record, ["T3"], "combined")
         worker = record["state"]["workers"]["T3"]["checkout"]
@@ -1492,7 +1444,6 @@ class CheckoutValidationTests(IntegrationFixture):
         self.guarded(True)
 
     def test_verification_only_rechecks_the_combined_checkout(self):
-        from anchor_parallel import advance, combine, confirm_launch, collect
         self.layout(False)
         record = self.reserve()
         record = confirm_launch(self.store, self.stage(record, "T3"), "T3", "writer")
@@ -1535,7 +1486,6 @@ class TemporaryHookTests(IntegrationFixture):
         return super().proof(record, task, change)
 
     def exercise(self, companion):
-        from anchor_parallel import _retire_checkout
         self.install_markers()
         record = self.ready_tasks(companion, ["T3", "T8"])
         self.assertFalse(self.marker.exists(), "worker checkout ran a hook")
@@ -1564,7 +1514,6 @@ class TemporaryHookTests(IntegrationFixture):
 
 class ProgressTransitionTests(IntegrationFixture):
     def follow_action(self, companion, mode, interrupted=False):
-        from anchor_parallel import advance, choose, reconcile, resume, save_progress, stop
         action = ProtectionTests.root / ".claude/skills/anchor/actions/parallel.md"
         normal = action.read_text().split("## Advance and recover", 1)[1].split("After a stop or lost reply", 1)[0]
         self.assertRegex(" ".join(normal.split()),
@@ -1626,9 +1575,6 @@ class ProgressTransitionTests(IntegrationFixture):
 
 class PairedWorkflowTests(IntegrationFixture):
     def exercise(self, companion, arguments):
-        from anchor_parallel import (advance, answer, ask, choose, collect, complete, confirm_launch,
-                                     focus, parse_request, reconcile, recover_launch, resume, save_progress,
-                                     start_batch, stop, transfer)
         self.layout(companion)
         operation, ids, manual = parse_request("parallel start" + arguments)
         self.assertEqual(operation, "start")
@@ -1768,11 +1714,6 @@ class PairedWorkflowTests(IntegrationFixture):
 
 class TakeoverRaceTests(WorkflowFixture):
     def exercise(self, companion):
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Barrier, Event
-        from unittest.mock import patch
-        from anchor_parallel import collect, confirm_launch, transfer
-
         self.layout(companion)
         record = self.reserve(["T8", "T3"])
         for task in ("T8", "T3"):
@@ -1823,7 +1764,6 @@ class TakeoverRaceTests(WorkflowFixture):
 
 class DecisionTests(RunningFixture):
     def test_two_decisions_apply_once_while_an_independent_task_runs(self):
-        from anchor_parallel import ask, answer, status
         record = self.launch(("T2","T3","T8"))
         record = ask(self.store, record, ["T2"], "Approve tests?", "scope2")
         record = ask(self.store, record, ["T8"], "Which host?", "scope8")
@@ -1845,7 +1785,6 @@ class DecisionTests(RunningFixture):
         self.assertEqual(len(result["state"]["workers"]["T2"]["answers"]), 1)
 
     def test_shared_change_and_decline_block_only_affected_tasks(self):
-        from anchor_parallel import ask, answer, status
         record = self.launch(("T2","T3","T8"))
         record = ask(self.store, record, ["T2","T8"], "Revise plan?", "shared")
         record = answer(self.store, record, {"T2": ("shared", "decline")})
@@ -1858,7 +1797,6 @@ class DecisionTests(RunningFixture):
 
 class ControlTests(RunningFixture):
     def test_focus_and_switch_keep_ownership_and_questions(self):
-        from anchor_parallel import focus, ask
         record = ask(self.store, self.launch(), ["T3"], "Approve?", "approval")
         for target in ("T8", "T3", None):
             view = focus(self.store, target)
@@ -1869,7 +1807,6 @@ class ControlTests(RunningFixture):
             self.assertEqual(self.store.read(), record)
 
     def test_takeover_waits_for_inactivity_then_invalidates_prior_results(self):
-        from anchor_parallel import transfer, collect
         record = self.launch()
         proof = self.proof(record, "T8")
         record = collect(self.store, record, "T8", "host-T8", proof, approved=True)
@@ -1890,7 +1827,6 @@ class ControlTests(RunningFixture):
 
 class ResumeTests(RunningFixture):
     def test_stop_one_then_all_and_restore_only_unfinished_work(self):
-        from anchor_parallel import stop, resume, collect, Recovery
         self.binding["mode"] = "manual"
         r = self.launch()
         edit = Path(r["state"]["workers"]["T8"]["checkout"]["code"]) / "local"
@@ -1911,7 +1847,6 @@ class ResumeTests(RunningFixture):
                                 verified=True), restored)
 
     def test_unknown_owner_missing_checkout_and_changed_base_hold_resume(self):
-        from anchor_parallel import stop, resume
         r = stop(self.store, self.launch(), "T8", inactive=set())
         self.assertEqual(r["state"]["workers"]["T8"]["stage"], "stopping")
         with self.assertRaises(ValueError):
@@ -1927,7 +1862,6 @@ class ResumeTests(RunningFixture):
         self.assertEqual(self.store.read(), r)
 
     def test_named_resume_preserves_pending_question_and_other_stops(self):
-        from anchor_parallel import ask, stop, resume
         r = ask(self.store, self.launch(), ["T8"], "Approve?", "approval")
         r = stop(self.store, r, inactive={"T8","T3"})
         r = resume(self.store, r, self.binding, {"T8":"new"}, "T8", verified=True)
@@ -1938,7 +1872,6 @@ class ResumeTests(RunningFixture):
 
 class ReadyFixture(RunningFixture):
     def ready(self, tasks=("T3","T8"), changes=None):
-        from anchor_parallel import collect
         r = self.launch(tasks)
         for task in r["state"]["workers"]:
             proof = self.proof(r, task, (changes or {}).get(task, task + ".txt"))
@@ -1948,7 +1881,6 @@ class ReadyFixture(RunningFixture):
 
 class IntegrationSelectionTests(ReadyFixture):
     def test_manual_and_automatic_share_checked_eligibility(self):
-        from anchor_parallel import choose
         record = self.ready()
         approved = {"T3","T8"}
         for mode in ("auto","manual"):
@@ -1967,7 +1899,6 @@ class IntegrationSelectionTests(ReadyFixture):
         self.assertEqual(self.store.read(), record)
 
     def test_unsafe_selection_refuses_everything_and_offers_safe_subset(self):
-        from anchor_parallel import choose
         record = self.ready(("T2","T3","T8"))
         for stage in ("failed","waiting","blocked","stopped"):
             record["state"]["workers"]["T2"]["stage"] = stage
@@ -1984,7 +1915,6 @@ class IntegrationSelectionTests(ReadyFixture):
 
 class CandidateFixture(ReadyFixture):
     def combine(self, r, ids=("T3","T8"), folder="combined", check=None):
-        from anchor_parallel import combine
         return combine(r, self.repo, self.repo, self.root / folder, ids,
                        check or self.passing_checks, approved=set(ids), requires={}, integrated=())
 
@@ -2038,7 +1968,6 @@ class CombinedRevisionTests(CandidateFixture):
 
 class ProgressTests(CandidateFixture):
     def prepared(self, companion=False):
-        from anchor_parallel import Recovery
         self.project = self.repo
         if companion:
             self.project = self.root / "companion"
@@ -2070,8 +1999,6 @@ class ProgressTests(CandidateFixture):
         return self.store.save(r, self.binding, dict(r["state"], pending=pending))
 
     def test_interrupted_writes_and_lost_reply_repair_only_missing_progress(self):
-        from anchor_parallel import save_progress, atomic_save
-        from unittest.mock import patch
         record = self.prepared()
         first = record["state"]["pending"]["revision"]
         for path in (self.tasks, self.plan, self.pointer, self.store.path):
@@ -2096,7 +2023,6 @@ class ProgressTests(CandidateFixture):
         self.assertEqual(saved["state"]["workers"]["T8"]["stage"], "ready")
 
     def test_companion_preserves_other_edits_and_records_proof_in_its_own_history(self):
-        from anchor_parallel import save_progress
         record = self.prepared(companion=True)
         tip = git(self.repo, "rev-parse", "HEAD")
         self.plan.write_text(self.plan.read_text() + "### T2: Other\nKeep this\n")
@@ -2118,7 +2044,6 @@ class ProgressTests(CandidateFixture):
             self.assertIn(proof, message)
 
     def test_conflicting_progress_stops_before_any_write(self):
-        from anchor_parallel import save_progress
         record = self.prepared()
         self.tasks.write_text(self.tasks.read_text().replace("## T3: Work", "## T3: Replaced"))
         before = git(self.repo, "diff")
@@ -2135,12 +2060,10 @@ class TestHistoryTests(WorkflowFixture):
     passing_checks = CandidateFixture.passing_checks
 
     def start_worker(self, companion):
-        from anchor_parallel import confirm_launch
         self.layout(companion)
         return confirm_launch(self.store, self.stage(self.reserve(), "T3"), "T3", "writer")
 
     def submit(self, record, proof):
-        from anchor_parallel import collect
         return collect(self.store, record, "T3", "writer", proof, approved=True)
 
     def test_tests_only_requires_a_real_task_commit_and_accepts_the_tip(self):
@@ -2171,7 +2094,6 @@ class TestHistoryTests(WorkflowFixture):
         self.submit(record, proof)
 
     def test_corrections_must_follow_the_first_test_and_survive_restart(self):
-        from anchor_parallel import choose, status, transfer
         record = self.start_worker(False)
         proof = self.proof(record, "T3", "change")
         root = Path(proof["cwd"])
@@ -2190,13 +2112,11 @@ class TestHistoryTests(WorkflowFixture):
         self.assertEqual(choose(ready, approved={"T3"})["ready"], ["T3"])
         changed = transfer(self.store, ready, "T3", "new", inactive=True)
         with self.assertRaises(ValueError):
-            from anchor_parallel import collect
             collect(self.store, changed, "T3", "new", dict(current, test=proof["revision"]),
                     approved=True)
         self.assertEqual(status(self.store)["tasks"]["T3"]["stage"], "running")
 
     def test_saved_proof_is_checked_again_before_selection(self):
-        from anchor_parallel import choose, status
         record = self.ready_tasks(True, ["T3", "T8"])
         state = json.loads(json.dumps(record["state"]))
         state["workers"]["T3"]["proof"]["test"] = "HEAD"
@@ -2207,8 +2127,6 @@ class TestHistoryTests(WorkflowFixture):
         self.assertEqual(self.store.read(), stale)
 
     def test_progress_refuses_stale_test_references_before_git_or_file_writes(self):
-        from anchor_parallel import save_progress
-        from unittest.mock import patch
         self.binding["mode"] = "manual"
         record = self.prepared(companion=True)
         before = self.tasks.read_bytes(), self.plan.read_bytes(), git(self.project, "rev-parse", "HEAD")
@@ -2234,7 +2152,6 @@ class ProgressPrivacyTests(CandidateFixture):
     prepared = ProgressTests.prepared
 
     def save(self, record):
-        from anchor_parallel import save_progress
         return save_progress(self.store, record, self.project, self.repo)
 
     def snapshot(self):
@@ -2242,8 +2159,6 @@ class ProgressPrivacyTests(CandidateFixture):
                  git(root, "diff", "HEAD")) for root in {self.repo, self.project}]
 
     def exercise(self, companion):
-        from unittest.mock import patch
-        import anchor_parallel
         self.binding["mode"] = "manual" if companion else "auto"
         record = self.prepared(companion)
         state = json.loads(json.dumps(record["state"]))
@@ -2353,7 +2268,6 @@ class ProgressRaceTests(CandidateFixture):
         self.note.write_text("working")
 
     def save(self):
-        from anchor_parallel import save_progress
         return save_progress(self.store, self.record, self.project, self.repo)
 
     def check_recovery(self):
@@ -2370,7 +2284,6 @@ class ProgressRaceTests(CandidateFixture):
 
     def at_branch_write(self, callback, *, after=False):
         # Synchronize an independent Git command with the exact write, without sleeps.
-        from unittest.mock import patch
         call = subprocess.check_output
 
         def barrier(args, **kwargs):
@@ -2449,9 +2362,6 @@ class ProgressRaceTests(CandidateFixture):
         self.check_recovery()
 
     def race_staging(self, companion, mode, retry):
-        import os
-        from unittest.mock import patch
-
         self.setup_progress(companion, mode)
         if retry:
             self.interrupt_after_commit()
@@ -2509,7 +2419,6 @@ class ProgressRaceTests(CandidateFixture):
 class CompanionAdvanceTests(RunningFixture):
     def setUp(self):
         super().setUp()
-        from anchor_parallel import Recovery
 
         self.team = self.root / "team"
         git(self.repo, "clone", "-q", str(self.repo), str(self.team))
@@ -2530,8 +2439,6 @@ class CompanionAdvanceTests(RunningFixture):
                 git(self.team, "status", "--porcelain"), git(self.team, "diff", "HEAD"))
 
     def prepare(self, mode):
-        from anchor_parallel import choose, collect, confirm_launch, prepare_checkout, stage_launch
-
         self.binding["mode"] = mode
         tasks = ["T3", "T8"]
         record = self.reserve(tasks)
@@ -2547,8 +2454,6 @@ class CompanionAdvanceTests(RunningFixture):
         self.combine("candidate")
 
     def combine(self, folder):
-        from anchor_parallel import combine
-
         def check(project, code, revision, tasks):
             self.assertNotEqual(project, self.repo)
             self.assertEqual(git(code, "rev-parse", "HEAD"), revision)
@@ -2563,11 +2468,9 @@ class CompanionAdvanceTests(RunningFixture):
                                  self.ids, check, approved=set(self.ids), requires={}, integrated=())
 
     def advance(self):
-        from anchor_parallel import advance
         return advance(self.store, self.record, self.team, self.candidate, default="main", approved=True)
 
     def verify_refusal(self):
-        from anchor_parallel import reconcile
         self.assertEqual(self.destination(), self.before)
         self.assertFalse((self.team / "T3.txt").exists())
         saved = self.store.read()
@@ -2578,7 +2481,6 @@ class CompanionAdvanceTests(RunningFixture):
             self.assertIsNone(result["record"]["state"]["pending"])
 
     def finish(self):
-        from anchor_parallel import reconcile, save_progress
         actual = git(self.team, "rev-parse", "HEAD")
         self.assertEqual(actual, self.candidate["revision"])
         landed = reconcile(self.store, self.store.read(), self.team, continuing=True)["record"]
@@ -2593,7 +2495,6 @@ class CompanionAdvanceTests(RunningFixture):
             self.assertEqual(git(self.team, "log", "--format=%s", "--", task + ".txt"), "Implement")
 
     def writer_first(self, mode):
-        from unittest.mock import patch
         self.prepare(mode)
         original = self.spec.read_text()
         save = self.store.save
@@ -2617,8 +2518,6 @@ class CompanionAdvanceTests(RunningFixture):
         self.finish()
 
     def anchor_first(self, mode):
-        import anchor_parallel
-        from unittest.mock import patch
         self.prepare(mode)
         old = self.candidate["project_commit"]
         other = git(self.repo, "commit-tree", "HEAD^{tree}", "-p", old, "-m", "Concurrent")
@@ -2660,7 +2559,6 @@ class CompanionAdvanceTests(RunningFixture):
         self.anchor_first("manual")
 
     def test_ac7_reject_stale_inputs_and_unbound_candidate(self):
-        from anchor_parallel import Recovery
         self.prepare("manual")
         original = self.candidate
         legacy = ("base", "revision", "project_commit", "selected", "report", "code",
@@ -2703,8 +2601,6 @@ class CompanionAdvanceTests(RunningFixture):
         self.assertEqual((worker / "T3.txt").read_text(), "changed")
 
     def test_ac6_release_guards_after_hook_refusal_and_interruption(self):
-        import anchor_parallel
-        from unittest.mock import patch
         self.prepare("auto")
         hook = self.team / ".git/hooks/reference-transaction"
         hook.write_text("#!/bin/sh\nexit 1\n")
@@ -2750,7 +2646,6 @@ class ProtectedTargetTests(IntegrationFixture):
                 self.store.path.read_bytes())
 
     def refused(self, record, candidate, default):
-        from anchor_parallel import advance
         before = self.snapshot()
         with self.assertRaises(ValueError):
             advance(self.store, record, self.team, candidate, default=default, approved=True)
@@ -2764,7 +2659,6 @@ class ProtectedTargetTests(IntegrationFixture):
         self.refused(*self.prepare("master", "main"), "main")
 
     def test_custom_default_refuses_a_substituted_argument_and_recovery(self):
-        from anchor_parallel import reconcile
         record, candidate = self.prepare("stable", "stable", True)
         pending = dict(candidate, operation="advance")
         saved = self.store.save(record, record["binding"], dict(record["state"], pending=pending))
@@ -2776,7 +2670,6 @@ class ProtectedTargetTests(IntegrationFixture):
         self.refused(restored, self.candidate(restored, ["T3"], "retry"), "main")
 
     def test_missing_or_inconsistent_default_stops_before_progress(self):
-        from anchor_parallel import advance, save_progress, reconcile
         record, candidate = self.prepare("feat/main-page", "stable", True)
         for value in (None, "", "main", "old-default"):
             self.refused(record, candidate, value)
@@ -2801,7 +2694,6 @@ class ProtectedTargetTests(IntegrationFixture):
     def variant(self, branch, default, companion, mode):
         # Rename after the layout exists. A file system that ignores letter case
         # cannot hold companion main and a variant of it in one repository.
-        from anchor_parallel import confirm_launch, collect
         self.layout(companion)
         git(self.team, "branch", "-M", branch)
         self.binding.update(target=branch, default_branch=default, mode=mode)
@@ -2819,7 +2711,6 @@ class ProtectedTargetTests(IntegrationFixture):
         self.assertEqual(self.snapshot(), before)
 
     def letter_case(self, branch, default, companion, mode, retry_first):
-        from anchor_parallel import advance, reconcile
         record, candidate = self.variant(branch, default, companion, mode)
 
         def retry(record):
@@ -2849,14 +2740,12 @@ class ProtectedTargetTests(IntegrationFixture):
         self.letter_case("MAIN", "stable", False, "manual", True)
 
     def test_branch_that_contains_a_protected_name_still_advances(self):
-        from anchor_parallel import advance
         record, candidate = self.variant("feat/Main-menu", "main", False, "auto")
         advance(self.store, record, self.team, candidate, default="main", approved=True)
         self.assertEqual(git(self.team, "rev-parse", "HEAD"), candidate["revision"])
         self.assertEqual(git(self.team, "branch", "--show-current"), "feat/Main-menu")
 
     def test_branch_that_starts_with_a_protected_name_still_saves_progress(self):
-        from anchor_parallel import advance
         record, candidate = self.variant("maintenance", "main", True, "manual")
         advance(self.store, record, self.team, candidate, default="main", approved=True)
         self.save_landed(candidate)
@@ -2865,7 +2754,6 @@ class ProtectedTargetTests(IntegrationFixture):
 
 class BranchUpdateTests(CandidateFixture):
     def test_update_keeps_files_and_index_at_the_exact_verified_revision(self):
-        from anchor_parallel import advance
         r = self.ready()
         candidate = self.combine(r)
         pending = advance(self.store, r, self.repo, candidate, default="main", approved=True)
@@ -2875,7 +2763,6 @@ class BranchUpdateTests(CandidateFixture):
         self.assertEqual((self.repo / "T3.txt").read_text(), "T3")
 
     def test_default_dirty_ignored_and_hook_refusal_preserve_checkout(self):
-        from anchor_parallel import advance
         r = self.ready()
         candidate = self.combine(r)
         tree = git(self.repo, "write-tree")
@@ -2905,8 +2792,6 @@ class BranchUpdateTests(CandidateFixture):
         self.assertTrue((self.repo / "hook-ran").exists())
 
     def test_other_client_wins_after_validation_without_unintended_checkout_changes(self):
-        from anchor_parallel import advance
-        from unittest.mock import patch
         r = self.ready()
         candidate = self.combine(r)
         old_tree = git(self.repo, "write-tree")
@@ -2926,7 +2811,6 @@ class BranchUpdateTests(CandidateFixture):
 
 class VerificationRecoveryTests(WorkflowFixture):
     def prepare(self, companion, mode, mixed=False):
-        from anchor_parallel import collect, confirm_launch
         self.binding["mode"] = mode
         self.layout(companion)
         record = self.reserve(["T3", "T8"])
@@ -2938,8 +2822,6 @@ class VerificationRecoveryTests(WorkflowFixture):
         return record
 
     def candidate(self, record, ids, name):
-        from anchor_parallel import combine
-
         def check(project, code, revision, selected):
             self.assertEqual(git(code, "rev-parse", "HEAD"), revision)
             self.assertEqual(list(selected), ids)
@@ -2951,7 +2833,6 @@ class VerificationRecoveryTests(WorkflowFixture):
                        approved=set(ids), requires={}, integrated=())
 
     def advance(self, record, candidate):
-        from anchor_parallel import advance
         return advance(self.store, record, self.team, candidate, default="main", approved=True)
 
     def snapshot(self):
@@ -2959,7 +2840,6 @@ class VerificationRecoveryTests(WorkflowFixture):
                  git(root, "diff", "HEAD")) for root in {self.repo, self.team}]
 
     def pending_only(self, record):
-        from anchor_parallel import complete, reconcile, save_progress, status
         before = self.snapshot()
         owners = record["state"]["owners"]
         view = status(self.store)
@@ -2984,8 +2864,6 @@ class VerificationRecoveryTests(WorkflowFixture):
         return cleared
 
     def finish_once(self, record, ids):
-        from anchor_parallel import reconcile, save_progress, stop
-        from unittest.mock import patch
         candidate = self.candidate(record, ids, "fresh")
         self.advance(record, candidate)  # Lose the reply after successful verification.
         stopped = stop(self.store, self.restart(), inactive={"T3", "T8"})
@@ -3007,8 +2885,6 @@ class VerificationRecoveryTests(WorkflowFixture):
         self.assertEqual(set(saved["state"]["owners"]), {"T3", "T8"} - set(ids))
 
     def test_verification_retry_rechecks_inputs(self):
-        from unittest.mock import patch
-        import anchor_parallel as a
         record = self.prepare(True, "manual")
         candidate = self.candidate(record, ["T3"], "verified")
         pending = self.advance(record, candidate)
@@ -3029,7 +2905,6 @@ class VerificationRecoveryTests(WorkflowFixture):
         self.assertEqual(a.save_progress(self.store, self.restart(), self.repo, self.team), saved)
 
     def test_unchanged_tip_before_and_after_intent_does_not_prove_completion(self):
-        from unittest.mock import patch
         record = self.prepare(False, "auto")
         ids = ["T3", "T8"]
         candidate = self.candidate(record, ids, "first")
@@ -3053,8 +2928,6 @@ class VerificationRecoveryTests(WorkflowFixture):
         self.finish_once(self.pending_only(interrupted), ids)
 
     def test_stop_during_final_check_requires_a_fresh_manual_attempt(self):
-        import anchor_parallel as helper
-        from unittest.mock import patch
         record = self.prepare(True, "manual", mixed=True)
         candidate = self.candidate(record, ["T3"], "first")
         self.assertEqual(candidate["base"], candidate["revision"])
@@ -3068,8 +2941,6 @@ class VerificationRecoveryTests(WorkflowFixture):
         self.finish_once(resumed, ["T3", "T8"])
 
     def test_refused_worker_cannot_be_recorded_by_continuing_after_restart(self):
-        from anchor_parallel import reconcile, status
-        from unittest.mock import patch
         record = self.prepare(False, "manual", mixed=True)
         candidate = self.candidate(record, ["T3"], "first")
         edit = Path(record["state"]["workers"]["T3"]["checkout"]["code"]) / "unfinished"
@@ -3093,7 +2964,6 @@ class VerificationRecoveryTests(WorkflowFixture):
         self.assertEqual(edit.read_text(), "keep")
 
     def test_legacy_progress_without_proof_cannot_write_an_unchanged_selection(self):
-        from anchor_parallel import save_progress
         record = self.prepare(True, "auto")
         candidate = self.candidate(record, ["T3", "T8"], "legacy")
         pending = dict(candidate, operation="progress")
@@ -3105,7 +2975,6 @@ class VerificationRecoveryTests(WorkflowFixture):
         self.assertEqual(self.snapshot(), before)
 
     def test_stale_completion_cannot_authorize_another_attempt_with_the_same_inputs(self):
-        from anchor_parallel import reconcile, save_progress
         record = self.prepare(True, "manual")
         candidate = self.candidate(record, ["T3"], "first")
         self.advance(record, candidate)
@@ -3120,7 +2989,6 @@ class VerificationRecoveryTests(WorkflowFixture):
         self.assertEqual(self.snapshot(), before)
 
     def test_completed_verification_does_not_cover_a_different_selection_at_the_same_tip(self):
-        from anchor_parallel import reconcile, save_progress
         record = self.prepare(False, "manual")
         candidate = self.candidate(record, ["T3"], "first")
         self.advance(record, candidate)
@@ -3136,7 +3004,6 @@ class VerificationRecoveryTests(WorkflowFixture):
 
 class BranchRecoveryTests(CandidateFixture):
     def test_stop_before_update_reports_pending_without_moving_the_target(self):
-        from anchor_parallel import reconcile, stop
         r = self.ready()
         candidate = self.combine(r)
         pending = dict(candidate, operation="advance")
@@ -3151,7 +3018,6 @@ class BranchRecoveryTests(CandidateFixture):
         self.assertEqual(git(self.repo,"rev-parse","HEAD"), candidate["base"])
 
     def test_lost_reply_after_update_resumes_only_progress_in_manual_mode(self):
-        from anchor_parallel import advance, stop, reconcile
         self.binding["mode"] = "manual"
         r = self.ready()
         candidate = self.combine(r, ["T3"])
@@ -3168,7 +3034,6 @@ class BranchRecoveryTests(CandidateFixture):
         self.assertEqual(git(self.repo,"rev-parse","HEAD"), candidate["revision"])
 
     def test_unrecognized_target_or_partial_checkout_cannot_be_declared_integrated(self):
-        from anchor_parallel import reconcile
         r = self.ready()
         candidate = self.combine(r)
         saved = self.store.save(r, r["binding"], dict(r["state"], pending=dict(candidate, operation="advance")))
@@ -3185,7 +3050,6 @@ class BranchRecoveryTests(CandidateFixture):
 
 class ProgressRestartTests(CandidateFixture):
     def test_continue_landed_selection_allows_progress_but_keeps_the_other_worker_paused(self):
-        from anchor_parallel import advance, reconcile, stop
         self.binding["mode"] = "manual"
         r = self.ready()
         candidate = self.combine(r, ["T3"])
@@ -3204,7 +3068,6 @@ class ProgressRestartTests(CandidateFixture):
 
 class CompletionTests(CandidateFixture):
     def integrated(self):
-        from anchor_parallel import advance, reconcile, save_progress
         r = self.ready()
         candidate = self.combine(r, ["T8"])
         pending = advance(self.store, r, self.repo, candidate, default="main", approved=True)
@@ -3212,8 +3075,6 @@ class CompletionTests(CandidateFixture):
         return save_progress(self.store, landed, self.repo, self.repo)
 
     def test_repeat_after_interrupted_cleanup_preserves_pending_work(self):
-        from anchor_parallel import complete, choose
-        from unittest.mock import patch
         saved = self.integrated()
         workers = saved["state"]["workers"]
         code = Path(workers["T8"]["checkout"]["code"])
@@ -3238,7 +3099,6 @@ class CompletionTests(CandidateFixture):
         self.assertNotIn("T9", self.store.read()["state"]["owners"])
 
     def test_keep_dirty_ignored_and_unrelated_entries(self):
-        from anchor_parallel import complete
         saved = self.integrated()
         path = Path(saved["state"]["workers"]["T8"]["checkout"]["code"])
         (self.repo / ".git/info/exclude").write_text("ignored\n")
@@ -3257,9 +3117,6 @@ class CleanupFlagTests(RunningFixture):
     filename = "tracked\nS ordinary name"
 
     def integrated(self, companion, mode):
-        from anchor_parallel import (Recovery, advance, choose, collect, combine, confirm_launch,
-                                     prepare_checkout, reconcile, save_progress, stage_launch)
-
         (self.repo / self.filename).write_bytes(b"base")
         git(self.repo, "add", self.filename)
         git(self.repo, "commit", "-qm", "Track a multiline name")
@@ -3304,13 +3161,9 @@ class CleanupFlagTests(RunningFixture):
         return saved["state"]["workers"]
 
     def finish(self):
-        from anchor_parallel import complete
         return complete(self.store, self.store.read(), self.repo, self.team, self.analysis)
 
     def check_flags(self, companion, mode):
-        from unittest.mock import patch
-        import anchor_parallel
-
         workers = self.integrated(companion, mode)
         roots = [self.repo, self.team]
         heads = [git(root, "rev-parse", "HEAD") for root in roots]
@@ -3383,7 +3236,6 @@ class CleanupFlagTests(RunningFixture):
         self.check_flags(True, "manual")
 
     def test_ac7_keep_unchanged_flagged_files_and_unreadable_indexes(self):
-        from unittest.mock import patch
         workers = self.integrated(False, "manual")
         code = workers["T8"]["checkout"]["code"]
         combined = workers["T8"]["combined"]["code"]
@@ -3404,7 +3256,6 @@ class CleanupFlagTests(RunningFixture):
 
 class RoutingTests(CandidateFixture):
     def test_all_command_forms_and_both_action_names(self):
-        from anchor_parallel import parse_request
         forms = ("", "start", "start T8 T3", "start --manual-integration", "status",
                  "integrate", "integrate T8 T3", "focus T8", "unfocus", "takeover T8",
                  "stop", "stop T8", "resume", "resume T8", "start T8 T3 --manual-integration")
@@ -3445,9 +3296,6 @@ class RoutingTests(CandidateFixture):
 
 
     def run_batch(self, arguments):
-        from anchor_parallel import (parse_request, start_batch, prepare_checkout, stage_launch,
-                                     confirm_launch, collect, choose, combine, advance, reconcile,
-                                     save_progress, complete)
         _, ids, manual = parse_request("parallel start " + arguments)
         self.binding["mode"] = "manual" if manual else "auto"
         self.analysis["available"] = 2
@@ -3514,7 +3362,6 @@ class CheckoutContinuityTests(IntegrationFixture):
             git(root, "worktree", "move", str(parked), path)
 
     def test_ac1_replaced_worker_cannot_supply_or_reuse_proof(self):
-        import anchor_parallel as a
         self.layout(False)
         r = self.reserve(["T3", "T8"])
         r = a.confirm_launch(self.store, self.stage(r, "T3"), "T3", "worker")
@@ -3533,7 +3380,6 @@ class CheckoutContinuityTests(IntegrationFixture):
         self.assertFalse(a.status(self.store)["tasks"]["T3"]["stale"])
 
     def test_ac7_swapped_companion_and_combined_copies(self):
-        import anchor_parallel as a
         self.binding["mode"] = "manual"
         r = self.ready_tasks(True, ["T3", "T8"])
         first, second = [r["state"]["workers"][t]["checkout"] for t in ("T3", "T8")]
@@ -3550,7 +3396,6 @@ class CheckoutContinuityTests(IntegrationFixture):
         self.save_landed(c)
 
     def cleanup(self, paired):
-        import anchor_parallel as a
         self.binding["mode"] = "manual" if paired else "auto"
         r = self.ready_tasks(paired, ["T3", "T8"])
         c = self.candidate(r, ["T3", "T8"], "combined")
@@ -3587,7 +3432,6 @@ class ProgressFieldTests(CandidateFixture):
         return super().proof(record, task, change)
 
     def test_ac6_relative_filename_survives_repair(self):
-        from unittest.mock import patch
         record = self.prepared()
         with patch.object(self.store, "save", side_effect=OSError("lost reply")):
             with self.assertRaises(OSError):
@@ -3627,7 +3471,6 @@ class ProgressFieldTests(CandidateFixture):
 
 class DefaultRecordTests(IntegrationFixture):
     def exercise(self, default, line):
-        import anchor_parallel as a
         self.layout(True)
         rules = self.repo / "docs/adopted-repo.md"
         def commit(text):
@@ -3660,7 +3503,6 @@ class DefaultRecordTests(IntegrationFixture):
 
 class DeferredAdvanceTests(IntegrationFixture):
     def exercise(self, paired, mode):
-        import anchor_parallel as a
         self.binding["mode"] = mode
         self.layout(paired)
         ids = ["T3", "T2"] if paired else ["T3"]
@@ -3724,8 +3566,6 @@ class PendingOwnershipTests(WorkflowFixture):
     advance = VerificationRecoveryTests.advance
 
     def exercise(self, paired, ids, changed):
-        import anchor_parallel as a
-        from unittest.mock import patch
         r = self.prepare(paired, "manual" if paired else "auto", mixed=changed)
         candidate = self.candidate(r, ids, "combined")
         self.advance(r, candidate)
@@ -3778,7 +3618,6 @@ class PendingOwnershipTests(WorkflowFixture):
 
 class FirstTestContinuityTests(IntegrationFixture):
     def exercise(self, paired):
-        import anchor_parallel as a
         self.binding["required_checks"]["T3"]["test"] = "test"
         self.binding["mode"] = "manual" if paired else "auto"
         r = self.ready_tasks(paired, ["T3", "T8"])
@@ -3822,9 +3661,6 @@ class DestinationFlagTests(IntegrationFixture):
     hidden = CheckoutValidationTests.hidden
 
     def exercise(self, paired, mode):
-        from contextlib import contextmanager
-        from unittest.mock import patch
-        import anchor_parallel as a
         self.binding["mode"] = mode
         r = self.ready_tasks(paired, ["T3", "T8"])
         ids = ["T3", "T8"] if mode == "auto" else ["T3"]
@@ -3881,7 +3717,6 @@ class OlderRecordTests(IntegrationFixture):
         return {key: value for key, value in item.items() if key != "registrations"}
 
     def save_older(self, record, tasks):
-        import anchor_parallel as a
         workers = dict(record["state"]["workers"])
         for task in tasks:
             workers[task] = {key: self.older(value) if key in ("checkout", "combined") else value
@@ -3903,8 +3738,6 @@ class OlderRecordTests(IntegrationFixture):
         self.assertEqual(self.observed(), before)
 
     def cleanup(self, paired):
-        import anchor_parallel as a
-        from unittest.mock import patch
         self.binding["mode"] = "manual" if paired else "auto"
         r = self.ready_tasks(paired, ["T3", "T8"])
         c = self.candidate(r, ["T3", "T8"], "combined")
@@ -3952,7 +3785,6 @@ class OlderRecordTests(IntegrationFixture):
         self.cleanup(True)
 
     def ready(self, paired):
-        import anchor_parallel as a
         self.binding["mode"] = "manual" if paired else "auto"
         r = self.save_older(self.ready_tasks(paired, ["T3", "T8"]), ["T8"])
         before = self.observed()
@@ -3975,7 +3807,6 @@ class OlderRecordTests(IntegrationFixture):
         self.ready(True)
 
     def resume(self, paired):
-        import anchor_parallel as a
         self.binding["mode"] = "manual" if paired else "auto"
         valid = self.ready_tasks(paired, ["T3", "T8"])
         r = self.save_older(valid, ["T8"])
@@ -3994,7 +3825,6 @@ class OlderRecordTests(IntegrationFixture):
         self.resume(True)
 
     def collection(self, paired):
-        import anchor_parallel as a
         self.layout(paired)
         r = self.reserve(["T3", "T8"])
         for task in ("T3", "T8"):
@@ -4019,7 +3849,6 @@ class OlderRecordTests(IntegrationFixture):
         self.collection(True)
 
     def launch_retry(self, paired):
-        import anchor_parallel as a
         self.layout(paired)
         r = self.reserve(["T3", "T8"])
         info = a.prepare_checkout(self.store, r, "T3", self.repo, self.team, self.root / "T3")
@@ -4046,7 +3875,6 @@ class OlderRecordTests(IntegrationFixture):
         self.launch_retry(True)
 
     def combined(self, paired):
-        import anchor_parallel as a
         self.binding["mode"] = "manual" if paired else "auto"
         r = self.ready_tasks(paired, ["T3", "T8"])
         c = self.candidate(r, ["T3"], "combined")
@@ -4064,7 +3892,6 @@ class OlderRecordTests(IntegrationFixture):
         self.combined(True)
 
     def reassessment(self, paired):
-        import anchor_parallel as a
         self.binding["mode"] = "manual" if paired else "auto"
         r = self.ready_tasks(paired, ["T3", "T8"])
         r = a.ask(self.store, r, ["T8"], "Proceed?", "first")
@@ -4088,7 +3915,6 @@ class OlderRecordTests(IntegrationFixture):
         self.reassessment(True)
 
     def running_resume(self, paired):
-        import anchor_parallel as a
         self.layout(paired)
         r = self.reserve(["T3", "T8"])
         for task in ("T3", "T8"):
@@ -4115,7 +3941,6 @@ class FirstTestReturnTests(WorkflowFixture):
     """Reassessment and resume also return a task to running."""
 
     def exercise(self, paired):
-        import anchor_parallel as a
         r = self.ready_tasks(paired, ["T3", "T8"])
         first = r["state"]["workers"]["T3"]["proof"]["test"]
         r = a.ask(self.store, r, ["T3"], "Proceed?", "first")
@@ -4157,7 +3982,6 @@ class DeferredOutcomeTests(IntegrationFixture):
     """An unknown outcome of a deferred launch assigns no writer."""
 
     def exercise(self, paired):
-        import anchor_parallel as a
         self.binding["mode"] = "manual" if paired else "auto"
         self.layout(paired)
         r = self.reserve(["T3", "T8"])
@@ -4232,7 +4056,6 @@ class CheckoutStateFixture(IntegrationFixture):
 
 class AssignmentIdentityTests(CheckoutStateFixture):
     def exercise(self, paired, operation):
-        import anchor_parallel as a
         launch = operation in ("initial", "retry")
         if launch:
             self.layout(paired)
@@ -4353,7 +4176,6 @@ class CheckoutRefusalTests(CheckoutStateFixture):
         self.unchanged(lambda: action(*args, **kwargs), "registration")
 
     def selection(self, paired):
-        import anchor_parallel as a
         self.binding["mode"] = "manual" if paired else "auto"
         valid = self.ready_tasks(paired, ["T3", "T8"])
         old = self.save_older(valid, ["T8"])
@@ -4437,12 +4259,6 @@ class ProgressRepairRaceTests(WorkflowFixture):
     advance = VerificationRecoveryTests.advance
 
     def exercise(self, paired, mode, kind):
-        import os
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Event
-        from unittest.mock import patch
-        import anchor_parallel as a
-
         selected = ["T3", "T8"] if kind == "mixed" else ["T8"]
         record = self.prepare(paired, mode, mixed=kind != "unchanged")
         workers = record["state"]["workers"]
@@ -4561,7 +4377,6 @@ class MergeProgressTests(WorkflowFixture):
     real_progress = True
 
     def prepare(self, paired, mode, count):
-        import anchor_parallel as a
         self.binding["mode"] = mode
         self.layout(paired)
         folder = self.repo / self.feature
@@ -4581,8 +4396,6 @@ class MergeProgressTests(WorkflowFixture):
         self.binding.update(project_commit=git(self.repo, "rev-parse", "HEAD"),
                             code_commit=git(self.team, "rev-parse", "HEAD"))
         git(self.team, "update-ref", "refs/remotes/origin/main", "HEAD")
-        import os
-        from unittest.mock import patch
         decision = dict(roots=[str(self.repo),str(self.team)], versions=[
             dict(workflow=self.binding["project_commit"], code=self.binding["code_commit"], paths=["tests/**"])])
         context = patch.dict(os.environ, ANCHOR_TEST_APPROVAL=json.dumps(decision))
@@ -4620,8 +4433,6 @@ class MergeProgressTests(WorkflowFixture):
         return record, ids
 
     def exercise(self, paired, mode, count):
-        import anchor_parallel as a
-        from unittest.mock import patch
         record, ids = self.prepare(paired, mode, count)
         selected = a.choose(record, ids if mode == "manual" else (), automatic=mode == "auto",
                             approved=set(ids))["selected"]
@@ -4671,8 +4482,6 @@ class MergeProgressTests(WorkflowFixture):
         self.exercise(True, "auto", 3)
 
     def test_merge_requires_primary_observation_at_each_revision(self):
-        import anchor_parallel as a
-        from unittest.mock import patch
         record, ids = self.prepare(True, "auto", 3)
         for missing in (2, 3, 0):
             def check(project, code, revision, tasks):
@@ -4698,7 +4507,6 @@ class MergeProgressTests(WorkflowFixture):
             self.assertEqual(self.restart(), record)
 
     def test_merge_rejects_incomplete_results(self):
-        import anchor_parallel as a
         record, ids = self.prepare(True, "auto", 3)
         for missing in (3, 2, 0):
             def check(project, code, revision, tasks):
@@ -4720,7 +4528,6 @@ class MergeProgressTests(WorkflowFixture):
             self.assertEqual(git(self.team, "rev-parse", "HEAD"), self.binding["code_commit"])
 
     def test_each_merge_requires_the_approved_commands(self):
-        import anchor_parallel as a
         record, ids = self.prepare(True, "auto", 3)
         def check(project, code, revision, tasks):
             commands = ["test_item_" + str(i) for i in range(len(tasks))]
@@ -4736,9 +4543,6 @@ class MergeProgressTests(WorkflowFixture):
         self.assertEqual(a.choose(record, automatic=True, approved=set(ids))["selected"], ids)
 
     def test_large_integration_checker(self):
-        import anchor_parallel as a
-        from unittest.mock import patch
-
         source = Path(a.__file__).with_name("check-starter.sh").read_bytes()
         for paired in (False, True):
             fixture = MergeProgressTests()
@@ -4806,8 +4610,6 @@ class MergeProgressTests(WorkflowFixture):
                 self.assertEqual(git(fixture.team, "rev-parse", "HEAD"), candidate["revision"])
 
     def test_parallel_refuses_incompatible_evidence(self):
-        import anchor_parallel as a
-        from unittest.mock import patch
         record, ids = self.prepare(True, "auto", 2)
         def check(project, code, revision, tasks):
             return dict(project_commit=git(project, "rev-parse", "HEAD"),
@@ -4828,9 +4630,6 @@ class MergeProgressTests(WorkflowFixture):
         self.assertTrue(a.advance(self.store, record, self.team, candidate, default="main", approved=True))
 
     def test_merge_cannot_move_the_cutoff(self):
-        import os
-        import anchor_parallel as a
-        from unittest.mock import patch
         record, ids = self.prepare(True, "auto", 2)
         def check(project, code, revision, tasks):
             return dict(project_commit=git(project, "rev-parse", "HEAD"),
@@ -4849,9 +4648,6 @@ class MergeProgressTests(WorkflowFixture):
             self.assertTrue(a.advance(self.store, record, self.team, candidate, default="main", approved=True))
 
     def verify_batch(self, paired, mixed, built=False):
-        import anchor_parallel as a
-        import os
-        from unittest.mock import patch
         self.binding["mode"] = "manual" if paired else "auto"
         self.layout(paired)
         (self.repo / "SPEC.md").write_text("Status: approved\n")
@@ -4927,7 +4723,6 @@ class MergeProgressTests(WorkflowFixture):
 
     def build_item(self, record, task, code, paired):
         """Build one test-first task in the worker and collect its result."""
-        import anchor_parallel as a
         fields = dict(Criterion="AC1", Test="test_item_0", Command="test_item_0", Revision="tree",
                       Expected="absent", Observed="1 failure")
         red = f"Red 001 {task}: " + " | ".join(k + ": " + v for k, v in fields.items())
@@ -4961,7 +4756,6 @@ class MergeProgressTests(WorkflowFixture):
         self.verify_batch(True, True)
 
     def test_merge_preserves_instruction_notices(self):
-        import anchor_parallel as a
         record, ids = self.prepare(True, "auto", 2)
 
         def check(project, code, revision, tasks):
@@ -4981,7 +4775,6 @@ class MergeProgressTests(WorkflowFixture):
         self.assertNotIn(notice, git(self.team, "log", "--format=%B"))
 
     def test_progress_cannot_add_instructions(self):
-        from anchor_parallel import _progress_files
         original = ("## T3: Item\n- Done: no\n", "# Plan\n",
                     "## Current work\n- Task: T3\n- Next: /anchor build T3\n")
         selected = {"T3": dict(proof={})}
@@ -4993,8 +4786,6 @@ class MergeProgressTests(WorkflowFixture):
             self.assertIn("- Task: none", fixed[2])
 
     def test_integration_keeps_approved_test_paths(self):
-        import os, anchor_parallel as a
-        from unittest.mock import patch
         record, ids = self.prepare(True, "manual", 2)
         def check(project, code, revision, tasks):
             return dict(project_commit=git(project, "rev-parse", "HEAD"),
@@ -5010,7 +4801,6 @@ class MergeProgressTests(WorkflowFixture):
         self.assertEqual(git(self.team, 'rev-parse', 'HEAD'), candidate['revision'])
 
     def test_integration_keeps_scope_after_a_later_criterion(self):
-        import anchor_parallel as a
         record, ids = self.prepare(True, "manual", 2)
         folder = self.repo / self.feature
         with (folder / "spec.md").open("a") as spec:
@@ -5039,7 +4829,6 @@ class RedEvidenceTests(IntegrationFixture):
                Diff="no behavior change", Checks="none available")
 
     def worker(self, companion, task="T3", mode="auto"):
-        from anchor_parallel import confirm_launch
         self.binding["mode"] = mode
         self.layout(companion)
         r = confirm_launch(self.store, self.stage(self.reserve(), task), task, "host-" + task)
@@ -5059,7 +4848,6 @@ class RedEvidenceTests(IntegrationFixture):
                     checks=[dict(command="run tests", revision=head, count=1, status=0)], **extra)
 
     def test_parallel_paths_keep_exact_names(self):
-        import anchor_parallel as a
         record, root = self.worker(True)
         name = '  café "notes".md'
         self.commit(root, name, "guide", "Guide")
@@ -5070,9 +4858,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(a._progress_evidence(root, "T3", worker, proof["revision"])["changes"], [name])
 
     def test_collection_rejects_late_setup_approval(self):
-        import os
-        import anchor_parallel as a
-        from unittest.mock import patch
         tasks = self.repo / self.feature / "tasks.md"
         tasks.write_text(tasks.read_text().replace("## T3: Work", "## T3: Work\n- Tests: format"))
         git(self.repo, "commit", "-qam", "Approve format\n\nApproval: user")
@@ -5098,9 +4883,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(collect()["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_setup_retry_keeps_the_verified_commit(self):
-        import os
-        import anchor_parallel as a
-        from unittest.mock import patch
         tasks = self.repo / self.feature / "tasks.md"
         tasks.write_text(tasks.read_text().replace("## T3: Work", "## T3: Work\n- Tests: format"))
         git(self.repo, "commit", "-qam", "Approve format\n\nApproval: user")
@@ -5127,7 +4909,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["commits"], [first])
 
     def test_setup_outcome_uses_the_result_field(self):
-        from anchor_parallel import _exception_outcome
         fields = dict(Check="format", Before="1 error", After="12 passed, 0 failed", Result="pass")
         for text in (fields["After"], "skipped files are listed", "an unknown option is an error"):
             _exception_outcome("setup", dict(fields, After=text))
@@ -5136,8 +4917,6 @@ class RedEvidenceTests(IntegrationFixture):
                 _exception_outcome("setup", dict(fields, **bad))
 
     def test_red_description_reaches_collection(self):
-        import anchor_parallel as a
-        from unittest.mock import patch
         text = "AssertionError: SyntaxError not raised"
         self.host_red.stop()
         host = patch("anchor_parallel._read_red", side_effect=lambda project, team, record, task, revision: dict(
@@ -5153,9 +4932,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_failed_setup_cannot_advance(self):
-        import anchor_parallel as a
-        import os
-        from unittest.mock import patch
         tasks = self.repo / self.feature / "tasks.md"
         tasks.write_text(tasks.read_text().replace("## T3: Work", "## T3: Work\n- Tests: format"))
         git(self.repo, "commit", "-qam", "Approve format\n\nApproval: user")
@@ -5180,7 +4956,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_failed_exception_cannot_advance(self):
-        import anchor_parallel as a
         record, root = self.worker(True)
         self.commit(root, "guide.md", "guide", "Guide")
         proof = self.result(root, "T3", None, "documentation", evidence=self.DOC)
@@ -5194,9 +4969,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_batch_primary_result_requires_verified_execution(self):
-        import os
-        from unittest.mock import patch
-        import anchor_parallel as a
         self.host_results.stop()
         record, root = self.worker(True)
         first = self.commit(root, "test_T3", "test_T3", "Test")
@@ -5218,7 +4990,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_collection_requires_prior_scope(self):
-        import anchor_parallel as a
         record, root = self.worker(True)
         first = self.commit(root, "test_T3", "test_T3", "Test")
         record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
@@ -5233,7 +5004,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_worker_scope_survives_a_later_criterion(self):
-        import anchor_parallel as a
         record, root = self.worker(True)
         first = self.commit(root, "test_T3", "test_T3", "Test")
         record = a.save_red(self.store, record, "T3", "host-T3", first, self.RED)
@@ -5245,7 +5015,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_collection_requires_the_red_test_result(self):
-        import anchor_parallel as a
         self.binding["required_checks"]["T3"]["also"] = ["lint", "caller"]
         record, root = self.worker(True)
         first = self.commit(root, "test_T3", "test_T3", "Test")
@@ -5262,7 +5031,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_progress_keeps_evidence_values_separate_from_control_fields(self):
-        from anchor_parallel import save_red
         r, root = self.worker(True)
         test = self.commit(root, "test_T3", "test_T3", "Test")
         for field in (dict(Batch="yes"), dict(Commits=test), dict(Implementation=test),
@@ -5274,7 +5042,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(saved["state"]["workers"]["T3"]["red"]["fields"], self.RED)
 
     def test_collection_requires_the_corrected_test(self):
-        import anchor_parallel as a
         record, root = self.worker(True)
         original = self.commit(root, "test_T3", "test_T3", "Test")
         record = a.save_red(self.store, record, "T3", "host-T3", original, self.RED)
@@ -5292,7 +5059,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["proof"]["test"], original)
 
     def test_red_requires_the_expected_failure(self):
-        import anchor_parallel as a
         record, root = self.worker(True)
         test = self.commit(root, "test_T3", "test_T3", "Test")
         for outcome in ("pass", "0 failures", "skipped", "syntax error", "missing dependency",
@@ -5305,7 +5071,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(saved["state"]["workers"]["T3"]["red"]["commit"], test)
 
     def test_red_is_saved_after_the_test_commit(self):
-        from anchor_parallel import save_red
         for companion in (False, True):
             with self.subTest(companion=companion):
                 self.setUp()
@@ -5319,7 +5084,6 @@ class RedEvidenceTests(IntegrationFixture):
                 self.assertEqual(save_red(self.store, saved, "T3", "host-T3", test, self.RED), saved)
 
     def test_red_is_refused_after_an_implementation_commit(self):
-        from anchor_parallel import save_red
         for companion in (False, True):
             with self.subTest(companion=companion):
                 self.setUp()
@@ -5345,7 +5109,6 @@ class RedEvidenceTests(IntegrationFixture):
                 self.assertEqual(saved["state"]["workers"]["T3"]["red"]["commit"], test)
 
     def test_red_survives_restart_and_transfer(self):
-        from anchor_parallel import resume, save_red, stop, transfer
         r, root = self.worker(True)
         test = self.commit(root, "test_T3", "test_T3", "Test")
         save_red(self.store, r, "T3", "host-T3", test, self.RED)
@@ -5361,7 +5124,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(self.restart(), resumed)
 
     def test_collection_requires_the_saved_red(self):
-        from anchor_parallel import collect, save_red
         r, root = self.worker(True)
         base = r["state"]["workers"]["T3"]["checkout"]["base"]
         test = self.commit(root, "test_T3", "test_T3", "Test")
@@ -5387,7 +5149,6 @@ class RedEvidenceTests(IntegrationFixture):
         self.assertEqual(ready["state"]["workers"]["T3"]["stage"], "ready")
 
     def test_progress_message_carries_red_and_proof_fields(self):
-        import anchor_parallel as a
         r, root = self.worker(True)
         test = self.commit(root, "test_T3", "test_T3", "Test")
         r = a.save_red(self.store, r, "T3", "host-T3", test, self.RED)
@@ -5410,7 +5171,6 @@ class RedEvidenceTests(IntegrationFixture):
             self.assertNotIn(private, team_log)
 
     def test_automatic_approval_saves_red_without_a_question(self):
-        from anchor_parallel import save_red, status
         for mode in ("auto", "manual"):
             with self.subTest(mode=mode):
                 self.setUp()
@@ -5423,7 +5183,6 @@ class RedEvidenceTests(IntegrationFixture):
                 self.assertEqual(status(self.store), status(self.store))
 
     def test_standalone_worker_commits_keep_their_records(self):
-        import anchor_parallel as a
         self.layout(False)
         r = self.reserve()
         for task in ("T3", "T8"):
@@ -5485,14 +5244,12 @@ class WindowTests(unittest.TestCase):
         (path or self.path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def mode(self, *mark):
-        from anchor_parallel import window_mode
         before = self.files()
         result = window_mode(self.projects, self.SESSION, *mark)
         self.assertEqual(self.files(), before)
         return result
 
     def replies(self, mark="q-1"):
-        from anchor_parallel import typed_replies
         before = self.files()
         result = typed_replies(self.projects, self.SESSION, mark)
         self.assertEqual(self.files(), before)
@@ -5545,7 +5302,6 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.mode("q-1"), "unknown")
 
     def test_window_mode_refuses_other_session_names(self):
-        from anchor_parallel import typed_replies, window_mode
         self.write(self.message("Question q-1", "acceptEdits", "peer"), self.answer("q-1"), self.message("Yes"))
         for session in ("*", "", "../" + self.SESSION, self.SESSION[:-1] + "?", None):
             with self.subTest(session=session):
@@ -5607,7 +5363,6 @@ class WindowTests(unittest.TestCase):
 
 
     def test_typed_text_without_panel_parts(self):
-        from anchor_parallel import confirmed_mode
         def part(text):
             return dict(type="text", text=text)
         question, image = self.answer("Start these tasks? q-1"), dict(type="image", source={})
@@ -5666,8 +5421,6 @@ class WindowFileTests(BatchFixture):
     companion = False
 
     def setUp(self):
-        from unittest.mock import patch
-        from anchor_parallel import Recovery, prepare_checkout
         super().setUp()
         home = patch.dict("os.environ", HOME=str(self.root))
         home.start()
@@ -5702,16 +5455,13 @@ class WindowFileTests(BatchFixture):
         (self.repo / self.LOCAL).write_text(json.dumps(dict(permissions=local or {})))
 
     def write(self, name="filter-rows", feature="specs/001-export"):
-        from anchor_parallel import write_window_files
         return write_window_files(self.store, self.info, self.folder, "T3", name, feature)
 
     def remove(self, live=False):
-        from anchor_parallel import remove_window_files
         return remove_window_files(self.info, self.folder, live=live)
 
     def retire(self):
         """Use the existing removal with the values that complete supplies."""
-        from anchor_parallel import _retire_checkout
         pairs = [(self.team, self.code, self.info["base"], self.info["branch"], 1)]
         if self.team != self.repo:
             pairs.append((self.repo, self.worker, self.info["project_commit"], "", 0))
@@ -5724,7 +5474,6 @@ class WindowFileTests(BatchFixture):
                 if path.is_file() and ".git" not in path.relative_to(self.root).parts}
 
     def test_workspace_file_layouts(self):
-        from anchor_parallel import stage_launch
         self.rules()
         result = self.write()
         workspace = Path(result["workspace"])
@@ -5873,7 +5622,6 @@ class WindowFileTests(BatchFixture):
                     self.assertEqual(self.saved_rule(rule), [moved, moved])
 
     def test_rules_that_miss_the_worker(self):
-        from anchor_parallel import _worker_rule
         for root, copy in self.pairs():
             rules = [f"Edit(/{self.root.parent}/**/{self.root.name}/{root.name}/tests/**)",
                      f"Edit(/{self.root.parent}/*/{root.name}/tests/**)"]
@@ -5916,7 +5664,6 @@ class WindowFileTests(BatchFixture):
                     self.assertEqual(self.saved_rule(rule), [rule, rule])
 
     def test_unclear_path_rules_stop_the_start(self):
-        from anchor_parallel import unclear_rules
         for root, copy in self.pairs():
             self.spellings(root)
             first, rest = root.name[0], root.name[1:]
@@ -5939,7 +5686,6 @@ class WindowFileTests(BatchFixture):
                     self.assertEqual(unclear_rules(self.repo, self.team), [])
 
     def test_unclear_rules_are_listed(self):
-        from anchor_parallel import unclear_rules
         for root, _ in self.pairs():
             name, parent = root.name, self.root
             commands = (f'git -C "$HOME"/{name} push *', f"git -C '{parent}'/{name} push *",
@@ -5985,8 +5731,6 @@ class WindowFileTests(BatchFixture):
 
     def test_rules_behind_an_outside_link_stay(self):
         """Claude Code also protects the real folder behind a link. A worker's copy can lack that link."""
-        import os
-        from anchor_parallel import unclear_rules
         outside = self.root / "vault"
         (outside / "deep").mkdir(parents=True)
         (outside / "keys.txt").write_text("")
@@ -6074,7 +5818,6 @@ class WindowFileTests(BatchFixture):
         self.write()
 
     def test_failed_write_leaves_no_window_file(self):
-        from unittest.mock import patch
         self.rules()
         before = self.files()
         original = Path.write_text
@@ -6169,7 +5912,6 @@ class PathRuleTests(unittest.TestCase):
     FILES = ("tests/a.py", "tests/deep/b.py", ".env", "docs/x.md")
 
     def setUp(self):
-        from unittest.mock import patch
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
@@ -6179,8 +5921,6 @@ class PathRuleTests(unittest.TestCase):
 
     def place(self, project, team):
         """Create the project, the code repository and the folders of one worker."""
-        from types import SimpleNamespace
-        from pr_candidate import snapshot_roots
         project, team = self.root / project, self.root / team
         for root in (project, team):
             (root / ".claude").mkdir(parents=True, exist_ok=True)
@@ -6194,7 +5934,6 @@ class PathRuleTests(unittest.TestCase):
 
     def saved(self, place, rule):
         """Return the rules that the worker gets for one rule, or None if the start stops."""
-        from anchor_parallel import write_window_files
         (place.project / self.LOCAL).write_text(json.dumps(dict(permissions=dict(ask=[rule]))))
         try:
             write_window_files(place, dict(project=str(place.worker), code=str(place.code)), place.folder,
@@ -6209,7 +5948,6 @@ class PathRuleTests(unittest.TestCase):
                 path.unlink(missing_ok=True)
 
     def test_path_rules_of_unusual_folders(self):
-        import unicodedata
         names = "my app", "app [2]", unicodedata.normalize("NFD", "\u00c9quipe")
         for i, name in enumerate(names):
             for kind, project, team in (("standalone", f"work/{name}", f"work/{name}"),
@@ -6268,7 +6006,6 @@ class PathRuleTests(unittest.TestCase):
         return [{file for file in self.FILES if f"{i}{folder}/{file}" in found} for i, (_, folder) in enumerate(cases)]
 
     def test_original_folder_with_unusual_name(self):
-        from anchor_parallel import write_window_files
         for name in ("my app", "app [2]"):
             place = self.place(f"{name}/work/{name}", f"{name}/work/{name}")
             (place.project / self.LOCAL).write_text(json.dumps(dict(permissions=dict(deny=["Read(.env)"]))))
@@ -6280,7 +6017,6 @@ class PathRuleTests(unittest.TestCase):
                 self.assertEqual(saved, ["Read(.env)", f"Read(/{folder}/**/.env)"])
 
     def test_random_path_rules_against_git(self):
-        import random
         number = random.Random(21).random
         def pick(options):
             return options[int(number() * len(options))]
@@ -6322,16 +6058,13 @@ class WindowStartTests(unittest.TestCase):
         self.save("own", sessionId="11111111-1111-4111-8111-111111111111")
 
     def save(self, name, **fields):
-        import os
         entry = dict(dict(sessionId=self.SESSION, pid=os.getpid(), cwd=str(self.folder), status="idle"), **fields)
         (self.sessions / (name + ".json")).write_text(json.dumps(entry))
 
     def state(self):
-        from anchor_parallel import window_session
         return window_session(self.sessions, self.SESSION)
 
     def test_kind_of_worker(self):
-        from anchor_parallel import uses_windows
         def record(request):
             return dict(state=dict(intent=dict(request=request)))
         window, background = record("window:7f31"), record("batch-7f31")
@@ -6352,7 +6085,6 @@ class WindowStartTests(unittest.TestCase):
                     self.assertIs(uses_windows(operation, None, **host), False)
 
     def test_window_start_refusals(self):
-        from anchor_parallel import confirmed_mode
         for mode in ("default", "acceptEdits"):
             for text in ("ok", "OK", " Ok. ", "ok\n"):
                 with self.subTest(mode=mode, text=text):
@@ -6369,7 +6101,6 @@ class WindowStartTests(unittest.TestCase):
                 self.assertIn(part, str(error.exception))
 
     def test_worker_mode_matches(self):
-        from anchor_parallel import check_worker_mode
         modes = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions", "unknown")
         for expected, found in itertools.product(modes, modes):
             with self.subTest(expected=expected, found=found):
@@ -6419,7 +6150,6 @@ class WindowStartTests(unittest.TestCase):
 
     def open(self, live_after=None, fields=None, fail=None):
         """Run open_window on a host whose session starts with one command of the list."""
-        from anchor_parallel import open_window
         commands, waited = [], []
         def run(command, **options):
             commands.append([str(part) for part in command])
@@ -6441,7 +6171,6 @@ class WindowStartTests(unittest.TestCase):
 
     def test_open_window_while_the_session_file_is_incomplete(self):
         """A new session file has no status at first. Give it time, but send no link meanwhile."""
-        from anchor_parallel import open_window
         new, link, front = ["code", "-n", str(self.workspace)], ["open", self.LINK], ["code", str(self.workspace)]
         steps, path = [new, link, front, link], self.sessions / "worker.json"
         def incomplete(form):
@@ -6485,7 +6214,6 @@ class WindowStartTests(unittest.TestCase):
         for fail in (1, 2, 3, 4):
             with self.subTest(fail=fail), self.assertRaisesRegex(ValueError, "code|open"):
                 self.open(fail=fail)
-        from anchor_parallel import open_window
         def missing(command, **options):
             raise FileNotFoundError(command[0])
         with self.assertRaisesRegex(ValueError, "code"):
@@ -6496,7 +6224,6 @@ class WindowWorkerTests(WorkflowFixture):
     """Let a worker window save its own results while other windows use the same record."""
 
     def batch(self, companion=False):
-        from anchor_parallel import confirm_launch
         self.layout(companion)
         self.binding["live_roots"] = [str(self.repo), str(self.team)]
         record = self.reserve(("T3", "T8"))
@@ -6506,7 +6233,6 @@ class WindowWorkerTests(WorkflowFixture):
 
     def other_window(self, scope, task="T8"):
         """Save a question of another task from a second process."""
-        import sys
         code = """if True:
             import sys
             from anchor_parallel import Recovery, ask
@@ -6518,7 +6244,6 @@ class WindowWorkerTests(WorkflowFixture):
                        cwd=Path(__file__).parent, check=True)
 
     def test_repeat_a_save_after_a_conflict(self):
-        from anchor_parallel import answer, ask, save_again
         self.batch()
         calls = []
 
@@ -6550,7 +6275,6 @@ class WindowWorkerTests(WorkflowFixture):
                          {"T3": {"mark": "approve"}, "T8": {"other": "approve"}})
 
     def test_repeat_stops(self):
-        from anchor_parallel import answer, save_again
         record = self.batch()
         calls = []
 
@@ -6583,7 +6307,6 @@ class WindowWorkerTests(WorkflowFixture):
         self.assertEqual(calls, [])
 
     def check_original_folders(self, companion):
-        from anchor_parallel import worker_batch
         record = self.batch(companion)
         workers = record["state"]["workers"]
         for task in ("T3", "T8"):
@@ -6641,7 +6364,6 @@ class WindowIntegrationTests(IntegrationFixture):
             self.open(session)
 
     def open(self, session):
-        import os
         (self.sessions / (session + ".json")).write_text(
             json.dumps(dict(sessionId=session, pid=os.getpid(), cwd=str(self.root), status="idle")))
 
@@ -6664,7 +6386,6 @@ class WindowIntegrationTests(IntegrationFixture):
         return "approve-" + task + "-1a2b"
 
     def batch(self, companion=False, ready=("T3", "T8")):
-        from anchor_parallel import answer, ask, collect, confirm_launch
         self.layout(companion)
         self.binding["live_roots"] = [str(self.repo), str(self.team)]
         record = self.reserve(("T3", "T8"), request="window:first")
@@ -6680,16 +6401,13 @@ class WindowIntegrationTests(IntegrationFixture):
         return record
 
     def claim(self, window, store=None):
-        from anchor_parallel import claim_integration
         session = self.WINDOWS.get(window, self.MAIN)
         return claim_integration(store or self.store, self.sessions, session, window)
 
     def release(self, window):
-        from anchor_parallel import release_integration
         return release_integration(self.store, self.WINDOWS.get(window, self.MAIN))
 
     def test_claim_the_integration(self):
-        from anchor_parallel import claim_integration
         self.batch(ready=())
         first = self.claim("T3")
         self.assertEqual(first, self.store.read())
@@ -6723,9 +6441,6 @@ class WindowIntegrationTests(IntegrationFixture):
         self.assertEqual(self.store.read(), free)
 
     def test_two_claims_at_the_same_time(self):
-        from anchor_parallel import Recovery
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Barrier
         self.batch(ready=())
         barrier = Barrier(2)
 
@@ -6749,14 +6464,12 @@ class WindowIntegrationTests(IntegrationFixture):
                     self.release(winners[0])
 
     def approvals(self, session=None):
-        from anchor_parallel import typed_approvals
         before = self.store.read()
         result = typed_approvals(before, self.projects, session or self.MAIN)
         self.assertEqual(self.store.read(), before)
         return result
 
     def test_missing_typed_approvals(self):
-        from anchor_parallel import answer, ask
         record = self.batch()
         reply = ("Yes, commit it", "acceptEdits")
         self.assertEqual(self.approvals(), dict(missing=[], replies={
@@ -6810,7 +6523,6 @@ class WindowIntegrationTests(IntegrationFixture):
                 self.assertEqual(found("approve it", mode), [])
 
     def test_missing_approval_of_a_task_with_no_question(self):
-        from anchor_parallel import collect
         record = self.batch(ready=("T3",))
         proof = self.proof(record, "T8", "T8.txt")
         collect(self.store, record, "T8", record["state"]["owners"]["T8"], proof, approved=True)
@@ -6820,7 +6532,6 @@ class WindowIntegrationTests(IntegrationFixture):
         return git(self.repo, "log", "--format=%s").splitlines().count("Record integrated task progress")
 
     def check_integration(self, companion):
-        from anchor_parallel import advance, worker_batch
         record = self.batch(companion)
         checkout = record["state"]["workers"]["T8"]["checkout"]
         start = git(self.team, "rev-parse", "HEAD")
@@ -6853,7 +6564,6 @@ class WindowIntegrationTests(IntegrationFixture):
         self.check_integration(True)
 
     def check_interruption(self, companion):
-        from anchor_parallel import advance, worker_batch
         record = self.batch(companion)
         checkout = record["state"]["workers"]["T3"]["checkout"]
         record = self.claim("T8")
@@ -6881,7 +6591,6 @@ class WindowIntegrationTests(IntegrationFixture):
         self.check_interruption(True)
 
     def test_refused_integration_keeps_the_target(self):
-        from anchor_parallel import collect, combine
         record = self.batch(ready=("T3",))
         before = git(self.team, "rev-parse", "HEAD")
         record = self.claim("T3")
@@ -6935,7 +6644,6 @@ class WindowStatusTests(IntegrationFixture):
         self.said(self.MAIN, ("human", "ok"))
 
     def open(self, session, status="idle", waiting=None):
-        import os
         entry = dict(sessionId=session, pid=os.getpid(), cwd=str(self.root), status=status)
         if waiting:
             entry["waitingFor"] = waiting
@@ -6957,7 +6665,6 @@ class WindowStatusTests(IntegrationFixture):
 
     def reserved(self, companion=False):
         """T3 runs. The window of T8 has a pending launch."""
-        from anchor_parallel import confirm_launch
         self.layout(companion)
         self.binding["live_roots"] = [str(self.repo), str(self.team)]
         record = self.reserve(("T3", "T8"), request="window:first")
@@ -6969,7 +6676,6 @@ class WindowStatusTests(IntegrationFixture):
 
     def running_from(self, record):
         """Both windows are open and answered the status question. They have no work yet."""
-        from anchor_parallel import confirm_launch
         for session in self.WINDOWS.values():
             self.said(session, ("peer", "Status question"), ("claude", "READY"))
         return confirm_launch(self.store, record, "T8", self.owner("T8"))
@@ -6978,7 +6684,6 @@ class WindowStatusTests(IntegrationFixture):
         self.said(self.WINDOWS[task], ("peer", f"Build {task}. Approval mark: {self.mark(task)}."), ("claude", "I start."))
 
     def finish(self, *tasks):
-        from anchor_parallel import collect
         for task in tasks:
             record = self.store.read()
             proof = self.proof(record, task, task + ".txt")
@@ -6986,14 +6691,12 @@ class WindowStatusTests(IntegrationFixture):
         return record
 
     def integrate(self):
-        from anchor_parallel import advance
         record = self.store.read()
         candidate = self.candidate(record, ["T3", "T8"], "combined")
         advance(self.store, record, self.team, candidate, default="main", approved=True)
         return self.save_landed(candidate)
 
     def status(self, task="T8", session=None):
-        from anchor_parallel import window_status
         return window_status(self.store, self.sessions, self.projects, session or self.MAIN)["tasks"][task]
 
     def word(self, task="T8"):
@@ -7005,7 +6708,6 @@ class WindowStatusTests(IntegrationFixture):
         self.assertEqual(self.store.read(), record)
 
     def test_status_words(self):
-        from anchor_parallel import answer, ask, stop, transfer
         window = self.WINDOWS["T8"]
         record = self.reserved()
         self.assertEqual(self.word(), "On hold")
@@ -7068,7 +6770,6 @@ class WindowStatusTests(IntegrationFixture):
         self.assertIn("edits", self.status()["reason"])
 
     def test_status_word_order(self):
-        from anchor_parallel import ask, stop, transfer
         window = self.WINDOWS["T8"]
         record = self.running()
 
@@ -7116,7 +6817,6 @@ class WindowStatusTests(IntegrationFixture):
         self.assertEqual(self.word(), "On hold")
         self.restore(record)
 
-        from anchor_parallel import answer
         answer(self.store, record, {"T8": (self.mark("T8"), "approve")})
         record = self.finish("T3", "T8")
         windows("Ready")
@@ -7129,7 +6829,6 @@ class WindowStatusTests(IntegrationFixture):
         closed("Integrated")
 
     def check_nothing_changes(self, companion):
-        from anchor_parallel import window_status, worker_batch
         record = self.running(companion)
         self.send()
         checkout = record["state"]["workers"]["T8"]["checkout"]
@@ -7156,8 +6855,6 @@ class WindowStatusTests(IntegrationFixture):
         self.check_nothing_changes(True)
 
     def test_window_commands_in_each_state(self):
-        from anchor_parallel import (advance, answer, ask, choose, confirm_launch, next_window_owner,
-                                     recover_launch, resume, stop, transfer, window_step)
         window, tested = self.WINDOWS["T8"], []
 
         def cells(state):
@@ -7294,7 +6991,6 @@ class WindowStatusTests(IntegrationFixture):
                 window_step(state, command)
 
     def test_window_owner_after_stop(self):
-        from anchor_parallel import next_window_owner, resume, stop, transfer
         record, numbers = self.running(), [1]
         for attempt in range(2):
             held = stop(self.store, record, "T8", inactive={"T8"})
@@ -7312,7 +7008,6 @@ class WindowStatusTests(IntegrationFixture):
 
     def test_owner_of_a_record_without_a_session(self):
         """A batch from before this change has the session in the owner only."""
-        from anchor_parallel import next_window_owner
         record = self.running()
         workers = record["state"]["workers"]
         old = dict(workers["T8"])
@@ -7326,7 +7021,6 @@ class WindowStatusTests(IntegrationFixture):
             next_window_owner(record, "T8")
 
     def test_window_worker_inactive(self):
-        from anchor_parallel import worker_inactive
         window = self.WINDOWS["T8"]
 
         def inactive(mark="stop-1a2b"):
@@ -7349,7 +7043,6 @@ class WindowStatusTests(IntegrationFixture):
         self.assertIs(inactive("stop-9f9f"), True)
 
     def test_lost_task_message(self):
-        from anchor_parallel import task_mark
         window = self.WINDOWS["T8"]
         self.assertIsNone(task_mark(self.projects, window, "T8"))
         self.said(window, ("peer", "Status question. mode-1a2b"), ("claude", "READY"),
@@ -7364,7 +7057,6 @@ class WindowStatusTests(IntegrationFixture):
 
     def test_task_mark_in_another_letter_case(self):
         """A coordinator wrote approve-t2-3624 in a live run. The task must not be sent again."""
-        from anchor_parallel import task_mark
         self.running()
         window = self.WINDOWS["T8"]
         for text in ("approve-t80-1a2b", "approve-t3-1a2b"):

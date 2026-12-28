@@ -170,73 +170,14 @@ stop and ask how to proceed. Preserve local work.
 - `REVIEW.md` says what matters in this project. `/code-review` doesn't load it by
   itself, so CLAUDE.md points to it. A review also compares saved diagrams with
   the spec and the code.
-- **Standard and Accelerated final scope.** The first final review on either
-  path covers the whole feature (`full review`): all criteria, main journeys,
-  recovery, regressions, security, data integrity, scope, diagrams and test
-  evidence. The standard path — any spec whose committed header above the first
-  `## ` heading lacks a single `Brief path: Accelerated` line, including older
-  specs with no marker — runs a `full review` in every final round.
-- On `Brief path: Accelerated`, a later final round can use a `focused review`
-  only when prior coverage holds across every applicable repo (both the
-  companion and team repos in a companion):
-  1. Every reviewed revision in the chain is an ancestor of the candidate commit
-     in its repo.
-  2. Each `focused review` has `Previous: entry K, round M, at <full code hash>`
-     (plus `, companion <full companion hash>` in a companion) matching the
-     preceding final entry's 1-based final position, round and hashes, with its
-     own round equal to `M + 1`, ending at a `full review` or older clean
-     `all tasks` base.
-  3. Saved review entries and their details did not change after each review.
-  4. Every earlier Important finding has a verified outcome at each link.
-     An exact carry needs no completed fix. An open optional finding
-     alone needs no linked task, fix proof or decision. Recheck it for
-     changed evidence or impact.
-  When prior coverage holds, classify `git log` and `git diff` since the last
-  reviewed revisions across all applicable repos: **evidence only** (unchanged
-  spec and code, with `plan.md` updated only for verification bookkeeping:
-  check the new proof against affected criteria and confirm prior conclusions
-  hold), **contained fix** (only code on the finding's path changed: check the
-  original finding, fix, callers, dependencies and relevant tests), or **shared
-  change** (shared callers or behavior, architecture or requirements changed:
-  reopen every affected area and dependent criterion). Fall back to the wider
-  scope on uncertainty, and run a `full review` (stating why on `Scope:`) when
-  prior coverage or proof is missing, stale or inconsistent.
-- **Saved report and locating proof.** Save each dated entry and its details
-  together at the end of `Reviews` in `tasks.md`, uncommitted, and confirm the
-  saved round and `<spec folder>/tasks.md` under `Reviews`. Final rounds start
-  at 1 and add 1 to the last clean `all tasks`, `full review` or
-  `focused review` entry, ignoring interim entries, evidence and decisions.
-  Leave repeated round numbers in older records alone. New clean final entries
-  include:
-  - `- YYYY-MM-DD, full review|focused review, round N, at <full code hash>[, companion <full companion hash>], clean: nothing to fix|<counts>`
-  - `  - Scope: <criteria> | Reason: <why this scope> | Proof: <verified evidence> | Blockers: none|<IDs>`
-  - `  - Previous: entry K, round M, at <full code hash>[, companion <full companion hash>]` (focused reviews only)
-  - `  - Resolved I1 [AC2]: T3 export test found the missing column` (one per resolution in a focused review)
-  - `  - <ID> [<criteria or none>]: <problem, location and evidence needed>` (`I`, `P`, `D`, `N` numbered from 1)
-  Before saving, reusing or asking to publish, trace each focused link.
-  For each Important finding in the entry identified by `Previous:`, require
-  exactly one outcome. Honor its own eligible decision, carry the finding
-  with unchanged criteria, description and blocker status, or verify a
-  separate `Resolved` line. On each resolution line, use the preceding ID
-  and original criteria. Include all those criteria in scope. Give the
-  proof source and observed result. Check it against the original problem.
-
-  Count and number current findings from 1 in report order. Renumber
-  carries too, keeping their criteria, descriptions and blocker status.
-  If I1 and I2 both affect AC2, resolving I1 leaves I2 open. If I2 is the
-  only remaining blocker and the only Important finding, carry it as I1
-  and write `Blockers: I1`. Give its prior round and ID in the report
-  outside the copied line. General scope proof cannot close either finding.
-  For missing, conflicting, duplicate or unknown links, identify the entry
-  and finding. Preserve history and request a fresh full review with
-  `/anchor review <spec folder>`. A later focused review cannot fill a gap.
-
-  Count older clean `all tasks` entries as full reviews. Use finding details
-  when present. For a summary alone, check each decision or a completed task
-  naming the round and ID at the next reviewed revision. If the round is
-  ambiguous or the older entry has unmet criteria, require a full review,
-  because that entry does not record its blockers.
-  Reuse coverage only when all revisions and resolutions are verifiable.
+- **Final review scope.** The first final review on either path covers the
+  whole feature (`full review`). [Final review scope](../.claude/skills/spec-review/SKILL.md#final-review-scope)
+  in the reviewer skill says when a later round can be a `focused review`.
+- **Saved report and locating proof.** The review action saves each dated
+  entry. The reviewer skill gives its form under
+  [Review entry](../.claude/skills/spec-review/SKILL.md#review-entry) and the
+  count of final rounds under [What to cover](../.claude/skills/spec-review/SKILL.md#what-to-cover).
+  Leave repeated round numbers in older records alone.
   Locate proof in task completion commits
   (`git log -p -- <feature>/tasks.md`, which record the linked round, revision,
   finding ID, resolution, tested hashes and observed results, including

@@ -91,7 +91,10 @@ Read `docs/interviews.md` and follow it. The parts are:
    use new paths to reclassify earlier code.
 5. Add the stack's dependency, build, cache and tool output folders to
    `.gitignore`, and make the linter skip them too: some linters read folders
-   Git ignores. Set up the test runner. If it fails when there are no tests,
+   Git ignores. Also make the linter and the type checker skip the starter's own
+   files, such as the Python files in `scripts/` and `.github/`: they stay as
+   the starter ships them.
+   Set up the test runner. If it fails when there are no tests,
    add one test that only proves it runs. This harness counts as a project
    check. Report that it verifies the test infrastructure only. Each feature
    still needs its own evidence. Fill in `scripts/run-checks.sh`, delete

@@ -251,12 +251,9 @@ stop and ask how to proceed. Preserve local work.
   Blockers block publication until resolved; acceptance cannot waive a blocker
   in `chart` or `pr`. Other open Important findings require an explicit
   individual `- Accepted ...` decision and user reason (or a fix); approval to
-  publish never counts as acceptance. From round 3, interim and final
-  reviewers compare current Important findings with earlier final
-  Important findings, including resolved ones. A repeated cause calls for
-  **Change of approach recommended**. From round 4, any remaining Important
-  finding requires reassessment, even for an unrelated cause. Follow
+  publish never counts as acceptance.
   [Reassessment](../.claude/skills/spec-review/SKILL.md#reassessment)
+  in the reviewer skill says when a reassessment is due. Follow it
   before recommending fixes. Keep every blocker.
   Interim reviews save the verified task-range entry directly.
   For a final review, keep agreed deferrals

@@ -471,8 +471,9 @@ For a missing test, name a wrong implementation that passes the current
 tests and the failure that the user would see.
 
 ### Reassessment
-From round 3 (interim or final), compare **each** current Important
-finding with every earlier final Important finding, fixed or open. Match
+From the second review of a feature, interim or final, compare **each**
+current Important finding with every earlier Important finding, interim or
+final, fixed or open. Match
 the specific rule violated and the mistaken assumption that let it fail.
 A different caller, input form or layout can expose the same cause after
 a verified fix. Sharing a file, a broad symptom or a test gap alone is
@@ -498,8 +499,8 @@ Trace each affected rule end to end, including paths the last fix skipped.
   retries to the first irreversible write. Check what can change after the
   last comparison and whether refusal still prevents every affected write.
 
-From round 3, a repeated cause requires reassessment and the outcome
-**Change of approach recommended**.
+From the second review, a repeated cause requires reassessment and the
+outcome **Change of approach recommended**.
 From round 4, reassess whenever any Important finding remains, even if
 all prior findings are resolved and the new cause is unrelated. In that
 case explain the new risk without claiming a repeat. Keep every blocker

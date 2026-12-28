@@ -5166,7 +5166,8 @@ class RedEvidenceTests(IntegrationFixture):
         tasks = json.loads(message.split("\n", 2)[2])["tasks"]
         self.assertEqual(tasks["T3"]["proof"]["evidence"], self.RED)
         self.assertEqual(tasks["T8"]["proof"]["evidence"], self.DOC)
-        team_log = git(self.team, "log", "--format=%B")
+        # A merge message holds a commit hash, and a hash can hold the digits 001.
+        team_log = re.sub(r"[0-9a-f]{40}", "", git(self.team, "log", "--format=%B"))
         for private in ("Red ", "Criterion", "evidence", "001", "Approval"):
             self.assertNotIn(private, team_log)
 

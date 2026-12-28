@@ -290,7 +290,7 @@ Examples:
 ## spec-review / review
 Request a review in a fresh context with no chat history. Interim reviews
 are optional. Codex starts a fresh Codex agent. Claude Code uses its
-forked skill. Antigravity uses Gemini 4 Carbon. If the selected reviewer
+forked skill. Antigravity starts a fresh session with its default model. If the selected reviewer
 is unavailable, restore it and retry in the same application.
 Looks for unmet criteria, bugs, regressions, security and data-loss risks,
 missing tests, code written only for tests, and stale diagrams. Saves the

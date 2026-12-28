@@ -216,11 +216,10 @@ CLI or the model name in the conversation does not identify the host.
 
 - Claude Code: invoke the forked spec-review skill with the Skill tool.
 - Codex: use spawn_agent with fork_turns=none and omit the model override so the reviewer inherits the caller's model.
-- Antigravity: start a fresh reviewer with Google Gemini 4 Carbon, even when the caller uses another model.
-  From the review project root, use `agy models` to find the exact Carbon model ID.
-  Start `agy --model "$carbon_id" -p "$review_request"`. For a separate code
+- Antigravity: start a fresh reviewer with the Antigravity command line and give no model option.
+  From the review project root, start `agy -p "$review_request"`. For a separate code
   root include `--add-dir "$code_root"`. Use a new conversation with the
-  existing permissions. If Carbon is unavailable, report that failure.
+  existing permissions.
 
 For final reviews give the reviewer the prepared private
 `.claude/skills/spec-review/SKILL.md`, trusted workflow and diagram rules.

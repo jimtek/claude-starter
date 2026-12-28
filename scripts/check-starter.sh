@@ -487,8 +487,8 @@ grep -q '^- Claude Code:.*forked spec-review skill.*Skill tool' "$review_action"
   fail "review host: Claude Code must start the forked skill"
 grep -q '^- Codex:.*spawn_agent.*fork_turns=none.*inherits the caller' "$review_action" ||
   fail "review host: Codex must start a fresh reviewer with the current model"
-grep -q '^- Antigravity:.*fresh reviewer.*Gemini 4 Carbon' "$review_action" ||
-  fail "review host: Antigravity must select Gemini 4 Carbon"
+grep -q '^- Antigravity:.*fresh reviewer' "$review_action" ||
+  fail "review host: Antigravity must start a fresh reviewer"
 grep -q 'stop without trying another host or model' "$review_action" ||
   fail "review host: failure must stop the review"
 

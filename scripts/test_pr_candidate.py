@@ -1937,7 +1937,7 @@ class CandidateTests(unittest.TestCase):
             self.assertIn("incomplete walkthrough" if expected else "Workflow evidence verified", result.stdout)
 
     def test_structural_result_cannot_authorize_delivery(self):
-        session = self.root / "session"
+        session = self.root.resolve() / "session"  # macOS names the temp folder through a link
         project = session / "copies/run/candidate/tree"
         project.parent.mkdir(parents=True)
         init(project)

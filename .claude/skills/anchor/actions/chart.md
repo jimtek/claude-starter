@@ -66,6 +66,17 @@ in approved tasks and every build resume.
   the named check (recommended) or acceptance with a reason and wait for
   my choice. Running only that check needs no change of approach. Missing
   required proof still blocks.
+- To fix a **blocker of final round 2 or of a later final round**, draft
+  no task on a request to fix it. Answer with these three choices and stop:
+  - Make the promise smaller: `/anchor brief <folder>`.
+  - Remove the part: `/anchor brief <folder>`.
+  - Park the feature. The work stops, and you change no file.
+
+  A smaller promise cannot defer a case that the reviewer skill forbids
+  to defer. The next final review checks the change. If it lists a
+  blocker, this rule applies again. If I say in plain words that I want
+  one more fix round, draft the task and record my order in it. The rule
+  for round 3 below stays.
 - To fix an **Important finding from round 3 onward**, check for my
   explicit agreement to the approach for this finding. An existing task
   or test commit alone is insufficient. Without agreement, read

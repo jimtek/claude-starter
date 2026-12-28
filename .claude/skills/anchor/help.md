@@ -119,6 +119,10 @@ For an interim target, include the task range and revisions if the
 ID repeats. For example, `/anchor chart T4-T4 round 1 D1` links the
 saved diagram to a correction even before the first final review.
 
+From final round 2, Anchor drafts no fix task for a blocker on a plain
+request. It names three choices: a smaller promise, a removed part or
+to park the feature. Your order for one more fix round still works.
+
 From round 3, fixing an Important finding requires agreement on one
 change of approach before edits or a build referral. Anchor reuses that
 agreement on resume. Targeting an optional finding such as D1 or running

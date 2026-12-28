@@ -49,6 +49,8 @@ to the current open occurrence. A targeted diagram needs a linked task
 even if its original task is done. Check that link on follow-up.
 Interim entries never supply final coverage or advance final rounds. Preserve both references. Stop on verified closure or
 ambiguous continuity before editing or referring a task.
+From final round 2, a blocker gets no fix task on a plain request. The
+developer chooses a smaller promise, a removed part or to park the feature.
 From round 3, a fix for an Important finding needs a reassessment and
 agreement on one change of approach before edits or a build referral.
 Reuse that agreement on resume. Test the whole class in one linked task.

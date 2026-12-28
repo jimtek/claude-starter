@@ -850,7 +850,7 @@ run_case "Antigravity lost its fresh reviewer" "review host: Antigravity" \
 run_case "a project names a model for Antigravity" pass \
   'edit .claude/skills/anchor/actions/review.md "s/agy -p/agy --model chosen -p/"'
 run_case "the starter names no model for Antigravity" pass \
-  '! sed -n "/^- Antigravity:/,/^\$/p" .claude/skills/anchor/actions/review.md | grep -q -e "--model"'
+  '! sed -n "/^- Antigravity:/,/^\$/p" .claude/skills/anchor/actions/review.md | grep -e "--model"'
 run_case "review lacks the stop on host failure" "review host: failure" \
   'edit .claude/skills/anchor/actions/review.md "/without trying another host or model/d"'
 

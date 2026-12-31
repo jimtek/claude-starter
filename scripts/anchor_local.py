@@ -577,13 +577,12 @@ class LocalEvidence:
 
     def decide(self, key, finding, reason, *, confirm=None):
         """Only the trusted interaction may call this after an explicit decision."""
-        from pr_candidate import FINDING, SCOPE
+        from pr_candidate import FINDING
         prior = self.path(key).read_bytes()
         record = self.original(key)
         lines = record["entry"].splitlines()
-        blockers = SCOPE.fullmatch(lines[1])["blockers"].split(", ")
         eligible = {m[1] + m[2] for line in lines if (m := FINDING.fullmatch(line)) and m[1] == "I"}
-        if (finding not in eligible or finding in blockers or not reason.strip()
+        if (finding not in eligible or not reason.strip()
                 or reason.splitlines() != [reason] or reason != reason.strip()):
             raise ValueError("require an eligible finding and explicit one-line reason")
         decisions = record["decisions"]
@@ -1387,6 +1386,12 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         else:
             local_coverage(pair, feature, evidence)
         check_draft(home, project, team, feature, heads, contents, added, title, body)
+        count, blockers = verifier.open_findings(data.decode())
+        if blockers:
+            sentence = f"The review is not clean: {count} finding{' is' if count == 1 else 's are'} open."
+            if sentence not in body:
+                raise ValueError(f'write "{sentence}" in the pull request and list each open finding below it')
+        kept = None
         diff = "".join(difflib.unified_diff(original.splitlines(True), data.decode().splitlines(True),
                                             relative, relative))
         def remote():
@@ -1476,6 +1481,7 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
                              path=relative, content=hashlib.sha256(data).hexdigest())
             heads = [revision, revision if project == team else heads[1]]
             pending = False
+            kept = f", the review record is kept in commit {revision} on {names[0]}"
         if context is None:
             verified = verify_local(*args, feature, default_branch=default_branch, base=base)
             checked = [verified["project_commit"], verified["code_commit"]]
@@ -1492,7 +1498,8 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
                 write(team, names[1], ["push", "origin", revision + ":" + remote_ref],
                       destination=url, remote_head=baseline)
             except subprocess.CalledProcessError as error:
-                raise ValueError("push refused or unconfirmed, inspect the branch and request fresh approval") from error
+                raise ValueError(f"push refused or unconfirmed{kept or ''}, "
+                                 "inspect the branch and request fresh approval") from error
             except (TimeoutError, subprocess.TimeoutExpired):
                 if remote() != revision:
                     raise ValueError("push unconfirmed, inspect the destination before retrying")

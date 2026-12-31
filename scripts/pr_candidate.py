@@ -214,7 +214,7 @@ def check_entry(record, lines, latest, defined, successor_tasks, position):
     if summary != "nothing to fix":
         counts = COUNTS.fullmatch(summary)
         # One Important finding can account for several unmet criteria.
-        if not counts or (int(counts[1]) and (latest or not int(counts[2]))):
+        if not counts or (int(counts[1]) and not int(counts[2])):
             raise ValueError("unmet criterion or invalid review summary")
         unmet = int(counts[1])
         expected = dict(zip("IPDN", map(int, counts.groups()[1:])))
@@ -278,8 +278,6 @@ def check_entry(record, lines, latest, defined, successor_tasks, position):
     if blockers:
         if len(set(blockers)) != len(blockers) or any(int(b[1:]) > seen["I"] for b in blockers):
             raise ValueError("invalid blocker IDs")
-        if latest:
-            raise ValueError("resolve every blocker before publication")
     blocked = {cid for f in findings.values() if f.blocker for cid in f.criteria}
     if blocked - defined or unmet > len(blocked):
         raise ValueError("unresolved blocker without verifiable criteria: require a full review")
@@ -298,9 +296,10 @@ def check_entry(record, lines, latest, defined, successor_tasks, position):
         accepted.add(key)
         finding = findings.get(key)
         if finding:
-            if finding.blocker:
-                raise ValueError(f"entry {position} {key}: cannot accept a blocker")
             finding.accepted = True
+    # The owner decides on each finding. A blocker without a decision still stops publication.
+    if latest and not accepted.issuperset(blockers):
+        raise ValueError("resolve every blocker before publication")
     if latest and len(accepted) != expected["I"]:
         raise ValueError("each important finding needs its recorded user decision")
     if not findings and len(accepted) != expected["I"]:
@@ -323,10 +322,11 @@ def check_successor(position, findings, scope, successor, resolutions):
                    if item.criteria == finding.criteria and item.description == finding.description]
         label = "unresolved blocker" if finding.blocker else "unresolved important finding"
         context = f"entry {position}: {label} {key}"
+        # A decision never closes a finding, so a later review can still resolve it.
+        if finding.accepted and not matches:
+            continue
         if sum((finding.accepted, bool(matches), key in resolutions)) > 1:
             raise ValueError(f"{context}: conflicting outcomes")
-        if finding.accepted:
-            continue
         if matches:
             if (len(matches) != 1 or matches[0] in carried
                     or finding.blocker != successor[matches[0]].blocker):
@@ -340,6 +340,28 @@ def check_successor(position, findings, scope, successor, resolutions):
         missing = finding.criteria - scope
         if missing:
             raise ValueError(f"{context}: missing " + ", ".join(sorted(missing)))
+
+
+def open_findings(tasks):
+    """Count the decided findings that no later review resolved, and the blockers among them."""
+    _, lines, _ = split_reviews(tasks)
+    decided, resolved = {}, set()
+    for start, stop, record in review_entries(lines):
+        if not record:
+            continue
+        block = lines[start:stop]
+        scope = SCOPE.fullmatch(block[1]) if len(block) > 1 else None
+        blockers = scope["blockers"].split(", ") if scope else []
+        for line in block:
+            match = re.fullmatch(rf"- Accepted {record[3]} round {record['round']} (I[1-9]\d*): \S.*", line)
+            if match:
+                decided[record[3], record["round"], match[1]] = match[1] in blockers
+        link = re.fullmatch(rf"  - Previous: entry [1-9]\d*, round ([1-9]\d*), at ({HASH})(?:, companion {HASH})?",
+                            block[2]) if len(block) > 2 else None
+        if link:
+            resolved.update((link[2], link[1], m[1]) for line in block if (m := RESOLUTION.fullmatch(line)))
+    still = [blocker for key, blocker in decided.items() if key not in resolved]
+    return len(still), sum(still)
 
 
 def check_history(repo, path, reviewed, target, prior, final_lines):

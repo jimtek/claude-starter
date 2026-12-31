@@ -2793,7 +2793,7 @@ if q.get("argv", [None])[0] == "push":
 
     def test_save_names_an_evidence_line_added_after_the_review(self):
         line = "- Evidence T1: Demo passed"
-        hint = "conflicting history in .* at byte [0-9]+, preserve it and inspect. .*Evidence.* before the review"
+        hint = "conflicting history in .* at byte [0-9]+, preserve it and inspect. .*Evidence.* Remove it, .* before the next review"
         for args, path in self.review_projects():
             base = path.read_text()
             store, key, heads, entry = self.capture_optional_review(args, path)
@@ -2814,6 +2814,10 @@ if q.get("argv", [None])[0] == "push":
                     path.write_text(text)
                     with self.assertRaisesRegex(ValueError, hint):
                         store.save(key, heads)
+            with self.subTest(layout=args[2].name, place="removed, as the message says"):
+                path.write_text(saved)
+                store.save(key, heads)
+                self.assertEqual(path.read_text(), saved)
             with self.subTest(layout=args[2].name, place="another change"):
                 path.write_text(saved.replace("## Later", "## Later\n- Idea"))
                 with self.assertRaises(ValueError) as refused:

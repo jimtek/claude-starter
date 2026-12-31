@@ -358,6 +358,84 @@ exec {real} "$@"
                 self.assertEqual(git(remote, "for-each-ref", "--format=%(objectname)", ref),
                                  "" if competing == zero else competing)
 
+    def blocker_review(self, args, path):
+        store = local.LocalEvidence(*args[:3])
+        heads = [git(repo, "rev-parse", "HEAD") for repo in args[1:3]]
+        req = dict(project=args[1], code=args[2], round=path.read_text().count("local full review") + 1,
+                   heads=heads, run_id="fixture")
+        entry = self.reply(req, True)["entry"].replace("Blockers: none", "Blockers: I1").replace("0 unmet", "1 unmet")
+        key = store.capture(args[3], heads, path.read_text(), "Independent response\n" + entry, entry)
+        store.save(key, heads)
+        return store, key, heads, entry
+
+    def test_owner_decision_on_a_blocker_reaches_the_pull_request(self):
+        sentence = "The review is not clean: 1 finding is open."
+        for args, path, remote in self.publications():
+            store, key, heads, entry = self.blocker_review(args, path)
+            records = []
+            def submit(route, previous, title, body, revision):
+                records.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+            def publish(body):
+                return local.publish_local(*args, default_branch="main", title="Checks", body=body,
+                                           approve=lambda scope: True, submit=submit,
+                                           lookup=lambda route: records[-1] if records else None)
+            with self.subTest(layout=args[2].name, step="no decision"):
+                with self.assertRaisesRegex(ValueError, "blocker"):
+                    publish("Tested. " + sentence)
+            store.decide(key, "I1", "parked 2026-12-31: the export is disabled")
+            store.save(key, heads)
+            saved = path.read_text()
+            self.assertIn(entry + "\n- Accepted " + heads[1] + " round 2 I1: parked 2026-12-31: the export is disabled\n",
+                          saved)
+            for body in ("Tested", "Tested. The review is not clean: 2 findings are open.",
+                         "Tested. The review is clean."):
+                with self.subTest(layout=args[2].name, body=body):
+                    with self.assertRaisesRegex(ValueError, "The review is not clean: 1 finding is open"):
+                        publish(body)
+                    self.assertFalse(git(remote, "branch", "--list"))
+                    self.assertEqual(path.read_text(), saved)
+            with self.subTest(layout=args[2].name, step="published"):
+                publish("Tested.\n\n" + sentence + "\n- A layout problem stays.")
+                self.assertEqual(git(remote, "rev-parse", "topic"), git(args[2], "rev-parse", "HEAD"))
+                self.assertIn(sentence, records[-1]["body"])
+                self.assertEqual(path.read_text(), saved)
+
+    def test_refused_push_names_the_kept_review_record(self):
+        for args, path, remote in self.publications():
+            project, repo = args[1], args[2]
+            self.save_fixture_review(args, path)
+            git(repo, "commit", "-q", "--allow-empty", "-m", "advance")
+            store = local.LocalEvidence(*args[:3])
+            heads = [git(root, "rev-parse", "HEAD") for root in args[1:3]]
+            reply = self.reply(dict(project=project, code=repo, round=3, heads=heads, run_id="demo"))
+            key = store.capture(args[3], heads, path.read_text(), reply["response"], reply["entry"])
+            store.save(key, heads)
+            ref = "refs/heads/topic"
+            other = git(repo, "commit-tree", "HEAD^{tree}", "-m", "other")
+            git(remote, "fetch", "-q", str(repo), other)
+            git(remote, "update-ref", ref, other)
+            records = []
+            def submit(route, previous, title, body, revision):
+                records.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+            def publish():
+                return local.publish_local(*args, default_branch="main", title="Checks", body="Tested",
+                                           approve=lambda scope: True, submit=submit,
+                                           lookup=lambda route: records[-1] if records else None)
+            with self.subTest(layout=repo.name, step="refused"):
+                with self.assertRaises(ValueError) as refused:
+                    publish()
+                kept = git(project, "rev-parse", "HEAD")
+                self.assertNotEqual(kept, heads[0])
+                self.assertEqual(git(project, "log", "-1", "--format=%s"), "Record local final review")
+                self.assertRegex(str(refused.exception), "push refused.* kept in commit " + kept)
+                self.assertEqual(git(remote, "rev-parse", ref), other)
+                self.assertFalse(records)
+            with self.subTest(layout=repo.name, step="retry"):
+                git(remote, "update-ref", "-d", ref)
+                publish()
+                self.assertEqual(git(project, "rev-parse", "HEAD"), kept)
+                self.assertEqual(len(records), 1)
+
     def test_push_preserves_fast_forward_only(self):
         # AC4, AC5. Even approval of a divergent head cannot authorize rewriting it.
         for args, path, remote in self.publications():

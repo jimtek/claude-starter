@@ -943,6 +943,65 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             with patch.object(anchor_worker, "select_runtime", return_value=runtime):
                 self.assertEqual(invoke("upgrade", {})["mode"], "local")
 
+    def test_upgrade_replaces_only_the_approved_worker_image(self):
+        source, pin = self.distribution()
+        old, new = "sha256:" + "a"*64, "sha256:" + "b"*64
+        for team in (self.project, self.team):
+            home = self.root / ("image-" + team.name)
+            args = home, self.project, team
+            runtime = dict(docker="/bin/echo", socket=str(self.root/"missing"), image=old,
+                           setup=[["true"]], readiness=[["true"]], cpus=8)
+            record, backup = home / "runtimes.json", home / "runtimes.previous.json"
+
+            def invoke(data, available=True, action="upgrade"):
+                argv = ["ctl", action, *map(str, args), "--source", str(source), "--pin", pin]
+                found = patch.object(anchor_worker, "select_runtime") if available else patch.object(local, "status")
+                with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(data))), \
+                        patch.object(local, "require_proof"), found:
+                    return local.command_line()
+
+            invoke(dict(runtimes=[runtime]), action="setup" if team == self.project else "adopt")
+            first = record.read_bytes()
+            active = (home / "current").read_bytes()
+            refused = (
+                ("no replacement request", lambda: local.configure(
+                    *args, source, pin, operation="upgrade", runtimes=[dict(runtime, image=new)])),
+                ("another changed field", lambda: local.configure(
+                    *args, source, pin, operation="upgrade", runtimes=[dict(runtime, image=new, cpus=4)],
+                    replace_image=True)),
+                ("a tag", lambda: invoke(dict(replace_image="worker:latest"))),
+                ("a short ID", lambda: invoke(dict(replace_image="sha256:" + "b"*12))),
+                ("more keys", lambda: invoke(dict(replace_image=new, image=new))),
+                ("an image that Docker lacks", lambda: invoke(dict(replace_image=new), available=False)),
+                ("a setup action", lambda: invoke(dict(replace_image=new), action="migrate")),
+            )
+            for name, attempt in refused:
+                with self.subTest(layout=team.name, refused=name):
+                    with self.assertRaises(ValueError):
+                        attempt()
+                    self.assertEqual(record.read_bytes(), first)
+                    self.assertFalse(backup.exists())
+                    self.assertEqual((home / "current").read_bytes(), active)
+            for _ in range(2):
+                with self.subTest(layout=team.name, replaced=_):
+                    self.assertEqual(invoke(dict(replace_image=new))["mode"], "local")
+                    self.assertEqual(json.loads(record.read_text()), [dict(runtime, image=new)])
+                    self.assertEqual(backup.read_bytes(), first)
+            self.assertEqual(invoke({})["mode"], "local")
+            self.assertEqual(json.loads(record.read_text()), [dict(runtime, image=new)])
+
+    def test_upgrade_replaces_no_image_in_authenticated_mode(self):
+        source, pin = self.distribution()
+        for team in (self.project, self.team):
+            args = self.root / ("auth-image-" + team.name), self.project, team
+            local.register(*args, mode="authenticated")
+            argv = ["ctl", "upgrade", *map(str, args), "--source", str(source), "--pin", pin]
+            data = json.dumps(dict(replace_image="sha256:" + "b"*64))
+            with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(data)), \
+                    patch.object(local, "require_proof"), self.assertRaises(ValueError):
+                local.command_line()
+            self.assertFalse((args[0] / "runtimes.json").exists())
+
     def test_setup_registers_local_final_review(self):
         # AC1, AC5: installation and subsequent discovery are normal commands.
         source, _ = self.distribution()

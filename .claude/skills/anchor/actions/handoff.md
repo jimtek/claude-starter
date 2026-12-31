@@ -14,9 +14,14 @@ From me: the arguments.
      stale claims. Link to the task for details instead of copying its log.
    - Decisions, failed attempts and open questions that no other file records.
      Move a lasting design decision to `docs/decisions/` only if I agree.
+   - If a failed attempt or a decision is a lesson about the workflow, and not
+     about this project only, also add it to `docs/lessons-learned.md`. Use the
+     format that the file gives and the `starter` tag. Skip a lesson that the
+     file already holds.
    - Next action: the first concrete thing to do.
 3. Correct "Next:" in CLAUDE.md if it's out of date.
-4. Commit the note alone: `git commit docs/handoff.md -m "Update handoff note"`.
+4. Commit the note and the lessons file, with nothing else:
+   `git commit docs/handoff.md docs/lessons-learned.md -m "Update handoff note"`.
    Leave all other changes uncommitted and don't push.
-5. Show me the note. List anything uncommitted or unpushed, since that won't be
+5. Show me the note and each lesson that you added. List anything uncommitted or unpushed, since that won't be
    on another machine.

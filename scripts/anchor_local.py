@@ -644,7 +644,8 @@ class LocalEvidence:
                           min(len(saved), len(expected)))
             hint = ""
             if saved.count(b"\n- Evidence T") > expected.count(b"\n- Evidence T"):
-                hint = ". An Evidence line was added after this review. Add it on one line before the review"
+                hint = (". An Evidence line was added after this review. Remove it, "
+                        "then add it on one line before the next review")
             raise ValueError(f"conflicting history in {path} at byte {offset}, preserve it and inspect{hint}")
         if self.original(key) != record:
             raise ValueError("private evidence changed during recovery")

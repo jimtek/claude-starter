@@ -9,13 +9,21 @@ in this file.
    changes. Fetch the default branch and the remote branch. Each commit that the
    fetched `origin/<default branch>` does not have needs a `Hotfix: <reason>` line, except a merge of
    the default branch. Otherwise name the commit and stop.
-2. Find the report of `/anchor review --hotfix` in this session. Its outcome must
-   be **Review passed**, and its head must be the present head. If not, name
+2. Find the report of `/anchor review --hotfix` in this session. Its head must be
+   the present head. If not, or after **Verification incomplete**, name
    `/anchor review --hotfix` and stop. A user's word does not replace the report.
+   After **Review passed** go on. After **Changes required** or **Decision
+   required** [the owner decides](../../../../docs/workflow.md#the-owner-decides).
+   For each open Important finding say what can happen, how likely it is, the worst
+   result, the cost of a fix and your recommendation. Ask me to fix it now, park it
+   or accept it. If I want a fix now, ask for a request with `--hotfix` and stop.
 3. Run `scripts/run-checks.sh`. Stop on a failure.
 4. Show the remote, base branch, source branch, head, commits, title and body. Say
    in the body that this is a hotfix, what was broken, which checks passed and what
-   no test covers. In a companion keep private paths and spec IDs out. Ask once for
+   no test covers. If I parked or accepted a finding, add the section “Known issues
+   and risks” from step 3 of “Feature publication” directly before Risk. Count the
+   findings yourself, because the controller does not run. No `tasks.md` holds
+   these decisions, so this section is their record. In a companion keep private paths and spec IDs out. Ask once for
    approval to push and to open or update this PR. Stop here for the answer. An
    earlier request is not this approval. If I say no, push nothing.
 5. After a yes, check that the head and the remote branch did not change. Push only

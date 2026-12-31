@@ -100,6 +100,8 @@ with hotfixes only, type `/anchor review --hotfix`. A fresh reviewer reports to
 you, and nothing is saved in a `tasks.md`. Then type `/anchor pr --hotfix` in the
 same session. It asks before it pushes the branch and opens a PR. A new commit or
 a new session needs a new review. The controller's isolated checks do not run.
+[The owner decides](#the-owner-decides) on each finding of this review too. The
+pull request lists each parked or accepted finding and is the record of the decision.
 
 ## Switching features for a fix
 

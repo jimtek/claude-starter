@@ -27,7 +27,8 @@ the controller's isolated checks do not run.
    **Verification incomplete** and stop.
 4. Check that the head did not change. Show the whole report unchanged. Then name
    the next step: `/anchor pr --hotfix` in this session after **Review passed**, or
-   a new request with `--hotfix` for each repair.
+   a new request with `--hotfix` for each repair. The owner can also park or accept
+   each open finding in `/anchor pr --hotfix`, but not after **Verification incomplete**.
 
 ## Feature review
 For every fresh reviewer, pass depth (standard by default, or `deep`) and

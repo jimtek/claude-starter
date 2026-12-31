@@ -75,7 +75,8 @@ new test, as a finding.
 - Report as “Report” says, with no review entry, round or task range. The outcome
   is **Verification incomplete**, **Changes required**, **Decision required** or
   **Review passed**. For **Changes required** the next command is a new request
-  with `--hotfix`. For **Review passed** it is `/anchor pr --hotfix`.
+  with `--hotfix`, or `/anchor pr --hotfix` if the owner parks or accepts each open
+  finding. For **Review passed** it is `/anchor pr --hotfix`.
 
 ## What to cover
 For a final review use the supplied final round. Check it against the last

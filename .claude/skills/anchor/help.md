@@ -518,7 +518,7 @@ reuse all verified groups, including mandatory checks, when only approved
 bookkeeping differs. Uncertain check proof requires a full isolated run.
 Missing review authority blocks publication.
 For Accelerated features, Risk describes how material deferrals affect
-users. Private findings and decision reasons stay out of the PR.
+users. The private text of findings and decisions stays out of the PR.
 Run the action again to update the same PR or check its current CI status.
 
     /anchor open-pr [spec folder]
@@ -526,6 +526,7 @@ Run the action again to update the same PR or check its current CI status.
 
 With `--hotfix`, first run `/anchor review --hotfix` in the same session. You
 approve the shown text before the push. The controller's isolated checks do not run.
+You can park or accept an open finding there. The PR then lists it.
 
 The host supplies the trusted source, full pin, isolated worker, Git
 policy and mode-specific evidence. Check every commit against every

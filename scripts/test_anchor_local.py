@@ -2791,6 +2791,45 @@ if q.get("argv", [None])[0] == "push":
                     with self.assertRaisesRegex(ValueError, "original unavailable"):
                         local.verify_local(*args, default_branch="main")
 
+    def test_save_names_an_evidence_line_added_after_the_review(self):
+        line = "- Evidence T1: Demo passed"
+        hint = "conflicting history in .* at byte [0-9]+, preserve it and inspect. .*Evidence.* before the review"
+        for args, path in self.review_projects():
+            base = path.read_text()
+            store, key, heads, entry = self.capture_optional_review(args, path)
+            above = base.replace("## Reviews\n", "## Reviews\n" + line + "\n")
+            with self.subTest(layout=args[2].name, place="above, before the save"):
+                path.write_text(above)
+                with self.assertRaisesRegex(ValueError, hint):
+                    store.save(key, heads)
+            path.write_text(base)
+            store.save(key, heads)
+            saved = path.read_text()
+            places = (("above", saved.replace("## Reviews\n", "## Reviews\n" + line + "\n")),
+                      ("below", saved.replace(entry + "\n", entry + "\n" + line + "\n")),
+                      ("below, on two lines", saved.replace(entry + "\n", entry + "\n" + line + "\n  at main\n")))
+            for place, text in places:
+                with self.subTest(layout=args[2].name, place=place):
+                    self.assertNotEqual(text, saved)
+                    path.write_text(text)
+                    with self.assertRaisesRegex(ValueError, hint):
+                        store.save(key, heads)
+            with self.subTest(layout=args[2].name, place="another change"):
+                path.write_text(saved.replace("## Later", "## Later\n- Idea"))
+                with self.assertRaises(ValueError) as refused:
+                    store.save(key, heads)
+                self.assertRegex(str(refused.exception), "conflicting history in .* at byte [0-9]+")
+                self.assertNotIn("Evidence", str(refused.exception))
+
+    def test_evidence_line_before_the_review_passes_local_verification(self):
+        for args, path in self.review_projects():
+            path.write_text(path.read_text().replace("## Reviews\n", "## Reviews\n- Evidence T1: Demo passed\n"))
+            commit(args[1])
+            store, key, heads, entry = self.capture_optional_review(args, path)
+            store.save(key, heads)
+            revision = commit(args[1])
+            self.assertEqual(local.verify_local(*args, default_branch="main")["project_commit"], revision)
+
     def test_save_with_optional_lines_reports_failures_and_retries_once(self):
         # AC22. Fail only the tasks file operation. Recovery must reuse the captured reply.
         read, replace = Path.read_bytes, local.os.replace

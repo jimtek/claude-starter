@@ -102,8 +102,9 @@ Examples:
 
 For an eligible final finding, check the registered mode. Local planning
 uses the installed `decide` command with the original key, finding ID and
-your reason. Restricted projects require authenticated decisions. Neither
-mode permits accepting a blocker.
+your reason. Restricted projects require authenticated decisions. The owner
+can decide to park or accept a blocker in the same way. See “The owner decides”
+in docs/workflow.md. It overrides the other limits on blockers.
 
 For a review finding, `chart` rereads `spec.md`, `plan.md` and `tasks.md`,
 matches the saved dated entry and ID (completing an unfinished trailing save
@@ -121,7 +122,8 @@ saved diagram to a correction even before the first final review.
 
 From final round 2, Anchor drafts no fix task for a blocker on a plain
 request. It names three choices: a smaller promise, a removed part or
-to park the feature. Your order for one more fix round still works.
+to park the feature. Your order for one more fix round still works. Your
+decision to fix, park or accept a finding overrides this limit.
 
 From round 3, fixing an Important finding requires agreement on one
 change of approach before edits or a build referral. Anchor reuses that

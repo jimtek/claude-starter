@@ -384,7 +384,8 @@ Use `git diff` to distinguish an existing defect from a regression.
 
 In a final review, mark every Important finding for an unmet criterion,
 regression, security issue, data-loss risk or missing required proof as
-**Blocker**. Even a P2 proof gap blocks publication. First investigate
+**Blocker**. Even a P2 proof gap blocks publication. This class is strong advice.
+[The owner decides](../../../docs/workflow.md#the-owner-decides). First investigate
 a suspected failure as described below. An unresolved suspicion alone
 does not establish a blocker.
 
@@ -581,7 +582,7 @@ choices in the applicable row and recommend one.
 
 | Important finding | Choices |
 |---|---|
-| Blocker | Fix it or change the approach. Acceptance cannot waive it. |
+| Blocker | Fix it, change the approach, park it or accept the risk. [The owner decides](../../../docs/workflow.md#the-owner-decides). |
 | Unconfirmed | Run the named check or accept with a reason. |
 | Other | Fix it, change the approach or accept as a known limit. |
 

@@ -169,9 +169,13 @@ update one PR. The user merges it.
    stop and request a fresh full review with `/anchor review <spec folder>`.
    Check `Blockers:` on the `Scope:` line and the blocker
    classes: unmet criteria, regressions, security issues, data-loss risks and
-   missing required proof. Acceptance cannot waive a blocker. Never offer or
-   record acceptance for a blocker. If any blocker remains in the latest
-   final entry, explain why it blocks publication, name
+   missing required proof. [The owner decides](../../../../docs/workflow.md#the-owner-decides)
+   on each blocker: fix now, park or accept. Record a decision to park or accept
+   a blocker in the same way as each other decision. Then the body of the pull
+   request must hold the sentence "The review is not clean: N findings are open."
+   with the count that the controller names, and below it a list of each open
+   finding in public words. If a blocker without a decision remains in the latest
+   final entry, give the risk and one recommendation, name
    `/anchor chart <finding>` and stop. For each non-blocking Important finding
    without a matching decision, use the saved details or verified report to
    offer `/anchor chart <finding>` or ask for the user's explicit decision and

@@ -55,7 +55,8 @@ From round 3, a fix for an Important finding needs a reassessment and
 agreement on one change of approach before edits or a build referral.
 Reuse that agreement on resume. Test the whole class in one linked task.
 An optional target or a task that only checks an Unconfirmed finding
-proceeds without this stop.
+proceeds without this stop. [The owner decides](#the-owner-decides) overrides
+these limits.
 
 Ideas for future features go in `ideas/`. It's in Git, but Claude can't read
 it, so it won't act on them early. When one is ready, describe it in `/anchor spec-feature`.
@@ -140,6 +141,18 @@ stop and ask how to proceed. Preserve local work.
   companion changes together. Verify the branch and task before reporting
   the next command. A retry after restoration has nothing to switch.
 
+## The owner decides
+This section overrides every other rule on blockers, acceptance and review rounds.
+
+1. The reviewer documents every finding in `tasks.md`. A decision never removes, rewords or closes a finding.
+2. For each open finding, Claude says what can happen, how likely it is, the worst result and the cost of a fix. Claude recommends one choice: fix now, park or accept.
+3. The owner makes that choice, for one finding or a group. No severity, class or round takes the choice away.
+4. Claude records the choice and the reason in `tasks.md`, below the entry of the finding. The reason starts with "parked" or "accepted" and the date.
+5. When no finding is marked "fix now", the work moves on. The pull request lists each parked and accepted finding and says if the review is not clean.
+6. Claude warns clearly about a security or data-loss risk, then follows the decision.
+7. No new review or fix round starts unless the owner asks.
+8. A failed check is never reported as a pass.
+
 ## Reviews
 - Builds run the required checks without starting a reviewer. Interim
   reviews are optional, regardless of task count or changes to trust
@@ -192,7 +205,8 @@ stop and ask how to proceed. Preserve local work.
   Blockers block publication until resolved; acceptance cannot waive a blocker
   in `chart` or `pr`. Other open Important findings require an explicit
   individual `- Accepted ...` decision and user reason (or a fix); approval to
-  publish never counts as acceptance.
+  publish never counts as acceptance. [The owner decides](#the-owner-decides)
+  overrides these limits.
   [Reassessment](../.claude/skills/spec-review/SKILL.md#reassessment)
   in the reviewer skill says when a reassessment is due. Follow it
   before recommending fixes. Keep every blocker.
@@ -887,6 +901,7 @@ chain linked back to a full base across every applicable repo — with zero
 open blockers, explicit individual decisions for any non-blocking Important
 findings, and complete check coverage for the candidate. Run the full suite
 unless [verified local reuse](#targeted-local-follow-up-checks) applies.
+[The owner decides](#the-owner-decides) overrides the limit on open blockers.
 Push and PR creation require approval. Publication consent never waives a finding. You
 merge. Run `/anchor retro` after the merge. The initial setup PR uses its own
 process.

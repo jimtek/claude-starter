@@ -525,6 +525,11 @@ image in `/opt/deps`:
       work=$(mktemp -d) && cp -R . "$work" && cd "$work" || exit 2
     fi
 
+In a companion the checks also read the team's repo beside it. There, copy the
+folder that holds both, and compare the lock file of the team's repo:
+
+    work=$(mktemp -d) && cp -R ../. "$work" && cd "$work/${PWD##*/}" || exit 2
+
 For another stack, start from its image and install `git` and `python3` in the
 same way. Show the user the file. After their approval, build it and read its ID,
 with `--context` after `docker` if they approved another context:

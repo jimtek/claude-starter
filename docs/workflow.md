@@ -1025,8 +1025,10 @@ Use `/anchor parallel status` to inspect an interruption.
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed
   attempts and open questions to it as you work.
-- Before stopping partway, type `/anchor handoff`. It rewrites the note and commits
-  it alone. Unfinished work stays uncommitted, and nothing is pushed.
+- Before stopping partway, type `/anchor handoff`. It rewrites the note, adds
+  each new lesson about the workflow to `docs/lessons-learned.md` and commits only
+  these two files. An uncommitted lesson that is already there goes into the same
+  commit. Unfinished work stays uncommitted, and nothing is pushed.
 - If a session ends without it, the note may be incomplete: check `git status`.
 - To continue a range after a session ends, type the same range in a new session, also
   in Codex or Antigravity. In Codex, start the command with `$anchor`. It confirms that
@@ -1367,7 +1369,7 @@ rules override the other files. What each command writes:
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |
 | `/anchor spec-review` | append the dated review entry and findings, including final `Scope:`, any `Previous:` link and resolution lines to `tasks.md`, uncommitted, and confirm the round and location | verify reports and decisions in the registered mode, use protected Git and isolated checks on committed snapshots for final review |
 | `/anchor open-pr` | commit the approved review entry, resolutions, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify each commit and mode-specific record with protected Git and isolated checks, recheck the pin, both heads and review evidence, then publish the verified feature branch; return to the paused branch after consent |
-| `/anchor handoff` | `docs/handoff.md` | nothing |
+| `/anchor handoff` | `docs/handoff.md`, and `docs/lessons-learned.md` for a lesson about the workflow | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |
 | `/anchor diagnose`, `/anchor feedback`, `/anchor explain`, `/anchor security-review` | nothing | nothing |
 | `/anchor retro` | `docs/lessons-learned.md`, `REVIEW.md` and CLAUDE.md, after you agree | nothing |

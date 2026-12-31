@@ -93,7 +93,8 @@ Increment the round for the same tasks. From round 3 cover changes and affected
 callers. Use a task range even when all tasks are done. Report behavior,
 tests or configuration changes without a task in either kind of review.
 A commit that the checker lists as `HOTFIX` needs no task. Review its change, and
-report a commit that adds a feature or does not match its reason.
+report a commit that adds a feature without saying so in its message, or that
+does not match its reason.
 
 ## Follow-up reviews
 Read all earlier finals, including optional lines missing from the latest

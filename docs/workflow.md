@@ -518,6 +518,16 @@ The user approves the full ID that starts with `sha256:`. A new build has a new
 ID and needs a new approval. Check it with
 `python3 scripts/setup_status.py --early --image <ID>`.
 
+A new image is due when the lock file of the project changes, or when a check
+needs a tool or a version that the image lacks. Build it and get the user's
+approval of its full ID. Then run the `upgrade` installation with the installed
+pin and with only `{"replace_image": "<ID>"}` as its input. The controller
+checks that Docker holds this exact image. It changes only the image in the
+saved profile and keeps the old profile in `runtimes.previous.json` beside it.
+It refuses each other change. Never edit the saved profile by hand. Then run
+`python3 scripts/setup_status.py --full`. The next pull request runs the full
+checks again, because the saved proof belongs to the old image.
+
 ### Checking the starter as the team repo
 
 Only when the starter itself is the agreed code repo, keep the controller

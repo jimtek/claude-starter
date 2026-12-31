@@ -1212,9 +1212,11 @@ class CandidateTests(unittest.TestCase):
         candidate = self.scoped_review()
         self.assertEqual(self.verify(True).stdout.strip(), "Verified code commit " + candidate)
 
-    def test_blockers_cannot_be_accepted(self):
-        self.scoped_review(blockers="I1", finding="Regression in demo", accept=True)
+    def test_blockers_need_the_decision_of_the_owner(self):
+        self.scoped_review(blockers="I1", finding="Regression in demo")
         self.assertIn("blocker", self.verify(False).stderr)
+        self.scoped_review(blockers="I1", finding="Regression in demo", accept=True)
+        self.verify(True)
 
     def test_new_full_review_needs_individual_decisions(self):
         self.scoped_review(finding="Limited support")
@@ -1727,27 +1729,49 @@ class CandidateTests(unittest.TestCase):
 
     def test_open_findings_stay_counted_until_a_review_resolves_them(self):
         data, proof = self.OWNER_DATA, self.OWNER_PROOF
-        # (what the next review does, open findings, open blockers)
+        rows, read = "I1 [AC2]: all rows exported", "I2 [AC3]: read test passed"
+        both = dict(findings=(data, proof), blockers="I1", unmet=1, accepted=(1, 2))
+        # (later reviews, open findings). A full review has no link to the entry before it.
         cases = {
-            "no later review": (None, 2, 1),
-            "focused review omits both": (dict(scope="AC2"), 2, 1),
-            "focused review resolves the blocker": (dict(scope="AC2", resolved=("I1 [AC2]: all rows exported",)), 1, 0),
-            "focused review resolves both": (dict(scope="AC2, AC3", resolved=(
-                "I1 [AC2]: all rows exported", "I2 [AC3]: read test passed")), 0, 0),
-            "full review omits both": (dict(scope=self.OWNER_FULL, full=True), 2, 1),
+            "no later review": ((), 2),
+            "focused review omits both": ((dict(scope="AC2"),), 2),
+            "focused review resolves the blocker": ((dict(scope="AC2", resolved=(rows,)),), 1),
+            "focused review resolves both": ((dict(scope="AC2, AC3", resolved=(rows, read)),), 0),
+            "focused review repeats both": ((dict(scope="AC2", **both),), 2),
+            "full review omits both": ((dict(scope=self.OWNER_FULL, full=True),), 2),
+            "full review repeats both": ((dict(scope=self.OWNER_FULL, full=True, **both),), 2),
+            "full review repeats both, then resolved": (
+                (dict(scope=self.OWNER_FULL, full=True, **both), dict(scope="AC2, AC3", resolved=(rows, read))), 0),
+            "full review adds one": ((dict(scope=self.OWNER_FULL, full=True, accepted=(1,),
+                                           findings=("[AC5]: Export is slow",)),), 3),
         }
         for code, case in self.finding_histories(cases):
             with self.subTest(companion=bool(code), case=case):
-                later, count, blockers = cases[case]
-                first = self.finding_entry(code, 1, self.OWNER_FULL, findings=(data, proof), blockers="I1",
-                                           unmet=1, accepted=(1, 2))
-                if later:
-                    (self.repo / "result").write_text("Export passed\n")
+                later, count = cases[case]
+                previous = self.finding_entry(code, 1, self.OWNER_FULL, **both)
+                for number, review in enumerate(later, 2):
+                    options = {k: v for k, v in review.items() if k not in ("scope", "full")}
+                    (self.repo / "result").write_text(f"Export passed {number}\n")
                     commit(self.repo)
-                    self.finding_entry(code, 2, later["scope"], None if later.get("full") else first,
-                                       resolved=later.get("resolved", ()))
+                    previous = self.finding_entry(code, number, review["scope"],
+                                                  None if review.get("full") else previous,
+                                                  position=number - 1, **options)
                 self.verify(True)
-                self.assertEqual(verifier.open_findings(self.tasks.read_text()), (count, blockers))
+                self.assertEqual(verifier.open_findings(self.tasks.read_text()), count)
+
+    def test_a_false_resolution_cannot_close_a_decided_finding(self):
+        # (scope, resolution, expected refusal)
+        cases = {
+            "other criteria": ("AC2, AC3", "I1 [AC3]: all rows exported", "resolution criteria changed"),
+            "criterion not in scope": ("AC3", "I1 [AC2]: all rows exported", "missing AC2"),
+        }
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                scope, resolution, refusal = cases[case]
+                first = self.finding_entry(code, 1, self.OWNER_FULL, findings=(self.OWNER_DATA,), blockers="I1",
+                                           accepted=(1,))
+                self.finding_entry(code, 2, scope, first, resolved=(resolution,))
+                self.assertIn(refusal, self.verify(False).stderr)
 
     def test_focused_chain_preserves_blocker_without_criteria(self):
         """AC3, AC5: every focused link keeps a blocker that affects no criterion."""

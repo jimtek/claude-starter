@@ -369,7 +369,9 @@ exec {real} "$@"
         return store, key, heads, entry
 
     def test_owner_decision_on_a_blocker_reaches_the_pull_request(self):
-        sentence = "The review is not clean: 1 finding is open."
+        heading = "## Known issues and risks: 1 open from the review"
+        table = ("\n| Issue | Probability | Decision |\n|---|---|---|\n"
+                 "| One part of the page moves | About 1% in 100 visits. Estimate: one user | Parked: low use |\n")
         for args, path, remote in self.publications():
             store, key, heads, entry = self.blocker_review(args, path)
             records = []
@@ -381,24 +383,52 @@ exec {real} "$@"
                                            lookup=lambda route: records[-1] if records else None)
             with self.subTest(layout=args[2].name, step="no decision"):
                 with self.assertRaisesRegex(ValueError, "blocker"):
-                    publish("Tested. " + sentence)
+                    publish("Tested\n\n" + heading + table)
             store.decide(key, "I1", "parked 2026-12-31: the export is disabled")
             store.save(key, heads)
             saved = path.read_text()
             self.assertIn(entry + "\n- Accepted " + heads[1] + " round 2 I1: parked 2026-12-31: the export is disabled\n",
                           saved)
-            for body in ("Tested", "Tested. The review is not clean: 2 findings are open.",
-                         "Tested. The review is clean."):
+            for body in ("Tested", "Tested\n\n" + heading.replace("1", "2") + table,
+                         "Tested\n\n## Known issues and risks\n" + table, "Tested. See " + heading):
                 with self.subTest(layout=args[2].name, body=body):
-                    with self.assertRaisesRegex(ValueError, "The review is not clean: 1 finding is open"):
+                    with self.assertRaisesRegex(ValueError, heading):
                         publish(body)
                     self.assertFalse(git(remote, "branch", "--list"))
                     self.assertEqual(path.read_text(), saved)
             with self.subTest(layout=args[2].name, step="published"):
-                publish("Tested.\n\n" + sentence + "\n- One issue of the page stays.")
+                publish("Tested\r\n\r\n" + heading + "\r\n" + table)
                 self.assertEqual(git(remote, "rev-parse", "topic"), git(args[2], "rev-parse", "HEAD"))
-                self.assertIn(sentence, records[-1]["body"])
+                self.assertIn(heading, records[-1]["body"])
                 self.assertEqual(path.read_text(), saved)
+
+    def test_failed_check_stops_a_pull_request_with_all_findings_decided(self):
+        marker = self.root / "check-fails"
+        fixture = self.git_fixture
+        self.git_fixture = lambda worker: fixture(worker.replace(
+            'status="passed"', f"status='failed' if __import__('os').path.exists({str(marker)!r}) else 'passed'"))
+        body = "Tested\n\n## Known issues and risks: 1 open from the review\n"
+        for args, path, remote in self.publications():
+            store, key, heads, entry = self.blocker_review(args, path)
+            store.decide(key, "I1", "accepted 2026-12-31: the export is disabled")
+            store.save(key, heads)
+            commit(args[1])
+            records = []
+            def submit(route, previous, title, body, revision):
+                records.append(dict(route=route, number=7, title=title, body=body, revision=revision))
+            def publish():
+                return local.publish_local(*args, default_branch="main", title="Checks", body=body,
+                                           approve=lambda scope: True, submit=submit,
+                                           lookup=lambda route: records[-1] if records else None)
+            with self.subTest(layout=args[2].name):
+                marker.touch()
+                with self.assertRaises(ValueError):
+                    publish()
+                self.assertFalse(git(remote, "branch", "--list"))
+                self.assertFalse(records)
+                marker.unlink()
+                publish()
+                self.assertEqual(len(records), 1)
 
     def test_refused_push_names_the_kept_review_record(self):
         for args, path, remote in self.publications():
@@ -1734,6 +1764,7 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                       field=field, text=text):
                         draft = dict(title="Checks", body="Passed")
                         draft[field] = text
+                        draft["body"] += "\n\n## Known issues and risks: 1 open from the review"
                         private = companion and text in descriptions
                         lookup = Mock(return_value=existing)
                         approve = Mock(return_value=False)
@@ -1801,6 +1832,7 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                       field=field, text=text):
                         draft = dict(title="Checks", body="Passed")
                         draft[field] = text
+                        draft["body"] += "\n\n## Known issues and risks: 1 open from the review"
                         blocked = companion and text in private
                         if blocked and text != texts[0]:
                             with self.assertRaisesRegex(ValueError, "private companion references"):
@@ -1860,6 +1892,7 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                       field=field, text=text):
                         draft = dict(title="Checks", body="Passed")
                         draft[field] = text
+                        draft["body"] += "\n\n## Known issues and risks: 1 open from the review"
                         blocked = companion and text != public
                         if blocked and text != texts[0]:
                             with self.assertRaisesRegex(ValueError, "private companion references"):
@@ -1928,6 +1961,7 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                       update=bool(existing), text=text):
                         draft = dict(title="Checks", body="Passed")
                         draft[field] = text
+                        draft["body"] += "\n\n## Known issues and risks: 3 open from the review"
                         blocked = companion and text in texts
                         find = lookup if existing else lambda route: None
                         with self.assertRaisesRegex(ValueError, "private companion" if blocked else "declined"):
@@ -1974,6 +2008,7 @@ if "--anchor-hook" in sys.argv and "pre-push" in (q["required"] or {{}}):
                                       field=field, text=text):
                         draft = dict(title="Checks", body="Passed")
                         draft[field] = text
+                        draft["body"] += "\n\n## Known issues and risks: 1 open from the review"
                         blocked = companion and text in private
                         find = lookup if existing else lambda route: None
                         with self.assertRaisesRegex(ValueError, "private companion" if blocked else "declined"):

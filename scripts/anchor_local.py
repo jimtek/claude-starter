@@ -1867,9 +1867,10 @@ def command_line():
             raise ValueError("require an independent checkout and approved revision")
         profile = json.loads(sys.stdin.readline())
         selected = policy(*args) if opts.action == "upgrade" else opts.mode
+        replacing = "replace_image" in profile
         replacement = profile.pop("replace_image", None)
-        if replacement is not None and (opts.action != "upgrade" or profile or selected == "authenticated"):
-            raise ValueError("replace the image alone, in the upgrade of a local installation")
+        if replacing and (not replacement or opts.action != "upgrade" or profile or selected == "authenticated"):
+            raise ValueError("replace the image alone, by its full ID, in the upgrade of a local installation")
         if selected != "authenticated":
             if opts.action == "upgrade" and not profile:
                 record = opts.home / "runtimes.json"

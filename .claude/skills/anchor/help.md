@@ -401,8 +401,8 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   For a summary, check matching decisions or linked tasks in `tasks.md`.
   Even with zero unmet criteria, check the original evidence for blockers.
   Unmet criteria, regressions, security issues, data-loss risks and missing
-  required proof are **blockers** (`Blockers:` on `Scope:`) and
-  cannot be waived; other Important findings require individual user decisions.
+  required proof are **blockers** (`Blockers:` on `Scope:`).
+  Each Important finding needs a fix or the owner's individual decision.
   In a final review, agreed deferrals stay deferred unless they expose a
   material risk. An Accelerated review still checks for defects and missing
   proof. `Scope question:` lines pause before saving consequential scope

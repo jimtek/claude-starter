@@ -173,12 +173,12 @@ update one PR. The user merges it.
    on each blocker: fix now, park or accept. Record a decision to park or accept
    a blocker in the same way as each other decision. If a blocker without a
    decision remains in the latest final entry, give the risk and one recommendation, name
-   `/anchor chart <finding>` and stop. For each non-blocking Important finding
+   `/anchor chart <finding>` and stop. For each other Important finding
    without a matching decision, use the saved details or verified report to
    offer `/anchor chart <finding>` or ask for the user's explicit decision and
    reason for that finding. If a finding is unclear, request the report or
    `/anchor review <spec folder>`. Require an explicit decision for every
-   non-blocking Important finding before asking to publish. Never interpret
+   Important finding before asking to publish. Never interpret
    approval to publish as acceptance of a finding. Before the local save,
    have the host capture the authenticated decision first. Recover the
    matching event on retry and complete only the missing save. If no
@@ -186,7 +186,7 @@ update one PR. The user merges it.
    writing decisions; on a concurrent conflict in `tasks.md` or revisions,
    stop and show the differences. If writing `tasks.md` fails, explain the
    reason and exact retry steps, and stop. After the final entry and its
-   details, record each explicitly accepted non-blocking finding in ID order
+   details, record each parked or accepted finding in ID order
    as `- Accepted <code hash> round <round> I1: <finding and user's reason>`.
    Preserve earlier entries and matching decisions on retry, and confirm the
    round and `<spec folder>/tasks.md` under `Reviews` when saving decisions.
@@ -207,9 +207,11 @@ update one PR. The user merges it.
    Give each open finding one row. Say what the probability refers to and its
    basis. Never invent a number. The probability decides nothing. In a
    companion write each row in new, public words, because the controller
-   refuses text copied from a review or a saved decision.
-   Omit minor ideas. Keep private findings and decision reasons out of
-   both the title and body. In Testing, list each manual check
+   refuses text copied from a review or a saved decision. If a later change
+   fixed a finding but no review resolved it, the controller still counts it.
+   Keep its row and say that it is fixed but not reviewed.
+   Omit minor ideas. Never copy the private text of a finding or a decision
+   reason into the title or body. In Testing, list each manual check
    from the plan's Test strategy. Give its observed result for this candidate,
    or mark it pending and say what remains to be checked. In a
    companion keep private paths, spec IDs and companion review history out of

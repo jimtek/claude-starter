@@ -182,7 +182,7 @@ Require exactly one outcome for each preceding Important finding:
 - Carry it forward with the same criteria, description and blocker status.
   Renumber it in report order. Give the earlier round and ID outside the
   copied line. Never combine two carries because they share a criterion.
-- Honor the user's recorded decision for that non-blocking finding.
+- Honor the user's recorded decision for that finding, also for a blocker.
   If the conditions broke, leave the decision on its original entry and
   report the newly exposed risk with the new evidence.
 

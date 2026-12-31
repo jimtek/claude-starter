@@ -223,7 +223,7 @@ This section overrides every other rule on blockers, acceptance and review round
   an untargeted stale `plan.md` diagram, `/anchor brief <spec folder>` for a spec or
   `spec.md` diagram change, `/anchor review <spec folder>` when revisions or
   coverage are unreviewed or incomplete, or `/anchor pr <spec folder>` when all
-  tasks are done, blockers are resolved, non-blocking Important findings are
+  tasks are done, each Important finding is resolved or
   decided and coverage is clean.
 - **Retries, conflicts and guidance changes.** Explain any read, save or
   verification refusal and give exact retry steps. After a lost reply, restart

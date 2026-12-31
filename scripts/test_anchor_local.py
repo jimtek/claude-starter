@@ -395,7 +395,7 @@ exec {real} "$@"
                     self.assertFalse(git(remote, "branch", "--list"))
                     self.assertEqual(path.read_text(), saved)
             with self.subTest(layout=args[2].name, step="published"):
-                publish("Tested.\n\n" + sentence + "\n- A layout problem stays.")
+                publish("Tested.\n\n" + sentence + "\n- One issue of the page stays.")
                 self.assertEqual(git(remote, "rev-parse", "topic"), git(args[2], "rev-parse", "HEAD"))
                 self.assertIn(sentence, records[-1]["body"])
                 self.assertEqual(path.read_text(), saved)

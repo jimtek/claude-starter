@@ -72,6 +72,8 @@ A hotfix repairs something that is broken or does not work as expected. It adds
 no new feature. It can also repair an issue that an audit found, such as
 `/doctor`, or an instruction for Claude. Only a request that contains `--hotfix`
 is a hotfix. If such a request asks for a new feature, name `/anchor spec-feature`.
+If the request itself says that the owner wants the feature as a hotfix, make it.
+Then the commit message says that the hotfix adds a feature.
 
 1. Make the fix. Write no spec, plan or task. A new failing test is not needed.
 2. Run the existing tests with `scripts/run-checks.sh`. If a test fails, do not

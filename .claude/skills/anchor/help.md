@@ -111,8 +111,8 @@ matches the saved dated entry and ID (completing an unfinished trailing save
 from the verified report first if needed), and links the fix task to the round,
 revisions, ID, criteria and expected proof in the task completion commit.
 Blockers (`Blockers:` on `Scope:`, or unmet criteria, regressions, security
-issues, data-loss risks and missing required proof) cannot be accepted in any
-round. Only a non-blocking Important finding can have an individual
+issues, data-loss risks and missing required proof) need a fix or the owner's
+decision in every round. Each Important finding can have an individual
 `- Accepted ...` decision. Anchor preserves earlier entries and decisions
 and confirms the round and `<spec folder>/tasks.md` under `Reviews`.
 
@@ -377,7 +377,7 @@ in `tasks.md` (uncommitted) and confirms the round and location.
 - **Authenticated report sources.** For restricted installations follow “Authenticated review evidence” in docs/workflow.md.
   Verify earlier reports and decisions independently. Keep unverifiable
   reports as history and start a fresh full base. Renew only missing
-  decisions for open non-blocking findings. Save authenticated events
+  decisions for open findings. Save authenticated events
   first and finish only the missing save on retry. Use protected Git
   and isolate all candidate hooks. Stop if the host cannot enforce this.
 - **Focused resolutions.** At each link, check every Important finding in
@@ -558,8 +558,8 @@ If the chain relies
 on an older `all tasks` entry with unmet criteria, stop and request a fresh
 full review with `/anchor review <spec folder>`. Blockers (`Blockers:`
 on `Scope:`, or unmet criteria, regressions, security issues, data-loss risks
-and missing required proof) block publication and cannot be waived. Each
-non-blocking Important finding requires its own explicit
+and missing required proof) block publication until the owner decides on them.
+Each Important finding requires its own explicit
 `- Accepted <code hash> round <round> I<N>: <finding and user's reason>`
 decision; approval to publish never counts as acceptance. Retries reread
 records and revisions, preserve earlier reviews and matching decisions, stop

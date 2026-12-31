@@ -171,11 +171,8 @@ update one PR. The user merges it.
    classes: unmet criteria, regressions, security issues, data-loss risks and
    missing required proof. [The owner decides](../../../../docs/workflow.md#the-owner-decides)
    on each blocker: fix now, park or accept. Record a decision to park or accept
-   a blocker in the same way as each other decision. Then the body of the pull
-   request must hold the sentence "The review is not clean: N findings are open."
-   with the count that the controller names, and below it a list of each open
-   finding in public words. If a blocker without a decision remains in the latest
-   final entry, give the risk and one recommendation, name
+   a blocker in the same way as each other decision. If a blocker without a
+   decision remains in the latest final entry, give the risk and one recommendation, name
    `/anchor chart <finding>` and stop. For each non-blocking Important finding
    without a matching decision, use the saved details or verified report to
    offer `/anchor chart <finding>` or ask for the user's explicit decision and
@@ -197,6 +194,20 @@ update one PR. The user merges it.
    evidence, risk and rollback limits. For an Accelerated feature, explain
    in Risk how any material limitation from deferred work affects users.
    Use public behavior, such as “Users must start each export manually.”
+   If a parked or accepted finding is open, add this section directly before
+   Risk. The controller checks the heading and its count, and names the count
+   if it is wrong. Without an open finding, leave the section out.
+
+       ## Known issues and risks: 2 open from the review
+       | Issue | Probability | Decision |
+       |---|---|---|
+       | <what can happen> | About 1% in 100 exports. Estimate: <basis> | Parked <date>: <reason> |
+       | <what can happen> | Unknown: <why there is no estimate> | Accepted <date>: <reason> |
+
+   Give each open finding one row. Say what the probability refers to and its
+   basis. Never invent a number. The probability decides nothing. In a
+   companion write each row in new, public words, because the controller
+   refuses text copied from a review or a saved decision.
    Omit minor ideas. Keep private findings and decision reasons out of
    both the title and body. In Testing, list each manual check
    from the plan's Test strategy. Give its observed result for this candidate,

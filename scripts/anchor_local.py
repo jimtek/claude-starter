@@ -1386,11 +1386,10 @@ def publish_local(home, project, team, feature, *, default_branch, title, body, 
         else:
             local_coverage(pair, feature, evidence)
         check_draft(home, project, team, feature, heads, contents, added, title, body)
-        count, blockers = verifier.open_findings(data.decode())
-        if blockers:
-            sentence = f"The review is not clean: {count} finding{' is' if count == 1 else 's are'} open."
-            if sentence not in body:
-                raise ValueError(f'write "{sentence}" in the pull request and list each open finding below it')
+        count = verifier.open_findings(data.decode())
+        heading = f"## Known issues and risks: {count} open from the review"
+        if count and heading not in body.splitlines():
+            raise ValueError(f'write the line "{heading}" in the pull request and list each open finding below it')
         kept = None
         diff = "".join(difflib.unified_diff(original.splitlines(True), data.decode().splitlines(True),
                                             relative, relative))

@@ -586,7 +586,7 @@ choices in the applicable row and recommend one.
 | Unconfirmed | Run the named check or accept with a reason. |
 | Other | Fix it, change the approach or accept as a known limit. |
 
-Each non-blocking Important finding needs an explicit user decision.
+Each Important finding needs an explicit user decision.
 Offer no choices for Pre-existing, Diagram or Nit findings.
 
 Compare the diff with the high-risk areas in REVIEW.md and the rules or

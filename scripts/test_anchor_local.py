@@ -970,6 +970,8 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                     *args, source, pin, operation="upgrade", runtimes=[dict(runtime, image=new, cpus=4)],
                     replace_image=True)),
                 ("a tag", lambda: invoke(dict(replace_image="worker:latest"))),
+                ("no ID", lambda: invoke(dict(replace_image=None))),
+                ("an empty ID", lambda: invoke(dict(replace_image=""))),
                 ("a short ID", lambda: invoke(dict(replace_image="sha256:" + "b"*12))),
                 ("more keys", lambda: invoke(dict(replace_image=new, image=new))),
                 ("an image that Docker lacks", lambda: invoke(dict(replace_image=new), available=False)),

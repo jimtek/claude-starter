@@ -68,7 +68,7 @@ new test, as a finding.
 - Read `REVIEW.md`, then each commit from the supplied merge base to the supplied
   head. Compare the reason on its `Hotfix:` line with the change.
 - Check that the change repairs what the line says and adds no new feature. A
-  feature that the commit message names as the order of the owner is not a finding. Check
+  feature is not a finding if the commit message says that the hotfix adds it. Check
   2, 4, 5 and 6 under “What to check” apply. Look for regressions in each caller,
   security problems and lost data. If no existing test covers the repair, say so
   in the status.

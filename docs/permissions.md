@@ -31,7 +31,10 @@ Claude asks you before changing:
   hooks in `.githooks/` and GitHub workflows
 
 Claude also asks before running `git push`, `gh pr create`, `gh release create`, or a commit that
-skips the Git hooks (`--no-verify`, `-n` or `-an`).
+skips the Git hooks (`--no-verify`, `-n` or `-an`). It asks before a command with
+`--replace-image`, which changes the image that runs the project checks. Compare the
+ID in the question with the one that you approved. This question does not stop a
+script that hides the command.
 
 Claude can't merge a pull request with `gh pr merge` or `gh api`. You merge on
 GitHub. To let Claude merge after asking, move those rules from `deny` to `ask`,

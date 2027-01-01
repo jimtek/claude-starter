@@ -1,5 +1,6 @@
 """Check the starter workflow without contacting GitHub."""
 from collections import Counter
+from fnmatch import fnmatchcase
 from pathlib import Path
 import json
 import os
@@ -38,6 +39,20 @@ class StarterCI(unittest.TestCase):
         for bad in (rest, [[], *rest], [first[1:], *rest], [first + first[:1], *rest]):
             with self.subTest(size=len(bad)), self.assertRaises(ValueError):
                 ci.select(1, bad)
+
+    def test_image_replacement_asks_in_each_form_of_the_command(self):
+        rules = json.loads((HERE.parent / ".claude/settings.json").read_text())["permissions"]["ask"]
+        rules = [rule[5:-1] for rule in rules if rule.startswith("Bash(")]
+        image = "--replace-image sha256:" + "b" * 64
+        for command in (f"python3 -IS /x/anchor_local.py upgrade h p t {image}",
+                        f'python3 -IS "$source/scripts/anchor_local.py" upgrade h p t {image}',
+                        f'echo "{{}}" | python3 "/x/anchor_local.py" upgrade h p t {image.replace(" ", "=")}',
+                        f"python3 /x/anchor_local.py {image} upgrade h p t",
+                        f'"$controller" upgrade h p t {image}'):
+            with self.subTest(command=command):
+                self.assertTrue(any(fnmatchcase(command, rule) for rule in rules))
+        plain = 'python3 -IS "$source/scripts/anchor_local.py" upgrade h p t --source s --pin p'
+        self.assertFalse(any(fnmatchcase(plain, rule) for rule in rules))
 
     def test_suite_inventory_and_protections(self):
         self.assertEqual(set(JOBS), {*REQUIRED, "checks"})

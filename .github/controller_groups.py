@@ -59,6 +59,8 @@ GROUPS = [
         "test_path_changes_invalidate_reuse",
         "test_incompatible_controls_preserve_activation",
         "test_old_receipts_require_fresh_checks",
+        "test_upgrade_replaces_only_the_approved_worker_image",
+        "test_upgrade_replaces_no_image_in_authenticated_mode",
         "test_changed_requirements_prevent_reuse",
         "test_incomplete_batch_cannot_reach_review",
         "test_path_approval_survives_relocation_and_reuse",

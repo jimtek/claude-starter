@@ -29,6 +29,8 @@ GROUPS = [
         "test_recovery_preserves_extra_bytes",
         "test_required_authentication_survives_candidate_edits",
         "test_runtime_cpu_budget",
+        "test_save_names_an_evidence_line_added_after_the_review",
+        "test_evidence_line_before_the_review_passes_local_verification",
         "test_runtime_lifecycle",
         "test_trusted_git_protects_the_default_branch_in_every_letter_case",
     ],

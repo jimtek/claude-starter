@@ -984,6 +984,24 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                     self.assertEqual(record.read_bytes(), first)
                     self.assertFalse(backup.exists())
                     self.assertEqual((home / "current").read_bytes(), active)
+            with self.subTest(layout=team.name, stopped="the installation"):
+                with patch.object(local, "install", side_effect=ValueError("no space")):
+                    with self.assertRaisesRegex(ValueError, "no space"):
+                        invoke(dict(replace_image=new))
+                self.assertEqual(record.read_bytes(), first)
+                self.assertFalse(backup.exists())
+            save = local.atomic_save
+            def stop_at_profile(path, *data):
+                if path == record:
+                    raise OSError("no space")
+                save(path, *data)
+            with self.subTest(layout=team.name, stopped="the save after the installation"):
+                with patch.object(local, "atomic_save", side_effect=stop_at_profile):
+                    with self.assertRaisesRegex(OSError, "no space"):
+                        invoke(dict(replace_image=new))
+                self.assertEqual(record.read_bytes(), first)
+                self.assertNotEqual((home / "current").read_bytes(), active)
+            # The same request then finishes the replacement.
             for _ in range(2):
                 with self.subTest(layout=team.name, replaced=_):
                     self.assertEqual(invoke(dict(replace_image=new))["mode"], "local")

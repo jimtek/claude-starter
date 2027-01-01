@@ -511,24 +511,29 @@ outside the project, and change the last line for the project's tools:
 
 The container mounts the project read-only. Only the temporary folder is
 writable. Keep the packages in the image, outside the project folder, and point
-each tool cache to the temporary folder. If a tool must write in the project
-folder, let `scripts/run-checks.sh` copy the project to the temporary folder
-first and run the checks in the copy. Start that part with a test that the
-folder is not writable, so that a run on your computer does not change. Stop
-with a message when the lock file of the project differs from its copy in the
-image, because then the image is out of date. Example, with the packages of the
-image in `/opt/deps`:
+each tool cache to the temporary folder. If a tool writes in the project folder
+or looks for the packages there, let `scripts/run-checks.sh` copy the project
+to the temporary folder first and run the checks in the copy. The copy has only
+the files from Git, so link the package folder of the image into it. Leave out
+the link if the tools find the packages without it, such as through the `PATH`.
+Start the lines that copy with a test that the folder is not writable, so that
+a run on your computer does not change. Stop with a message when the lock file
+of the project differs from its copy in the image, because then the image is
+out of date. Example, with the packages of the image in `/opt/deps`:
 
     if [ ! -w . ]; then
       cmp -s <lock file> /opt/deps/<lock file> ||
         { echo "The lock file changed. Build a new worker image." >&2; exit 2; }
       work=$(mktemp -d) && cp -R . "$work" && cd "$work" || exit 2
+      ln -s /opt/deps/<package folder> <package folder> || exit 2
     fi
 
 In a companion the checks also read the team's repo beside it. There, copy the
-folder that holds both, and compare the lock file of the team's repo:
+folder that holds both, compare the lock file of the team's repo, and link the
+packages into the team's repo:
 
     work=$(mktemp -d) && cp -R ../. "$work" && cd "$work/${PWD##*/}" || exit 2
+    ln -s /opt/deps/<package folder> ../<team folder>/<package folder> || exit 2
 
 For another stack, start from its image and install `git` and `python3` in the
 same way. Show the user the file. After their approval, build it and read its ID,

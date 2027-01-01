@@ -215,9 +215,10 @@ update one PR. The user merges it.
    Give each open finding one row. Say what the probability refers to and its
    basis. Never invent a number. The probability decides nothing. In a
    companion write each row in new, public words, because the controller
-   refuses text copied from a review or a saved decision. If a later change
-   fixed a finding but no review resolved it, the controller still counts it.
-   Keep its row and say that it is fixed but not reviewed.
+   refuses text copied from a review or a saved decision. One repeated sentence
+   is enough. If a later change fixed a finding but no review resolved it, the
+   controller still counts it. Keep its row and say that it is fixed. Add that no
+   review checked the fix, or that a later review did not report the finding again.
    Omit minor ideas. Never copy the private text of a finding or a decision
    reason into the title or body. In Testing, list each manual check
    from the plan's Test strategy. Give its observed result for this candidate,

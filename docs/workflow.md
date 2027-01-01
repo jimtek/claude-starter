@@ -151,7 +151,7 @@ This section overrides every other rule on blockers, acceptance and review round
 1. The reviewer documents every finding in `tasks.md`. A decision never removes, rewords or closes a finding.
 2. For each open finding, Claude says what can happen, how likely it is, the worst result and the cost of a fix. Claude recommends one choice: fix now, park or accept.
 3. The owner makes that choice, for one finding or a group. No severity, class or round takes the choice away.
-4. Claude records the choice and the reason in `tasks.md`, below the entry of the finding. The reason starts with "parked" or "accepted" and the date, and holds the estimate of how likely it is.
+4. Claude records the choice and the reason in `tasks.md`, below the entry of the finding. The reason is one sentence in this form, with "parked" or "accepted" first: `parked <date>, probability <estimate and basis>, because <reason>`.
 5. When no finding is marked "fix now", the work moves on. The pull request lists each parked and accepted finding and says if the review is not clean.
 6. Claude warns clearly about a security or data-loss risk, then follows the decision.
 7. No new review or fix round starts unless the owner asks.

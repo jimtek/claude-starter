@@ -1705,6 +1705,7 @@ def configure(home, project, team, source, pin, *, operation, runtimes, mode=Non
             records["github.json"] = dict(destination=github["destination"], gh=str(cli))
     if operation != "upgrade":
         register(*args, mode=mode)
+    replaced = None
     for name, values in records.items():
         path = home / name
         if path.is_symlink():
@@ -1719,11 +1720,15 @@ def configure(home, project, team, source, pin, *, operation, runtimes, mode=Non
             backup = path.with_name("runtimes.previous.json")
             if backup.is_symlink():
                 raise ValueError("restore private installation files")
-            atomic_save(backup, prior, backup.read_bytes() if backup.exists() else None)
-            atomic_save(path, json.dumps(values).encode(), prior)
+            replaced = path, backup, prior, json.dumps(values).encode()
         if prior is None:
             atomic_save(path, json.dumps(values).encode())
     install(*args, source, pin)
+    if replaced:
+        # A failed installation keeps the old image. The same request finishes a stopped save.
+        path, backup, prior, data = replaced
+        atomic_save(backup, prior, backup.read_bytes() if backup.exists() else None)
+        atomic_save(path, data, prior)
     return status(*args)
 
 

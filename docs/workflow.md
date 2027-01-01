@@ -552,7 +552,8 @@ approval of its full ID. Then run the `upgrade` installation with the installed
 pin and with only `{"replace_image": "<ID>"}` as its input. The controller
 checks that Docker holds this exact image. It changes only the image in the
 saved profile and keeps the old profile in `runtimes.previous.json` beside it.
-It refuses each other change. Never edit the saved profile by hand. Then run
+It refuses each other change. If the installation fails, the old image stays in
+use: run the same command again. Never edit the saved profile by hand. Then run
 `python3 scripts/setup_status.py --full`. The next pull request runs the full
 checks again, because the saved proof belongs to the old image.
 

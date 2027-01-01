@@ -54,6 +54,28 @@ class StarterCI(unittest.TestCase):
         plain = 'python3 -IS "$source/scripts/anchor_local.py" upgrade h p t --source s --pin p'
         self.assertFalse(any(fnmatchcase(plain, rule) for rule in rules))
 
+    def test_decisions_and_pull_requests_ask_in_each_form_of_the_command(self):
+        rules = json.loads((HERE.parent / ".claude/settings.json").read_text())["permissions"]["ask"]
+        rules = [rule[5:-1] for rule in rules if rule.startswith("Bash(")]
+        controllers = ("/x/anchor_local.py", '"/x y/anchor_local.py"', '"$source/scripts/anchor_local.py"',
+                       '"$controller"', "$controller", '"${controller}"')
+        for controller in controllers:
+            for action in ("decide", "pr"):
+                for command in (f'python3 -IS {controller} {action} "$home" p t --base main',
+                                f'python3 -IS {controller} --base main {action} "$home" p t',
+                                f"echo '[]' | python3 {controller} {action} h p t --base main"):
+                    with self.subTest(command=command):
+                        self.assertTrue(any(fnmatchcase(command, rule) for rule in rules))
+            for action in ("status", "review", "prove", "readiness", "upgrade"):
+                command = f'python3 -IS {controller} {action} "$home" p t --base main'
+                with self.subTest(command=command):
+                    self.assertFalse(any(fnmatchcase(command, rule) for rule in rules))
+        for command in ("gh pr view 5", "python3 scripts/test_pr_candidate.py", "git diff scripts/anchor_local.py",
+                        "grep -n decide scripts/anchor_local.py", "python3 .github/controller_groups.py 1",
+                        'git commit -m "Let the controller decide on a pr of the owner"'):
+            with self.subTest(command=command):
+                self.assertFalse(any(fnmatchcase(command, rule) for rule in rules))
+
     def test_suite_inventory_and_protections(self):
         self.assertEqual(set(JOBS), {*REQUIRED, "checks"})
         self.assertIn("on: pull_request\n", WORKFLOW)

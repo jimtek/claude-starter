@@ -184,7 +184,7 @@ stop and ask how to proceed. Preserve local work.
   (`git log -p -- <feature>/tasks.md`, which record the linked round, revision,
   finding ID, resolution, tested hashes and observed results, including
   verification-only tasks on unchanged code), `- Evidence T<N>: ...` lines
-  under `Reviews`, and `- Accepted <code hash> round <round> I<N>: <finding and
+  under `Reviews` (each on one line, added before the review that covers it), and `- Accepted <code hash> round <round> I<N>: <finding and
   user's reason>` lines after the entry's finding details.
 - **Blockers, decisions, deferrals and next steps.** Group related problems
   with one cause or fix, and keep Nits to one short line (nits are optional).

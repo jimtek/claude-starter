@@ -549,7 +549,9 @@ ID and needs a new approval. Check it with
 A new image is due when the lock file of the project changes, or when a check
 needs a tool or a version that the image lacks. Build it and get the user's
 approval of its full ID. Then run the `upgrade` installation with the installed
-pin and with only `{"replace_image": "<ID>"}` as its input. The controller
+pin, an empty object as its input and `--replace-image <ID>` at the end of the
+command. Write the full ID there, not a variable, because Claude Code shows this
+command to the user and asks before it runs. The controller
 checks that Docker holds this exact image. It changes only the image in the
 saved profile and keeps the old profile in `runtimes.previous.json` beside it.
 It refuses each other change. If the installation fails, the old image stays in

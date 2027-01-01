@@ -1858,7 +1858,8 @@ def local_profile(profile, pair):
 
 def command_line():
     import argparse
-    parser = argparse.ArgumentParser()
+    # A shortened option would pass the permission rule that asks about --replace-image.
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     setup = ("setup", "adopt", "upgrade", "migrate")
     parser.add_argument("action", choices=(*setup, "prove", "status", "review", "pr", "decide", "readiness"))
     for root in ("home", "project", "team"):
@@ -1869,6 +1870,7 @@ def command_line():
     parser.add_argument("--feature")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--base")
+    parser.add_argument("--replace-image", metavar="ID")
     opts = parser.parse_args()
     args = opts.home, opts.project.resolve(strict=True), opts.team.resolve(strict=True)
     if opts.action in setup:
@@ -1876,10 +1878,9 @@ def command_line():
             raise ValueError("require an independent checkout and approved revision")
         profile = json.loads(sys.stdin.readline())
         selected = policy(*args) if opts.action == "upgrade" else opts.mode
-        replacing = "replace_image" in profile
-        replacement = profile.pop("replace_image", None)
-        if replacing and (not replacement or opts.action != "upgrade" or profile or selected == "authenticated"):
-            raise ValueError("replace the image alone, by its full ID, in the upgrade of a local installation")
+        replacement = opts.replace_image
+        if replacement is not None and (opts.action != "upgrade" or profile or selected == "authenticated"):
+            raise ValueError("replace the image alone, in the upgrade of a local installation")
         if selected != "authenticated":
             if opts.action == "upgrade" and not profile:
                 record = opts.home / "runtimes.json"

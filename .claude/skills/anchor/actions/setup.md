@@ -104,6 +104,9 @@ Read `docs/interviews.md` and follow it. The parts are:
    container, which has only the files from Git. Call tools by name, such as
    `pytest`, never by a path such as `.venv/bin/pytest`. If the project has its own
    tool folder, put it first on the `PATH` in `scripts/run-checks.sh`.
+   The container mounts the project read-only. If the project keeps its packages
+   in the project folder, or a tool writes there, follow “Build a worker image”
+   in docs/workflow.md.
    Replace `{{SMOKE_COMMAND}}` with one quoted command on the existing line,
    for example `check smoke 'python3 scripts/smoke.py'` for a Python project.
    Exercise the real entry point as a user or consumer would. Check

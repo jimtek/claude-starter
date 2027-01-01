@@ -67,7 +67,8 @@ There is no spec folder, plan or task. Do not report their absence, or a missing
 new test, as a finding.
 - Read `REVIEW.md`, then each commit from the supplied merge base to the supplied
   head. Compare the reason on its `Hotfix:` line with the change.
-- Check that the change repairs what the line says and adds no new feature. Check
+- Check that the change repairs what the line says and adds no new feature. A
+  feature is not a finding if the commit message says that the hotfix adds it. Check
   2, 4, 5 and 6 under “What to check” apply. Look for regressions in each caller,
   security problems and lost data. If no existing test covers the repair, say so
   in the status.
@@ -93,7 +94,8 @@ Increment the round for the same tasks. From round 3 cover changes and affected
 callers. Use a task range even when all tasks are done. Report behavior,
 tests or configuration changes without a task in either kind of review.
 A commit that the checker lists as `HOTFIX` needs no task. Review its change, and
-report a commit that adds a feature or does not match its reason.
+report a commit that adds a feature without saying so in its message, or that
+does not match its reason.
 
 ## Follow-up reviews
 Read all earlier finals, including optional lines missing from the latest

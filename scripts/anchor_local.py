@@ -641,7 +641,11 @@ class LocalEvidence:
                 or expected.count(record["entry"].encode()) != 1):
             offset = next((i for i, (x, y) in enumerate(zip(saved, expected)) if x != y),
                           min(len(saved), len(expected)))
-            raise ValueError(f"conflicting history in {path} at byte {offset}, preserve it and inspect")
+            hint = ""
+            if saved.count(b"\n- Evidence T") > expected.count(b"\n- Evidence T"):
+                hint = (". An Evidence line was added after this review. Remove it, "
+                        "then add it on one line before the next review")
+            raise ValueError(f"conflicting history in {path} at byte {offset}, preserve it and inspect{hint}")
         if self.original(key) != record:
             raise ValueError("private evidence changed during recovery")
         if saved != expected and require_complete:
@@ -1666,7 +1670,8 @@ def require_proof(home, source, pin):
         raise ValueError(f"no proof that the controller tests passed for {pin}. Use prove, then retry")
 
 
-def configure(home, project, team, source, pin, *, operation, runtimes, mode=None, github=None):
+def configure(home, project, team, source, pin, *, operation, runtimes, mode=None, github=None,
+              replace_image=False):
     """Run only from the approved distribution. The application supplies its runtime profile."""
     args = home, project, team
     pair = roots(*args)
@@ -1706,16 +1711,30 @@ def configure(home, project, team, source, pin, *, operation, runtimes, mode=Non
             records["github.json"] = dict(destination=github["destination"], gh=str(cli))
     if operation != "upgrade":
         register(*args, mode=mode)
+    replaced = None
     for name, values in records.items():
         path = home / name
         if path.is_symlink():
             raise ValueError("restore private installation files")
         prior = path.read_bytes() if path.exists() else None
         if prior is not None and json.loads(prior) != values:
-            raise ValueError("keep the approved runtime and destination during upgrade")
+            saved = json.loads(prior)
+            # Only the image may differ, so the setup, readiness and CPU choices stay.
+            if (not replace_image or operation != "upgrade" or name != "runtimes.json" or len(saved) != 1
+                    or len(values) != 1 or dict(saved[0], image=values[0]["image"]) != values[0]):
+                raise ValueError("keep the approved runtime and destination during upgrade")
+            backup = path.with_name("runtimes.previous.json")
+            if backup.is_symlink():
+                raise ValueError("restore private installation files")
+            replaced = path, backup, prior, json.dumps(values).encode()
         if prior is None:
             atomic_save(path, json.dumps(values).encode())
     install(*args, source, pin)
+    if replaced:
+        # A failed installation keeps the old image. The same request finishes a stopped save.
+        path, backup, prior, data = replaced
+        atomic_save(backup, prior, backup.read_bytes() if backup.exists() else None)
+        atomic_save(path, data, prior)
     return status(*args)
 
 
@@ -1845,7 +1864,8 @@ def local_profile(profile, pair):
 
 def command_line():
     import argparse
-    parser = argparse.ArgumentParser()
+    # A shortened option would pass the permission rule that asks about --replace-image.
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     setup = ("setup", "adopt", "upgrade", "migrate")
     parser.add_argument("action", choices=(*setup, "prove", "status", "review", "pr", "decide", "readiness"))
     for root in ("home", "project", "team"):
@@ -1856,6 +1876,7 @@ def command_line():
     parser.add_argument("--feature")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--base")
+    parser.add_argument("--replace-image", metavar="ID")
     opts = parser.parse_args()
     args = opts.home, opts.project.resolve(strict=True), opts.team.resolve(strict=True)
     if opts.action in setup:
@@ -1863,16 +1884,24 @@ def command_line():
             raise ValueError("require an independent checkout and approved revision")
         profile = json.loads(sys.stdin.readline())
         selected = policy(*args) if opts.action == "upgrade" else opts.mode
+        replacement = opts.replace_image
+        if replacement is not None and (opts.action != "upgrade" or profile or selected == "authenticated"):
+            raise ValueError("replace the image alone, in the upgrade of a local installation")
         if selected != "authenticated":
             if opts.action == "upgrade" and not profile:
                 record = opts.home / "runtimes.json"
                 if record.is_symlink():
                     raise ValueError("restore the private worker profile")
                 profile["runtimes"] = json.loads(record.read_bytes())
+                if replacement is not None:
+                    if len(profile["runtimes"]) != 1:
+                        raise ValueError("replace the image of a single saved runtime")
+                    profile["runtimes"] = [dict(profile["runtimes"][0], image=replacement)]
             profile = local_profile(profile, roots(*args))
         require_proof(opts.home, opts.source, opts.pin)
         return configure(*args, opts.source, opts.pin, operation=opts.action, mode=opts.mode,
-                         runtimes=profile.get("runtimes", []), github=profile.get("github"))
+                         runtimes=profile.get("runtimes", []), github=profile.get("github"),
+                         replace_image=replacement is not None)
     if opts.action == "prove":
         roots(*args)
         if not opts.source or not opts.pin:

@@ -499,7 +499,9 @@ Example:
 
 ## handoff / relay
 Save where things stand in `docs/handoff.md`, so that another session can
-continue. Commits only that note.
+continue. If a lesson about the workflow is new, also adds it to
+`docs/lessons-learned.md`. Commits only these two files, with any uncommitted
+lesson that is already there.
 
     /anchor handoff [note]
 

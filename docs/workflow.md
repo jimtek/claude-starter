@@ -73,6 +73,8 @@ A hotfix repairs something that is broken or does not work as expected. It adds
 no new feature. It can also repair an issue that an audit found, such as
 `/doctor`, or an instruction for Claude. Only a request that contains `--hotfix`
 is a hotfix. If such a request asks for a new feature, name `/anchor spec-feature`.
+If the request itself says that the owner wants the feature as a hotfix, make it.
+Then the commit message says that the hotfix adds a feature.
 
 1. Make the fix. Write no spec, plan or task. A new failing test is not needed.
 2. Run the existing tests with `scripts/run-checks.sh`. If a test fails, do not
@@ -197,7 +199,7 @@ This section overrides every other rule on blockers, acceptance and review round
   (`git log -p -- <feature>/tasks.md`, which record the linked round, revision,
   finding ID, resolution, tested hashes and observed results, including
   verification-only tasks on unchanged code), `- Evidence T<N>: ...` lines
-  under `Reviews`, and `- Accepted <code hash> round <round> I<N>: <finding and
+  under `Reviews` (each on one line, added before the review that covers it), and `- Accepted <code hash> round <round> I<N>: <finding and
   user's reason>` lines after the entry's finding details.
 - **Blockers, decisions, deferrals and next steps.** Group related problems
   with one cause or fix, and keep Nits to one short line (nits are optional).
@@ -523,6 +525,32 @@ outside the project, and change the last line for the project's tools:
     RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
     RUN pip install --no-cache-dir pytest ruff
 
+The container mounts the project read-only. Only the temporary folder is
+writable. Keep the packages in the image, outside the project folder, and point
+each tool cache to the temporary folder. If a tool writes in the project folder
+or looks for the packages there, let `scripts/run-checks.sh` copy the project
+to the temporary folder first and run the checks in the copy. The copy has only
+the files from Git, so link the package folder of the image into it. Leave out
+the link if the tools find the packages without it, such as through the `PATH`.
+Start the lines that copy with a test that the folder is not writable, so that
+a run on your computer does not change. Stop with a message when the lock file
+of the project differs from its copy in the image, because then the image is
+out of date. Example, with the packages of the image in `/opt/deps`:
+
+    if [ ! -w . ]; then
+      cmp -s <lock file> /opt/deps/<lock file> ||
+        { echo "The lock file changed. Build a new worker image." >&2; exit 2; }
+      work=$(mktemp -d) && cp -R . "$work" && cd "$work" || exit 2
+      ln -s /opt/deps/<package folder> <package folder> || exit 2
+    fi
+
+In a companion the checks also read the team's repo beside it. There, copy the
+folder that holds both, compare the lock file of the team's repo, and link the
+packages into the team's repo:
+
+    work=$(mktemp -d) && cp -R ../. "$work" && cd "$work/${PWD##*/}" || exit 2
+    ln -s /opt/deps/<package folder> ../<team folder>/<package folder> || exit 2
+
 For another stack, start from its image and install `git` and `python3` in the
 same way. Show the user the file. After their approval, build it and read its ID,
 with `--context` after `docker` if they approved another context:
@@ -533,6 +561,19 @@ with `--context` after `docker` if they approved another context:
 The user approves the full ID that starts with `sha256:`. A new build has a new
 ID and needs a new approval. Check it with
 `python3 scripts/setup_status.py --early --image <ID>`.
+
+A new image is due when the lock file of the project changes, or when a check
+needs a tool or a version that the image lacks. Build it and get the user's
+approval of its full ID. Then run the `upgrade` installation with the installed
+pin, an empty object as its input and `--replace-image <ID>` at the end of the
+command. Write the full ID there, not a variable, because Claude Code shows this
+command to the user and asks before it runs. The controller
+checks that Docker holds this exact image. It changes only the image in the
+saved profile and keeps the old profile in `runtimes.previous.json` beside it.
+It refuses each other change. If the installation fails, the old image stays in
+use: run the same command again. Never edit the saved profile by hand. Then run
+`python3 scripts/setup_status.py --full`. The next pull request runs the full
+checks again, because the saved proof belongs to the old image.
 
 ### Checking the starter as the team repo
 
@@ -1019,8 +1060,10 @@ Use `/anchor parallel status` to inspect an interruption.
 ## Sessions
 - `docs/handoff.md` is loaded into every session. Claude adds decisions, failed
   attempts and open questions to it as you work.
-- Before stopping partway, type `/anchor handoff`. It rewrites the note and commits
-  it alone. Unfinished work stays uncommitted, and nothing is pushed.
+- Before stopping partway, type `/anchor handoff`. It rewrites the note, adds
+  each new lesson about the workflow to `docs/lessons-learned.md` and commits only
+  these two files. An uncommitted lesson that is already there goes into the same
+  commit. Unfinished work stays uncommitted, and nothing is pushed.
 - If a session ends without it, the note may be incomplete: check `git status`.
 - To continue a range after a session ends, type the same range in a new session, also
   in Codex or Antigravity. In Codex, start the command with `$anchor`. It confirms that
@@ -1361,7 +1404,7 @@ rules override the other files. What each command writes:
 | `/anchor build-feature` | progress in `tasks.md` and CLAUDE.md, and the sequence in `plan.md`, after the code; for verification-only tasks on unchanged code, commit proof in the companion only | the tests and the code, in separate commits, and a stub if needed; nothing for verification-only tasks on unchanged code; checks can write build output |
 | `/anchor spec-review` | append the dated review entry and findings, including final `Scope:`, any `Previous:` link and resolution lines to `tasks.md`, uncommitted, and confirm the round and location | verify reports and decisions in the registered mode, use protected Git and isolated checks on committed snapshots for final review |
 | `/anchor open-pr` | commit the approved review entry, resolutions, finding details, non-blocking decisions and current pointers; on return, restore saved pointers and handoff | verify each commit and mode-specific record with protected Git and isolated checks, recheck the pin, both heads and review evidence, then publish the verified feature branch; return to the paused branch after consent |
-| `/anchor handoff` | `docs/handoff.md` | nothing |
+| `/anchor handoff` | `docs/handoff.md`, and `docs/lessons-learned.md` for a lesson about the workflow | nothing |
 | `/anchor lesson-learned` | `docs/lessons-learned.md` | nothing |
 | `/anchor diagnose`, `/anchor feedback`, `/anchor explain`, `/anchor security-review` | nothing | nothing |
 | `/anchor retro` | `docs/lessons-learned.md`, `REVIEW.md` and CLAUDE.md, after you agree | nothing |

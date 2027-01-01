@@ -133,7 +133,8 @@ runner. Never supply a companion preview for a team change.
    expected time and let me choose: look for the proof again, run the tests here
    with `prove --run`, or stop with a red part. Then run the `upgrade`
    installation with the saved image and Docker socket. If it refuses, show me
-   why. An active controller stays as it is. Report mode, pin and retry command.
+   why. To replace the worker image, follow “Build a worker image” in
+   docs/workflow.md after I approve the full ID of the new image. An active controller stays as it is. Report mode, pin and retry command.
    Then run `python3 scripts/setup_status.py --upgrade` and show me the whole
    table. This requests readiness. Keep the full checks in step 6. An older
    runner or an absent or empty smoke command gives full checks in the table

@@ -953,8 +953,8 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                            setup=[["true"]], readiness=[["true"]], cpus=8)
             record, backup = home / "runtimes.json", home / "runtimes.previous.json"
 
-            def invoke(data, available=True, action="upgrade"):
-                argv = ["ctl", action, *map(str, args), "--source", str(source), "--pin", pin]
+            def invoke(data, *options, available=True, action="upgrade"):
+                argv = ["ctl", action, *map(str, args), "--source", str(source), "--pin", pin, *options]
                 found = patch.object(anchor_worker, "select_runtime") if available else patch.object(local, "status")
                 with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(json.dumps(data))), \
                         patch.object(local, "require_proof"), found:
@@ -969,17 +969,21 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
                 ("another changed field", lambda: local.configure(
                     *args, source, pin, operation="upgrade", runtimes=[dict(runtime, image=new, cpus=4)],
                     replace_image=True)),
-                ("a tag", lambda: invoke(dict(replace_image="worker:latest"))),
-                ("no ID", lambda: invoke(dict(replace_image=None))),
-                ("an empty ID", lambda: invoke(dict(replace_image=""))),
-                ("a short ID", lambda: invoke(dict(replace_image="sha256:" + "b"*12))),
-                ("more keys", lambda: invoke(dict(replace_image=new, image=new))),
-                ("an image that Docker lacks", lambda: invoke(dict(replace_image=new), available=False)),
-                ("a setup action", lambda: invoke(dict(replace_image=new), action="migrate")),
+                ("a tag", lambda: invoke({}, "--replace-image", "worker:latest")),
+                ("no ID", lambda: invoke({}, "--replace-image")),
+                ("an empty ID", lambda: invoke({}, "--replace-image", "")),
+                ("a short ID", lambda: invoke({}, "--replace-image", "sha256:" + "b"*12)),
+                ("more input", lambda: invoke(dict(image=new), "--replace-image", new)),
+                ("an image that Docker lacks", lambda: invoke({}, "--replace-image", new, available=False)),
+                ("a setup action", lambda: invoke({}, "--replace-image", new, action="migrate")),
+                # The permission question reads the command, so the image must be visible there in full.
+                ("an image in the private input", lambda: invoke(dict(runtimes=[dict(runtime, image=new)]))),
+                ("a request in the private input", lambda: invoke(dict(replace_image=new))),
+                ("a shortened option", lambda: invoke({}, "--replace-i", new)),
             )
             for name, attempt in refused:
                 with self.subTest(layout=team.name, refused=name):
-                    with self.assertRaises(ValueError):
+                    with self.assertRaises((ValueError, SystemExit)), patch.object(sys, "stderr", io.StringIO()):
                         attempt()
                     self.assertEqual(record.read_bytes(), first)
                     self.assertFalse(backup.exists())
@@ -987,7 +991,7 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             with self.subTest(layout=team.name, stopped="the installation"):
                 with patch.object(local, "install", side_effect=ValueError("no space")):
                     with self.assertRaisesRegex(ValueError, "no space"):
-                        invoke(dict(replace_image=new))
+                        invoke({}, "--replace-image", new)
                 self.assertEqual(record.read_bytes(), first)
                 self.assertFalse(backup.exists())
             save = local.atomic_save
@@ -998,13 +1002,13 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
             with self.subTest(layout=team.name, stopped="the save after the installation"):
                 with patch.object(local, "atomic_save", side_effect=stop_at_profile):
                     with self.assertRaisesRegex(OSError, "no space"):
-                        invoke(dict(replace_image=new))
+                        invoke({}, "--replace-image", new)
                 self.assertEqual(record.read_bytes(), first)
                 self.assertNotEqual((home / "current").read_bytes(), active)
             # The same request then finishes the replacement.
             for _ in range(2):
                 with self.subTest(layout=team.name, replaced=_):
-                    self.assertEqual(invoke(dict(replace_image=new))["mode"], "local")
+                    self.assertEqual(invoke({}, "--replace-image", new)["mode"], "local")
                     self.assertEqual(json.loads(record.read_text()), [dict(runtime, image=new)])
                     self.assertEqual(backup.read_bytes(), first)
             self.assertEqual(invoke({})["mode"], "local")
@@ -1015,9 +1019,9 @@ print(json.dumps(dict(q, isolated=True, clean=True, status="passed")))
         for team in (self.project, self.team):
             args = self.root / ("auth-image-" + team.name), self.project, team
             local.register(*args, mode="authenticated")
-            argv = ["ctl", "upgrade", *map(str, args), "--source", str(source), "--pin", pin]
-            data = json.dumps(dict(replace_image="sha256:" + "b"*64))
-            with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO(data)), \
+            argv = ["ctl", "upgrade", *map(str, args), "--source", str(source), "--pin", pin,
+                    "--replace-image", "sha256:" + "b"*64]
+            with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO("{}")), \
                     patch.object(local, "require_proof"), self.assertRaises(ValueError):
                 local.command_line()
             self.assertFalse((args[0] / "runtimes.json").exists())

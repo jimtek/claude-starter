@@ -9,13 +9,21 @@ in this file.
    changes. Fetch the default branch and the remote branch. Each commit that the
    fetched `origin/<default branch>` does not have needs a `Hotfix: <reason>` line, except a merge of
    the default branch. Otherwise name the commit and stop.
-2. Find the report of `/anchor review --hotfix` in this session. Its outcome must
-   be **Review passed**, and its head must be the present head. If not, name
+2. Find the report of `/anchor review --hotfix` in this session. Its head must be
+   the present head. If not, or after **Verification incomplete**, name
    `/anchor review --hotfix` and stop. A user's word does not replace the report.
+   After **Review passed** go on. After **Changes required** or **Decision
+   required** [the owner decides](../../../../docs/workflow.md#the-owner-decides).
+   For each open Important finding say what can happen, how likely it is, the worst
+   result, the cost of a fix and your recommendation. Ask me to fix it now, park it
+   or accept it. If I want a fix now, ask for a request with `--hotfix` and stop.
 3. Run `scripts/run-checks.sh`. Stop on a failure.
 4. Show the remote, base branch, source branch, head, commits, title and body. Say
    in the body that this is a hotfix, what was broken, which checks passed and what
-   no test covers. In a companion keep private paths and spec IDs out. Ask once for
+   no test covers. If I parked or accepted a finding, add the section “Known issues
+   and risks” from step 3 of “Feature publication” directly before Risk. Count the
+   findings yourself, because the controller does not run. No `tasks.md` holds
+   these decisions, so this section is their record. In a companion keep private paths and spec IDs out. Ask once for
    approval to push and to open or update this PR. Stop here for the answer. An
    earlier request is not this approval. If I say no, push nothing.
 5. After a yes, check that the head and the remote branch did not change. Push only
@@ -169,15 +177,16 @@ update one PR. The user merges it.
    stop and request a fresh full review with `/anchor review <spec folder>`.
    Check `Blockers:` on the `Scope:` line and the blocker
    classes: unmet criteria, regressions, security issues, data-loss risks and
-   missing required proof. Acceptance cannot waive a blocker. Never offer or
-   record acceptance for a blocker. If any blocker remains in the latest
-   final entry, explain why it blocks publication, name
-   `/anchor chart <finding>` and stop. For each non-blocking Important finding
+   missing required proof. [The owner decides](../../../../docs/workflow.md#the-owner-decides)
+   on each blocker: fix now, park or accept. Record a decision to park or accept
+   a blocker in the same way as each other decision. If a blocker without a
+   decision remains in the latest final entry, give the risk and one recommendation, name
+   `/anchor chart <finding>` and stop. For each other Important finding
    without a matching decision, use the saved details or verified report to
    offer `/anchor chart <finding>` or ask for the user's explicit decision and
    reason for that finding. If a finding is unclear, request the report or
    `/anchor review <spec folder>`. Require an explicit decision for every
-   non-blocking Important finding before asking to publish. Never interpret
+   Important finding before asking to publish. Never interpret
    approval to publish as acceptance of a finding. Before the local save,
    have the host capture the authenticated decision first. Recover the
    matching event on retry and complete only the missing save. If no
@@ -185,7 +194,7 @@ update one PR. The user merges it.
    writing decisions; on a concurrent conflict in `tasks.md` or revisions,
    stop and show the differences. If writing `tasks.md` fails, explain the
    reason and exact retry steps, and stop. After the final entry and its
-   details, record each explicitly accepted non-blocking finding in ID order
+   details, record each parked or accepted finding in ID order
    as `- Accepted <code hash> round <round> I1: <finding and user's reason>`.
    Preserve earlier entries and matching decisions on retry, and confirm the
    round and `<spec folder>/tasks.md` under `Reviews` when saving decisions.
@@ -193,8 +202,25 @@ update one PR. The user merges it.
    evidence, risk and rollback limits. For an Accelerated feature, explain
    in Risk how any material limitation from deferred work affects users.
    Use public behavior, such as “Users must start each export manually.”
-   Omit minor ideas. Keep private findings and decision reasons out of
-   both the title and body. In Testing, list each manual check
+   If a parked or accepted finding is open, add this section directly before
+   Risk. The controller checks the heading and its count, and names the count
+   if it is wrong. Without an open finding, leave the section out.
+
+       ## Known issues and risks: 2 open from the review
+       | Issue | Probability | Decision |
+       |---|---|---|
+       | <what can happen> | About 1% in 100 exports. Estimate: <basis> | Parked <date>: <reason> |
+       | <what can happen> | Unknown: <why there is no estimate> | Accepted <date>: <reason> |
+
+   Give each open finding one row. Say what the probability refers to and its
+   basis. Never invent a number. The probability decides nothing. In a
+   companion write each row in new, public words, because the controller
+   refuses text copied from a review or a saved decision. One repeated sentence
+   is enough. If a later change fixed a finding but no review resolved it, the
+   controller still counts it. Keep its row and say that it is fixed. Add that no
+   review checked the fix, or that a later review did not report the finding again.
+   Omit minor ideas. Never copy the private text of a finding or a decision
+   reason into the title or body. In Testing, list each manual check
    from the plan's Test strategy. Give its observed result for this candidate,
    or mark it pending and say what remains to be checked. In a
    companion keep private paths, spec IDs and companion review history out of

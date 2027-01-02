@@ -17,6 +17,10 @@ for a fix” in docs/workflow.md before editing pointers or feature files. Use
 that checkout and folder throughout.
 
 ## Round 3 stop
+[The owner decides](../../../../docs/workflow.md#the-owner-decides) overrides
+each limit in this file on blockers, acceptance and rounds. Give the risk and
+one recommendation. Then follow the owner's choice.
+
 For a direct fix request, planning or a linked build, first match the
 finding using step 1. Check the target before a build referral, a resume
 shortcut or any task, test or code edit.
@@ -128,12 +132,12 @@ this action asks for approval or directs a stop for review of a draft or tests.
      action, and list them. One task fixes and tests them all.
    - Check `Blockers:` on the entry's `Scope:` line and the blocker classes:
      unmet criteria, regressions, security issues, data-loss risks and
-     missing required proof. Acceptance cannot waive a blocker in any round.
-     Never offer or record acceptance for a blocker.
+     missing required proof. The owner decides on a blocker in the same way
+     as on each other finding: fix now, park or accept.
    - Honor valid decisions. Apply the [round 3 stop](#round-3-stop) to
      the current open occurrence, tracing forward from the requested ID.
    - If I choose acceptance, require a separate explicit decision and reason
-     for each non-blocking Important finding. For a final decision read
+     for each Important finding. For a final decision read
      the installed `status` first.
      Stop if the registration, original or mode cannot be verified.
      - Local mode. Follow “Local final reviews” in the trusted workflow.

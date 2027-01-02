@@ -214,7 +214,7 @@ def check_entry(record, lines, latest, defined, successor_tasks, position):
     if summary != "nothing to fix":
         counts = COUNTS.fullmatch(summary)
         # One Important finding can account for several unmet criteria.
-        if not counts or (int(counts[1]) and (latest or not int(counts[2]))):
+        if not counts or (int(counts[1]) and not int(counts[2])):
             raise ValueError("unmet criterion or invalid review summary")
         unmet = int(counts[1])
         expected = dict(zip("IPDN", map(int, counts.groups()[1:])))
@@ -278,8 +278,6 @@ def check_entry(record, lines, latest, defined, successor_tasks, position):
     if blockers:
         if len(set(blockers)) != len(blockers) or any(int(b[1:]) > seen["I"] for b in blockers):
             raise ValueError("invalid blocker IDs")
-        if latest:
-            raise ValueError("resolve every blocker before publication")
     blocked = {cid for f in findings.values() if f.blocker for cid in f.criteria}
     if blocked - defined or unmet > len(blocked):
         raise ValueError("unresolved blocker without verifiable criteria: require a full review")
@@ -298,9 +296,10 @@ def check_entry(record, lines, latest, defined, successor_tasks, position):
         accepted.add(key)
         finding = findings.get(key)
         if finding:
-            if finding.blocker:
-                raise ValueError(f"entry {position} {key}: cannot accept a blocker")
             finding.accepted = True
+    # The owner decides on each finding. A blocker without a decision still stops publication.
+    if latest and not accepted.issuperset(blockers):
+        raise ValueError(("unmet criterion, " if unmet else "") + "resolve every blocker before publication")
     if latest and len(accepted) != expected["I"]:
         raise ValueError("each important finding needs its recorded user decision")
     if not findings and len(accepted) != expected["I"]:
@@ -323,10 +322,8 @@ def check_successor(position, findings, scope, successor, resolutions):
                    if item.criteria == finding.criteria and item.description == finding.description]
         label = "unresolved blocker" if finding.blocker else "unresolved important finding"
         context = f"entry {position}: {label} {key}"
-        if sum((finding.accepted, bool(matches), key in resolutions)) > 1:
+        if matches and key in resolutions:
             raise ValueError(f"{context}: conflicting outcomes")
-        if finding.accepted:
-            continue
         if matches:
             if (len(matches) != 1 or matches[0] in carried
                     or finding.blocker != successor[matches[0]].blocker):
@@ -334,12 +331,39 @@ def check_successor(position, findings, scope, successor, resolutions):
             carried.add(matches[0])
             continue
         if key not in resolutions:
+            # A decision never closes a finding, but a later review can leave it out.
+            if finding.accepted:
+                continue
             raise ValueError(f"{context}: missing resolution, require a full review")
         if resolutions[key] != finding.criteria:
             raise ValueError(f"{context}: resolution criteria changed")
         missing = finding.criteria - scope
         if missing:
             raise ValueError(f"{context}: missing " + ", ".join(sorted(missing)))
+
+
+def open_findings(tasks):
+    """Count the decided findings that no later review resolved. The same text is one finding."""
+    _, lines, _ = split_reviews(tasks)
+    names, still = {}, set()
+    for start, stop, record in review_entries(lines):
+        if not record:
+            continue
+        link, texts = None, []
+        for line in lines[start:stop]:
+            if match := re.fullmatch(rf"  - Previous: entry [1-9]\d*, round ([1-9]\d*), at ({HASH})(?:, .*)?", line):
+                link = match[2], match[1]
+            elif link and (match := RESOLUTION.fullmatch(line)):
+                still.discard(names.get((*link, match[1])))
+            elif (match := FINDING.fullmatch(line)) and match[1] == "I":
+                text = match[3], match[4]
+                names[record[3], record["round"], "I" + match[2]] = *text, texts.count(text)
+                texts.append(text)
+            elif match := re.fullmatch(rf"- Accepted {record[3]} round {record['round']} (I[1-9]\d*): \S.*", line):
+                # An older summary has no finding text, so its ID stands for it.
+                key = record[3], record["round"], match[1]
+                still.add(names.setdefault(key, key))
+    return len(still)
 
 
 def check_history(repo, path, reviewed, target, prior, final_lines):

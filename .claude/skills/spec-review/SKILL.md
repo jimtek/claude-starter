@@ -76,7 +76,8 @@ new test, as a finding.
 - Report as “Report” says, with no review entry, round or task range. The outcome
   is **Verification incomplete**, **Changes required**, **Decision required** or
   **Review passed**. For **Changes required** the next command is a new request
-  with `--hotfix`. For **Review passed** it is `/anchor pr --hotfix`.
+  with `--hotfix`, or `/anchor pr --hotfix` if the owner parks or accepts each open
+  finding. For **Review passed** it is `/anchor pr --hotfix`.
 
 ## What to cover
 For a final review use the supplied final round. Check it against the last
@@ -184,7 +185,7 @@ Require exactly one outcome for each preceding Important finding:
 - Carry it forward with the same criteria, description and blocker status.
   Renumber it in report order. Give the earlier round and ID outside the
   copied line. Never combine two carries because they share a criterion.
-- Honor the user's recorded decision for that non-blocking finding.
+- Honor the user's recorded decision for that finding, also for a blocker.
   If the conditions broke, leave the decision on its original entry and
   report the newly exposed risk with the new evidence.
 
@@ -386,7 +387,8 @@ Use `git diff` to distinguish an existing defect from a regression.
 
 In a final review, mark every Important finding for an unmet criterion,
 regression, security issue, data-loss risk or missing required proof as
-**Blocker**. Even a P2 proof gap blocks publication. First investigate
+**Blocker**. Even a P2 proof gap blocks publication. This class is strong advice.
+[The owner decides](../../../docs/workflow.md#the-owner-decides). First investigate
 a suspected failure as described below. An unresolved suspicion alone
 does not establish a blocker.
 
@@ -583,11 +585,11 @@ choices in the applicable row and recommend one.
 
 | Important finding | Choices |
 |---|---|
-| Blocker | Fix it or change the approach. Acceptance cannot waive it. |
+| Blocker | Fix it, change the approach, park it or accept the risk. [The owner decides](../../../docs/workflow.md#the-owner-decides). |
 | Unconfirmed | Run the named check or accept with a reason. |
 | Other | Fix it, change the approach or accept as a known limit. |
 
-Each non-blocking Important finding needs an explicit user decision.
+Each Important finding needs an explicit user decision.
 Offer no choices for Pre-existing, Diagram or Nit findings.
 
 Compare the diff with the high-risk areas in REVIEW.md and the rules or

@@ -102,16 +102,17 @@ Examples:
 
 For an eligible final finding, check the registered mode. Local planning
 uses the installed `decide` command with the original key, finding ID and
-your reason. Restricted projects require authenticated decisions. Neither
-mode permits accepting a blocker.
+your reason. Restricted projects require authenticated decisions. The owner
+can decide to park or accept a blocker in the same way. See “The owner decides”
+in docs/workflow.md. It overrides the other limits on blockers.
 
 For a review finding, `chart` rereads `spec.md`, `plan.md` and `tasks.md`,
 matches the saved dated entry and ID (completing an unfinished trailing save
 from the verified report first if needed), and links the fix task to the round,
 revisions, ID, criteria and expected proof in the task completion commit.
 Blockers (`Blockers:` on `Scope:`, or unmet criteria, regressions, security
-issues, data-loss risks and missing required proof) cannot be accepted in any
-round. Only a non-blocking Important finding can have an individual
+issues, data-loss risks and missing required proof) need a fix or the owner's
+decision in every round. Each Important finding can have an individual
 `- Accepted ...` decision. Anchor preserves earlier entries and decisions
 and confirms the round and `<spec folder>/tasks.md` under `Reviews`.
 
@@ -121,7 +122,8 @@ saved diagram to a correction even before the first final review.
 
 From final round 2, Anchor drafts no fix task for a blocker on a plain
 request. It names three choices: a smaller promise, a removed part or
-to park the feature. Your order for one more fix round still works.
+to park the feature. Your order for one more fix round still works. Your
+decision to fix, park or accept a finding overrides this limit.
 
 From round 3, fixing an Important finding requires agreement on one
 change of approach before edits or a build referral. Anchor reuses that
@@ -375,7 +377,7 @@ in `tasks.md` (uncommitted) and confirms the round and location.
 - **Authenticated report sources.** For restricted installations follow “Authenticated review evidence” in docs/workflow.md.
   Verify earlier reports and decisions independently. Keep unverifiable
   reports as history and start a fresh full base. Renew only missing
-  decisions for open non-blocking findings. Save authenticated events
+  decisions for open findings. Save authenticated events
   first and finish only the missing save on retry. Use protected Git
   and isolate all candidate hooks. Stop if the host cannot enforce this.
 - **Focused resolutions.** At each link, check every Important finding in
@@ -399,8 +401,8 @@ in `tasks.md` (uncommitted) and confirms the round and location.
   For a summary, check matching decisions or linked tasks in `tasks.md`.
   Even with zero unmet criteria, check the original evidence for blockers.
   Unmet criteria, regressions, security issues, data-loss risks and missing
-  required proof are **blockers** (`Blockers:` on `Scope:`) and
-  cannot be waived; other Important findings require individual user decisions.
+  required proof are **blockers** (`Blockers:` on `Scope:`).
+  Each Important finding needs a fix or the owner's individual decision.
   In a final review, agreed deferrals stay deferred unless they expose a
   material risk. An Accelerated review still checks for defects and missing
   proof. `Scope question:` lines pause before saving consequential scope
@@ -518,7 +520,7 @@ reuse all verified groups, including mandatory checks, when only approved
 bookkeeping differs. Uncertain check proof requires a full isolated run.
 Missing review authority blocks publication.
 For Accelerated features, Risk describes how material deferrals affect
-users. Private findings and decision reasons stay out of the PR.
+users. The private text of findings and decisions stays out of the PR.
 Run the action again to update the same PR or check its current CI status.
 
     /anchor open-pr [spec folder]
@@ -526,6 +528,7 @@ Run the action again to update the same PR or check its current CI status.
 
 With `--hotfix`, first run `/anchor review --hotfix` in the same session. You
 approve the shown text before the push. The controller's isolated checks do not run.
+You can park or accept an open finding there. The PR then lists it.
 
 The host supplies the trusted source, full pin, isolated worker, Git
 policy and mode-specific evidence. Check every commit against every
@@ -558,8 +561,8 @@ If the chain relies
 on an older `all tasks` entry with unmet criteria, stop and request a fresh
 full review with `/anchor review <spec folder>`. Blockers (`Blockers:`
 on `Scope:`, or unmet criteria, regressions, security issues, data-loss risks
-and missing required proof) block publication and cannot be waived. Each
-non-blocking Important finding requires its own explicit
+and missing required proof) block publication until the owner decides on them.
+Each Important finding requires its own explicit
 `- Accepted <code hash> round <round> I<N>: <finding and user's reason>`
 decision; approval to publish never counts as acceptance. Retries reread
 records and revisions, preserve earlier reviews and matching decisions, stop

@@ -54,6 +54,52 @@ class StarterCI(unittest.TestCase):
         plain = 'python3 -IS "$source/scripts/anchor_local.py" upgrade h p t --source s --pin p'
         self.assertFalse(any(fnmatchcase(plain, rule) for rule in rules))
 
+    def test_decisions_and_pull_requests_ask_in_each_form_of_the_command(self):
+        rules = json.loads((HERE.parent / ".claude/settings.json").read_text())["permissions"]["ask"]
+        rules = [rule[5:-1] for rule in rules if rule.startswith("Bash(")]
+        controllers = ("/x/anchor_local.py", '"/x y/anchor_local.py"', '"$source/scripts/anchor_local.py"',
+                       '"$controller"', "$controller", '"${controller}"')
+        for controller in controllers:
+            for action in ("decide", "pr"):
+                for command in (f'python3 -IS {controller} {action} "$home" p t --base main',
+                                f'python3 -IS {controller} --base main {action} "$home" p t',
+                                f"echo '[]' | python3 {controller} {action} h p t --base main"):
+                    with self.subTest(command=command):
+                        self.assertTrue(any(fnmatchcase(command, rule) for rule in rules))
+            for action in ("status", "review", "prove", "readiness", "upgrade"):
+                command = f'python3 -IS {controller} {action} "$home" p t --base main'
+                with self.subTest(command=command):
+                    self.assertFalse(any(fnmatchcase(command, rule) for rule in rules))
+        for command in ("gh pr view 5", "python3 scripts/test_pr_candidate.py", "git diff scripts/anchor_local.py",
+                        "grep -n decide scripts/anchor_local.py", "python3 .github/controller_groups.py 1",
+                        'git commit -m "Let the controller decide on a pr of the owner"'):
+            with self.subTest(command=command):
+                self.assertFalse(any(fnmatchcase(command, rule) for rule in rules))
+
+    def test_documented_decision_and_pull_request_row_share_no_sentence(self):
+        import controller_groups  # It adds the scripts folder to the path.
+        import anchor_local
+        rules = (HERE.parent / "docs/workflow.md").read_text().split("\n## The owner decides\n")[1].split("\n## ")[0]
+        rows = re.findall(r"^ +(\| <what can happen> \|.*)$",
+                          (HERE.parent / ".claude/skills/anchor/actions/pr.md").read_text(), re.M)
+        self.assertEqual(len(rows), 2)
+        form = re.search(r"`(parked <date>[^`]*)`", rules)
+        self.assertIsNotNone(form, "rule 4 shows no form of a saved decision")
+        words = {"<date>": "2026-12-31", "<what can happen>": "Two rows are lost", "<basis>": "one report",
+                 "<estimate and basis>": "about 1% in 100 exports from one report",
+                 "<why there is no estimate>": "nobody reported it", "<reason>": "few people export"}
+
+        def fill(text):
+            return re.sub("<[^>]+>", lambda match: words[match[0]], text)
+
+        def refused(reason):
+            record = f"- Accepted {'f' * 40} round 1 I1: {reason}"
+            return [anchor_local.copies_private_record(HERE, "HEAD", fill(row), set(), set(), [record]) for row in rows]
+
+        self.assertEqual(refused(fill(form[1])), [False, False])
+        # The check still refuses a repeated sentence.
+        self.assertEqual(refused("parked 2026-12-31. About 1% in 100 exports. Few people export."), [True, True])
+
     def test_suite_inventory_and_protections(self):
         self.assertEqual(set(JOBS), {*REQUIRED, "checks"})
         self.assertIn("on: pull_request\n", WORKFLOW)

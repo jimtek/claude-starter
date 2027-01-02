@@ -485,8 +485,8 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "important finding I1: missing resolution"):
                 verifier.check_successor(1, prior, scope, current, {})
             attempt = details + [f"- Accepted {follow[3]} round 4 I1: limited release"]
-            with self.assertRaisesRegex(ValueError, "entry 2 I1: cannot accept a blocker"):
-                verifier.check_entry(follow, attempt, False, defined, "", 2)
+            _, _, decided, _ = verifier.check_entry(follow, attempt, True, defined, "", 2)
+            self.assertTrue(decided["I1"].blocker and decided["I1"].accepted)
 
     def test_unconfirmed_finding_requires_decision_or_proof(self):
         """AC6, AC11: distinguish the suspicion from a confirmed data-loss blocker."""
@@ -1212,9 +1212,11 @@ class CandidateTests(unittest.TestCase):
         candidate = self.scoped_review()
         self.assertEqual(self.verify(True).stdout.strip(), "Verified code commit " + candidate)
 
-    def test_blockers_cannot_be_accepted(self):
-        self.scoped_review(blockers="I1", finding="Regression in demo", accept=True)
+    def test_blockers_need_the_decision_of_the_owner(self):
+        self.scoped_review(blockers="I1", finding="Regression in demo")
         self.assertIn("blocker", self.verify(False).stderr)
+        self.scoped_review(blockers="I1", finding="Regression in demo", accept=True)
+        self.verify(True)
 
     def test_new_full_review_needs_individual_decisions(self):
         self.scoped_review(finding="Limited support")
@@ -1476,7 +1478,7 @@ class CandidateTests(unittest.TestCase):
             "unknown": ((column, zone, "I3 [AC2]: checked"), "I3", "unknown"),
             "changed": ((column, "I2 [AC1]: UTC passed"), "I2", "criteria"),
             "empty": ((column, "I2 [AC2]:   "), "I2", "proof"),
-            "accepted and resolved": ((column, zone), "I2", "conflict"),
+            "accepted and resolved": ((column, zone), None, None),
             "carried and resolved": ((column, zone), "I2", "conflict"),
             "decision": ((column,), None, None),
             "both": ((column, zone), None, None),
@@ -1522,13 +1524,10 @@ class CandidateTests(unittest.TestCase):
                                        resolved=("I1 [AC2]: retry kept both files",))
                 if case.startswith("middle"):
                     self.finding_entry(code, 3, "AC2", second, position=2, proof="retry passed")
-                if case in ("latest", "middle", "middle open", "waiver"):
+                if case in ("latest", "middle", "middle open"):
                     error = self.verify(False).stderr
-                    if case == "waiver":
-                        self.assertIn("cannot accept a blocker", error)
-                    else:
-                        for detail in ("entry 1", "I2", "missing"):
-                            self.assertIn(detail, error)
+                    for detail in ("entry 1", "I2", "missing"):
+                        self.assertIn(detail, error)
                     self.finding_entry(code, 4 if case.startswith("middle") else 3, full)
                 self.verify(True)
 
@@ -1628,7 +1627,7 @@ class CandidateTests(unittest.TestCase):
             "resolved": ((notes,), "I1", 0, (), (fixed,), None),
             "with named blocker": (both, "I1, I2", 1, (), (fixed, "I2 [AC2]: export passed"), None),
             "dropped": ((notes,), "I1", 0, (), (), ("entry 1", "I1", "missing resolution")),
-            "waived": ((notes,), "I1", 0, (1,), (fixed,), ("entry 1", "I1", "cannot accept a blocker")),
+            "waived": ((notes,), "I1", 0, (1,), (fixed,), None),
             "criteria changed": ((notes,), "I1", 0, (), ("I1 [AC2]: release notes added",),
                                  ("entry 1", "I1", "criteria changed")),
             "no proof": ((notes,), "I1", 0, (), ("I1 [none]:   ",), ("entry 1", "I1", "missing proof")),
@@ -1653,6 +1652,126 @@ class CandidateTests(unittest.TestCase):
                         self.assertIn(detail, error)
                     self.finding_entry(code, 3, full, proof="all release results")
                 self.verify(True)
+
+    OWNER_FULL = "AC1, AC2, AC3, AC5"
+    OWNER_DATA = "[AC2]: Export loses rows"
+    OWNER_PROOF = "[AC3]: Required read test evidence is missing."
+
+    def test_owner_decision_on_a_blocker_allows_publication(self):
+        data, proof = self.OWNER_DATA, self.OWNER_PROOF
+        blocker = "resolve every blocker before publication"
+        decision = "each important finding needs its recorded user decision"
+        # (findings, blockers, unmet, accepted, expected refusal)
+        cases = {
+            "decided": ((data,), "I1", 0, (1,), None),
+            "decided with an unmet criterion": ((data,), "I1", 1, (1,), None),
+            "two decided": ((data, proof), "I1, I2", 2, (1, 2), None),
+            "blocker and other finding decided": ((data, proof), "I1", 1, (1, 2), None),
+            "not decided": ((data,), "I1", 1, (), blocker),
+            "one of two decided": ((data, proof), "I1, I2", 0, (1,), blocker),
+            "only the other finding decided": ((data, proof), "I1", 0, (2,), blocker),
+            "blocker decided and other finding open": ((data, proof), "I1", 0, (1,), decision),
+        }
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                findings, blockers, unmet, accepted, refusal = cases[case]
+                self.finding_entry(code, 1, self.OWNER_FULL, findings=findings, blockers=blockers,
+                                   unmet=unmet, accepted=accepted)
+                before = self.tasks.read_text()
+                if refusal:
+                    self.assertIn(refusal, self.verify(False).stderr)
+                else:
+                    self.verify(True)
+                self.assertEqual(self.tasks.read_text(), before)
+
+    def test_damaged_rows_beside_a_decided_blocker_stop_publication(self):
+        row = f"  - I1 {self.OWNER_DATA}"
+        # (old text, new text, expected refusal)
+        cases = {
+            "malformed sibling": (row, row + "\n  - I2 AC3 Evidence is missing", "invalid finding details"),
+            "repeated row": (row, row + "\n" + row, "invalid finding details"),
+            "repeated ID with other text": (row, row + "\n  - I1 [AC3]: Other", "invalid finding details"),
+            "row not counted": (row, row + "\n  - I2 " + self.OWNER_PROOF, "finding details must match"),
+            "repeated blocker": ("Blockers: I1", "Blockers: I1, I1", "invalid blocker IDs"),
+            "unknown blocker": ("Blockers: I1", "Blockers: I1, I2", "invalid blocker IDs"),
+            "repeated decision": ("I1: limited release", "I1: limited release\n- Accepted", None),
+        }
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                old, new, refusal = cases[case]
+                self.finding_entry(code, 1, self.OWNER_FULL, findings=(self.OWNER_DATA,), blockers="I1",
+                                   accepted=(1,))
+                self.verify(True)
+                text = self.tasks.read_text()
+                if refusal is None:
+                    line = next(x for x in text.splitlines() if x.startswith("- Accepted "))
+                    old, new, refusal = line, line + "\n" + line, "recorded user decision"
+                self.assertEqual(text.count(old), 1)
+                self.tasks.write_text(text.replace(old, new))
+                commit(self.repo)
+                self.assertIn(refusal, self.verify(False).stderr)
+
+    def test_restricted_project_needs_an_authenticated_decision_on_a_blocker(self):
+        self.trusted_source()
+        for code, _ in self.finding_histories([None]):
+            with self.subTest(companion=bool(code)):
+                self.finding_entry(code, 1, self.OWNER_FULL, findings=(self.OWNER_DATA,), blockers="I1",
+                                   unmet=1, accepted=(1,))
+                events = [self.report_event()]
+                unsigned = self.authenticated(events)
+                self.assertNotEqual(unsigned.returncode, 0)
+                self.assertIn("entry 1: verify the user decision for I1", unsigned.stderr)
+                events[0]["decisions"] = {"I1": {"user": "owner", "reason": "other reason"}}
+                self.assertIn("verify the user decision for I1", self.authenticated(events).stderr)
+                events[0]["decisions"] = {"I1": {"user": "owner", "reason": "limited release"}}
+                run = self.authenticated(events)
+                self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_open_findings_stay_counted_until_a_review_resolves_them(self):
+        data, proof = self.OWNER_DATA, self.OWNER_PROOF
+        rows, read = "I1 [AC2]: all rows exported", "I2 [AC3]: read test passed"
+        both = dict(findings=(data, proof), blockers="I1", unmet=1, accepted=(1, 2))
+        # (later reviews, open findings). A full review has no link to the entry before it.
+        cases = {
+            "no later review": ((), 2),
+            "focused review omits both": ((dict(scope="AC2"),), 2),
+            "focused review resolves the blocker": ((dict(scope="AC2", resolved=(rows,)),), 1),
+            "focused review resolves both": ((dict(scope="AC2, AC3", resolved=(rows, read)),), 0),
+            "focused review repeats both": ((dict(scope="AC2", **both),), 2),
+            "full review omits both": ((dict(scope=self.OWNER_FULL, full=True),), 2),
+            "full review repeats both": ((dict(scope=self.OWNER_FULL, full=True, **both),), 2),
+            "full review repeats both, then resolved": (
+                (dict(scope=self.OWNER_FULL, full=True, **both), dict(scope="AC2, AC3", resolved=(rows, read))), 0),
+            "full review adds one": ((dict(scope=self.OWNER_FULL, full=True, accepted=(1,),
+                                           findings=("[AC5]: Export is slow",)),), 3),
+        }
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                later, count = cases[case]
+                previous = self.finding_entry(code, 1, self.OWNER_FULL, **both)
+                for number, review in enumerate(later, 2):
+                    options = {k: v for k, v in review.items() if k not in ("scope", "full")}
+                    (self.repo / "result").write_text(f"Export passed {number}\n")
+                    commit(self.repo)
+                    previous = self.finding_entry(code, number, review["scope"],
+                                                  None if review.get("full") else previous,
+                                                  position=number - 1, **options)
+                self.verify(True)
+                self.assertEqual(verifier.open_findings(self.tasks.read_text()), count)
+
+    def test_a_false_resolution_cannot_close_a_decided_finding(self):
+        # (scope, resolution, expected refusal)
+        cases = {
+            "other criteria": ("AC2, AC3", "I1 [AC3]: all rows exported", "resolution criteria changed"),
+            "criterion not in scope": ("AC3", "I1 [AC2]: all rows exported", "missing AC2"),
+        }
+        for code, case in self.finding_histories(cases):
+            with self.subTest(companion=bool(code), case=case):
+                scope, resolution, refusal = cases[case]
+                first = self.finding_entry(code, 1, self.OWNER_FULL, findings=(self.OWNER_DATA,), blockers="I1",
+                                           accepted=(1,))
+                self.finding_entry(code, 2, scope, first, resolved=(resolution,))
+                self.assertIn(refusal, self.verify(False).stderr)
 
     def test_focused_chain_preserves_blocker_without_criteria(self):
         """AC3, AC5: every focused link keeps a blocker that affects no criterion."""
